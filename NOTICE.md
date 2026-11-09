@@ -1,5 +1,7 @@
 # Notices
 
+The source code is released under the MIT License (see LICENSE). Third-party data and fixtures keep their own terms (below).
+
 **Independent project.** This is an unofficial fan/analytics project. It is not affiliated with, endorsed by or
 sponsored by the Ultimate Fighting Championship (UFC), Zuffa LLC, TKO Group, ESPN, Paramount, Meta, Sherdog,
 Tapology, UFCStats or the Wikimedia Foundation. "UFC" and related names are trademarks of their respective owners

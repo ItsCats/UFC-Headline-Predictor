@@ -10,13 +10,15 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .. import db, jobs, services
 from ..config import APP_VERSION, get_settings
-from ..errors import EventResolutionError, NotTrainedError, UFCPError, describe_exception
+from ..errors import DataValidationError, EventResolutionError, NotTrainedError, UFCPError, describe_exception
 from ..logging_setup import get_logger, setup_logging, tail_log
 
 log = get_logger("api")
@@ -38,6 +40,8 @@ def _status_for(exc: BaseException) -> int:
         return 409
     if isinstance(exc, jobs.JobBusyError):
         return 409
+    if isinstance(exc, DataValidationError):
+        return 422            # bad user input / filters (e.g. insights since_year=1980, an invalid date)
     if isinstance(exc, UFCPError):
         return 422 if exc.component in ("validation",) else 503 if exc.component in ("network", "source") else 500
     return 500
@@ -60,10 +64,21 @@ def create_app() -> FastAPI:
             log.info("API %s on %s: %s", code, request.url.path, exc)
         return JSONResponse(status_code=code, content={"error": info})
 
-    @app.exception_handler(HTTPException)
-    async def handle_http(request: Request, exc: HTTPException):  # noqa: ANN001
-        return JSONResponse(status_code=exc.status_code, content={"error": {
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http(request: Request, exc: StarletteHTTPException):  # noqa: ANN001
+        # also catches Starlette's own 404 / 405 so every error has the {"error": {...}} shape
+        return JSONResponse(status_code=exc.status_code, headers=getattr(exc, "headers", None), content={"error": {
             "type": "HTTPException", "component": "api", "message": str(exc.detail), "hint": "", "details": {}}})
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation(request: Request, exc: RequestValidationError):  # noqa: ANN001
+        errs = exc.errors()
+        parts = [f"{'.'.join(str(x) for x in e.get('loc', ()) if x not in ('body', 'query', 'path'))}: {e.get('msg')}"
+                 for e in errs]
+        return JSONResponse(status_code=422, content={"error": {
+            "type": "RequestValidationError", "component": "api", "message": "Invalid request - " + "; ".join(parts),
+            "hint": "Check the request parameters.", "details": {"errors": services._clean(
+                [{k: v for k, v in e.items() if k in ("loc", "msg", "type")} for e in errs])}}})
 
     # ------------------------------------------------------------------ core
     @app.get("/api/health")
@@ -105,7 +120,10 @@ def create_app() -> FastAPI:
     def prediction_history():
         rows = db.query("SELECT id, created_at, event_name, event_date, top_pair, top_prob, main_event_announced, "
                         "outcome_pair, outcome_rank, outcome_prob FROM predictions ORDER BY id DESC LIMIT 500")
-        scored = [r for r in rows if r["outcome_pair"] and not r["main_event_announced"]]
+        # the track record only counts genuine forecasts: made before the event day and before the main event
+        # was announced (a prediction requested for an event that already happened is shown but not counted)
+        scored = [r for r in rows if r["outcome_pair"] and not r["main_event_announced"]
+                  and r["event_date"] and (r["created_at"] or "")[:10] < r["event_date"]]
         summ = {"n_scored": len(scored),
                 "top1": (sum(1 for r in scored if r["outcome_rank"] == 1) / len(scored)) if scored else None,
                 "top3": (sum(1 for r in scored if r["outcome_rank"] and r["outcome_rank"] <= 3) / len(scored)) if scored else None}
@@ -173,6 +191,8 @@ def create_app() -> FastAPI:
 
     @app.post("/api/jobs/{kind}")
     def start_job(kind: str):
+        if kind not in jobs.KINDS:
+            raise HTTPException(404, f"Unknown job type '{kind}' (use one of {', '.join(jobs.KINDS)})")
         return {"job_id": jobs.start(kind)}
 
     @app.get("/api/jobs")
@@ -197,22 +217,26 @@ def create_app() -> FastAPI:
                  limit: int = 20):
         from .. import insights as I
 
-        kw: dict[str, Any] = {}
+        # forward every filter the insights function supports (contract: same query params as insights.py)
+        common = {"since_year": since_year, "until_year": until_year, "division": division, "min_fights": min_fights}
+
+        def kw(**extra: Any) -> dict[str, Any]:
+            return {k: v for k, v in {**common, **extra}.items() if v is not None}
+
         if kind == "overview":
-            return services._clean(I.overview())
+            return services._clean(I.overview(**kw()))
         if kind == "countries":
-            kw = {k: v for k, v in {"since_year": since_year, "min_fighters": min_fighters, "min_fights": min_fights}.items() if v is not None}
-            return services._clean(I.countries(**kw))
+            return services._clean(I.countries(**kw(min_fighters=min_fighters)))
         if kind == "divisions":
-            return services._clean(I.divisions(since_year=since_year))
+            return services._clean(I.divisions(**kw()))
         if kind == "trends":
-            return services._clean(I.trends(division=division))
+            return services._clean(I.trends(**kw()))
         if kind == "leaders":
-            return services._clean(I.leaders(category or "wins", limit=limit, since_year=since_year))
+            return services._clean(I.leaders(category or "wins", **kw(limit=limit)))
         if kind == "methods":
-            return services._clean(I.methods_by_round(division=division, since_year=since_year))
+            return services._clean(I.methods_by_round(**kw()))
         if kind == "upsets":
-            return services._clean(I.upsets(limit=limit, since_year=since_year))
+            return services._clean(I.upsets(**kw(limit=limit)))
         raise HTTPException(404, f"Unknown insights view '{kind}'")
 
     # ------------------------------------------------------------------ frontend

@@ -256,7 +256,8 @@ def _db_aliases(valid_ids: set[str]) -> list[tuple[str, str]]:
     names = db.query("SELECT fighter_id, name_norm FROM fighters")
     owners: dict[str, set[str]] = defaultdict(set)
     for r in names:
-        owners[r["name_norm"]].add(r["fighter_id"])
+        if not r["fighter_id"].startswith("prov:"):      # provisional ids are placeholders, not competing owners
+            owners[r["name_norm"]].add(r["fighter_id"])
     out: list[tuple[str, str]] = []
 
     def ok(key: str, fid: str) -> bool:
@@ -494,12 +495,38 @@ def _store_snapshot(snap: dict, index: FighterIndex) -> int | None:
     return sid
 
 
-def _resolve_ranked(index: FighterIndex, name: str, wiki_title: str | None, division: str, on: str):
+WIKI_REDIRECTS_KEY = "wiki_ranked_redirects"
+
+
+def _resolve_ranked(index: FighterIndex, name: str, wiki_title: str | None, division: str, on: str,
+                    redirects: dict[str, str | None] | None = None):
     div = division.split(":", 1)[1] if division.startswith("media:") else division
-    m = index.resolve(name, on_date=on, division=div if div in N.DIVISIONS else None)
+    div = div if div in N.DIVISIONS else None
+    m = index.resolve(name, on_date=on, division=div)
     if m.fighter_id is None and wiki_title:
-        m = index.resolve(wiki_title, on_date=on, division=div if div in N.DIVISIONS else None)
+        m = index.resolve(wiki_title, on_date=on, division=div)
+        # old revisions link to the article title of that time (e.g. a maiden name); its current title
+        # (redirect target) is usually the name UFCStats uses now
+        target = (redirects or {}).get(wiki_title)
+        if m.fighter_id is None and target and target != wiki_title:
+            m = index.resolve(target, on_date=on, division=div)
     return m
+
+
+def _resolve_ranked_redirects(client) -> int:
+    """Look up (once) where the article links of still-unlinked ranked fighters redirect to now."""
+    known: dict[str, str | None] = json.loads(db.get_meta(WIKI_REDIRECTS_KEY) or "{}")
+    titles = [r["wiki_title"] for r in db.query(
+        "SELECT DISTINCT wiki_title FROM ranking_entries WHERE fighter_id IS NULL AND wiki_title IS NOT NULL "
+        "AND division NOT LIKE '%P4P'") if r["wiki_title"] not in known]
+    if not titles:
+        return 0
+    res = client.resolve_titles(titles)
+    for t in titles:
+        hit = res.get(t)
+        known[t] = hit["title"] if hit and hit.get("is_mma") else None
+    db.set_meta(WIKI_REDIRECTS_KEY, known)
+    return sum(1 for t in titles if known[t] and known[t] != t)
 
 
 def relink_ranking_entries(index: FighterIndex | None = None) -> int:
@@ -512,12 +539,14 @@ def relink_ranking_entries(index: FighterIndex | None = None) -> int:
     if not rows:
         return 0
     index = index or load_index()
+    redirects = json.loads(db.get_meta(WIKI_REDIRECTS_KEY) or "{}")
     cache: dict[tuple, str | None] = {}
     updates, evidence = [], []
     for r in rows:
         k = (r["fighter_name"], r["wiki_title"], r["division"].split(":", 1)[-1], r["published_at"][:10])
         if k not in cache:
-            cache[k] = _resolve_ranked(index, r["fighter_name"], r["wiki_title"], r["division"], r["published_at"][:10]).fighter_id
+            cache[k] = _resolve_ranked(index, r["fighter_name"], r["wiki_title"], r["division"], r["published_at"][:10],
+                                       redirects).fighter_id
         if cache[k]:
             updates.append((cache[k], r["rid"]))
             if r["nationality"]:
@@ -852,6 +881,12 @@ def step_wikipedia_rankings(progress: Progress = _noop, full: bool = False) -> d
             "SELECT 1 FROM data_issues WHERE code='rankings_history_aborted' AND created_at >= ?", (started,)):
         done.update(grid)          # only mark dates done when the whole backfill succeeded (cached revisions make retries cheap)
         db.set_meta("wiki_rank_grid_done", sorted(done))
+    try:
+        progress(0.92, "Following Wikipedia redirects of ranked fighters that are still unlinked")
+        _resolve_ranked_redirects(client)
+    except Exception as exc:      # optional enrichment: never fails the step
+        log.warning("redirect lookup for unlinked ranked fighters failed: %s", exc)
+    relink_ranking_entries()
     n_snap = db.query("SELECT COUNT(*) AS n FROM rankings_snapshots WHERE source='wikipedia'")[0]["n"]
     status = S.OK if skipped == 0 else S.DEGRADED
     S.record_status("wikipedia", status, records=n_snap, data_as_of=cur["published_at"][:10],

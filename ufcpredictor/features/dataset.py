@@ -31,7 +31,7 @@ from .builder import EventSpec, FeatureContext, pair_feature_columns, stage_a_ma
 from .candidates import FighterScorer, generate_pairs
 
 log = get_logger("features.dataset")
-FEATURE_VERSION = "f5"
+FEATURE_VERSION = "f6"   # f6: as-of nationality/popularity availability, champion overrides
 HARD_NEGATIVES = 30
 STAGE_A_NEGATIVES = 100
 STAGE_A_START = "2005-01-01"
@@ -86,6 +86,7 @@ def fingerprint(cfg: ModelConfig) -> str:
     parts = [FEATURE_VERSION, json.dumps(asdict(cfg), sort_keys=True, default=str)]
     for sql in ("SELECT COUNT(*), MAX(date) FROM events WHERE status='completed'", "SELECT COUNT(*) FROM bouts",
                 "SELECT COUNT(*), MAX(published_at) FROM rankings_snapshots", "SELECT COUNT(*) FROM pageviews",
+                "SELECT COUNT(*), SUM(status IN ('ok','missing')) FROM pageviews_fetch",   # popularity on/off gate
                 "SELECT COUNT(*) FROM nationality_evidence", "SELECT COUNT(*) FROM wiki_titles"):
         with db.reader() as conn:
             parts.append(str(tuple(conn.execute(sql).fetchone())))

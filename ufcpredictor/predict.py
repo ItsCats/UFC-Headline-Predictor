@@ -60,13 +60,16 @@ def live_cutoff() -> str:
 def current_frame() -> pd.DataFrame:
     """Point-in-time features of every pool fighter as of now (for profiles / dashboard)."""
     ctx = live_context()
+    cutoff = live_cutoff()
     with _lock:
-        if "ff" in _live:
+        # keyed on the cutoff too: a server left running past midnight must not keep yesterday's layoffs / activity
+        if "ff" in _live and _live.get("ff_cutoff") == cutoff:
             return _live["ff"]
     spec = EventSpec(None, "current", (date.today() + timedelta(days=60)).isoformat(), "numbered", None)
-    ff = ctx.fighter_frame(spec, live_cutoff(), bookings=known_bookings(None, ctx))
+    ff = ctx.fighter_frame(spec, cutoff, bookings=known_bookings(None, ctx))
     with _lock:
         _live["ff"] = ff
+        _live["ff_cutoff"] = cutoff
     return ff
 
 
@@ -153,16 +156,24 @@ def _find_event(q: str, rows: list[dict]) -> tuple[dict | None, str | None]:
         # distinctive base names only ('UFC Freedom 250', 'UFC on FOX 30'): a base without digits is just a brand
         lambda e: (num is None and fn_num is None and any(ch.isdigit() for ch in qn)
                    and N.normalize_name(N.strip_headliners(e["name"])) == qn),
+        # headliners ('Procházka vs Stirling'); if a brand is given too it must agree ('UFC Fight Night: Smith vs.
+        # Jones' is not UFC 235: Jones vs. Smith)
         lambda e: (num is None and fn_num is None and q_heads is not None
-                   and _headliner_key(e["name"]) == q_heads),
+                   and _headliner_key(e["name"]) == q_heads
+                   and (":" not in q or N.event_type(q) == N.event_type(e["name"]))),
     ]
+    # within a tier prefer upcoming cards (soonest first), then past ones (newest first): two cards can share a
+    # name ('UFC Fight Night: Dallas') or headliners (rematches)
+    today = date.today().isoformat()
+    upcoming = sorted((e for e in rows if e["status"] == "scheduled" and (e.get("date") or "") >= today),
+                      key=lambda e: e["date"])
+    ordered = upcoming + [e for e in rows if not (e["status"] == "scheduled" and (e.get("date") or "") >= today)]
     for t in tiers:
-        for e in rows:
+        for e in ordered:
             if t(e):
                 return e, None
     if q_heads is None and num is None and fn_num is None and qn:
         # brand only ('UFC Fight Night'): the next upcoming card of that brand
-        today = date.today().isoformat()
         nxt = [e for e in rows if e["status"] == "scheduled" and (e.get("date") or "") >= today
                and N.normalize_name(N.strip_headliners(e["name"])) == qn]
         if nxt:
@@ -550,25 +561,66 @@ def _log(res: dict[str, Any]) -> None:
         log.warning("could not log prediction", exc_info=True)
 
 
+def _completed_event_for(r: dict, payload: dict) -> dict | None:
+    """The completed event a logged prediction was about, or None if it cannot be identified unambiguously.
+
+    Completed events usually carry a different event_id than the scheduled card that was predicted (results come
+    from another source), so the fallback must not simply take any completed event within a day of the logged
+    date: fight weeks with a TUF finale / two cards on adjacent days exist, and a hypothetical event's estimated
+    date says nothing about which card it will be."""
+    if r["event_id"]:
+        ev = db.query("SELECT * FROM events WHERE event_id=? AND status='completed'", (r["event_id"],))
+        if ev:
+            return ev[0]
+    pev = payload.get("event") or {}
+    name = r["event_name"] or pev.get("name") or ""
+    num = N.event_number(name)
+    if num is not None:
+        ev = db.query("SELECT * FROM events WHERE status='completed' AND event_number=? ORDER BY date", (num,))
+        return ev[0] if len(ev) == 1 else None
+    if pev.get("date_estimated") or not r["event_date"]:
+        return None
+    d = r["event_date"]
+    cands = db.query("SELECT * FROM events WHERE status='completed' AND date BETWEEN date(?, '-1 day') AND date(?, '+1 day') "
+                     "ORDER BY date", (d, d))
+    if not cands:
+        return None
+    full, heads, fn_num = N.normalize_name(name), _headliner_key(name), N.fight_night_number(name)
+    etype = pev.get("event_type") or N.event_type(name)
+
+    def key(e: dict) -> tuple:
+        return (N.normalize_name(e["name"]) == full,
+                heads is not None and _headliner_key(e["name"]) == heads,
+                fn_num is not None and N.fight_night_number(e["name"]) == fn_num,
+                e["date"] == d,
+                (e.get("event_type") or N.event_type(e["name"])) == etype)
+
+    scored = sorted(((key(e), e) for e in cands), key=lambda x: x[0], reverse=True)
+    best_key, best = scored[0]
+    if not best_key[4] and not any(best_key[:3]):
+        return None                         # nothing on those dates looks like the predicted card
+    if len(scored) > 1 and scored[1][0] == best_key:
+        return None                         # two equally plausible cards: do not guess
+    return best
+
+
 def score_logged_predictions() -> int:
     """Fill in outcomes for logged predictions whose event has since completed (prospective track record)."""
     rows = db.query("SELECT id, event_id, event_name, event_date, payload FROM predictions WHERE scored_at IS NULL")
     n = 0
     for r in rows:
-        ev = None
-        if r["event_id"]:
-            ev = db.query("SELECT * FROM events WHERE event_id=? AND status='completed'", (r["event_id"],))
-        if not ev:
-            d = r["event_date"]
-            ev = db.query("SELECT * FROM events WHERE status='completed' AND date BETWEEN date(?, '-1 day') AND date(?, '+1 day')", (d, d))
+        try:
+            payload = json.loads(r["payload"] or "{}")
+        except ValueError:
+            payload = {}
+        ev = _completed_event_for(r, payload)
         if not ev:
             continue
         main = db.query("SELECT fighter1_id, fighter2_id, fighter1_name, fighter2_name FROM bouts WHERE event_id=? AND bout_order=0",
-                        (ev[0]["event_id"],))
+                        (ev["event_id"],))
         if not main:
             continue
         m = main[0]
-        payload = json.loads(r["payload"])
         rank = prob = None
         for mu in payload.get("matchups", []):
             ids = {mu["fighter1"]["fighter_id"], mu["fighter2"]["fighter_id"]}

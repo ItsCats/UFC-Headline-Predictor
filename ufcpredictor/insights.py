@@ -827,7 +827,7 @@ def _highlights(since: int | None, until: int | None, div: str | None) -> list[d
     hl: list[dict] = []
     try:
         dv = divisions(since_year=since, until_year=until, division=div)["divisions"]
-        big = [d for d in dv if (d.get("decisive_bouts") or 0) >= HIGHLIGHT_MIN_DECISIVE]
+        big = [d for d in dv if d.get("is_canonical") and (d.get("decisive_bouts") or 0) >= HIGHLIGHT_MIN_DECISIVE]
         for key, col, label in (("most_ko_division", "ko_tko_rate", "Highest KO/TKO rate"),
                                 ("most_sub_division", "sub_rate", "Highest submission rate"),
                                 ("most_decisions_division", "decision_rate", "Most fights going to the judges")):
@@ -1033,7 +1033,8 @@ def divisions(since_year: int | None = None, until_year: int | None = None, divi
         "fighters": "Distinct fighters who fought in the division in the selected years.",
         "current_champion": ("Undisputed champion in the current rankings snapshot (see rankings); interim_champion "
                              "likewise. Not affected by the year filters."),
-        "highlights": f"Only divisions with at least {HIGHLIGHT_MIN_DECISIVE} decisive bouts are considered.",
+        "highlights": (f"Only the 12 official divisions with at least {HIGHLIGHT_MIN_DECISIVE} decisive bouts are "
+                       "considered (Catch Weight / Open Weight are listed but excluded)."),
     }
     if data.empty:
         return _jsonable({**_base(data, flt, defs, _EMPTY_NOTE), "divisions": [], "highlights": [],
@@ -1066,7 +1067,9 @@ def divisions(since_year: int | None = None, until_year: int | None = None, divi
         rec["interim_champion"] = ch.get("interim")
         rows.append(rec)
     hl = []
-    big = [r for r in rows if r["decisive_bouts"] >= HIGHLIGHT_MIN_DECISIVE]
+    # Catch Weight / Open Weight are not divisions (Open Weight = the 1990s tournament era, mostly without
+    # rounds): they stay in the table but never "win" a highlight
+    big = [r for r in rows if r["is_canonical"] and r["decisive_bouts"] >= HIGHLIGHT_MIN_DECISIVE]
     for col, label in (("ko_tko_rate", "Highest KO/TKO rate"), ("ko_tko", "Most KO/TKOs (count)"),
                        ("sub_rate", "Highest submission rate"), ("decision_rate", "Highest decision rate"),
                        ("first_round_finish_rate", "Most first-round finishes (rate)"),

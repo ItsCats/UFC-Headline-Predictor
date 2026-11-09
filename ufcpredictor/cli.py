@@ -98,9 +98,11 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "refresh":
             from .backtest import run_backtest
             from .ingest.pipeline import update_all
+            from .predict import score_logged_predictions
             from .training import train_production
 
             update_all(_progress)
+            score_logged_predictions()       # same as the UI's 'Full refresh' job: score the prediction log
             rep = run_backtest(progress=_progress, quick=args.quick, ablations=not args.quick)
             _print_backtest(rep)
             meta = train_production(_progress, quick=args.quick)
