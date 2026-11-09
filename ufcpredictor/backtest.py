@@ -117,7 +117,11 @@ FEATURE_LABELS = {
     "art_mentioned_count": "Fighters named in the event article (reports/rumours)",
     "art_on_card_count": "Fighters already in another bout of this card",
     "challenger_earned": "Challenger earned the shot (last win over a top-5)",
-    "art_mention_x_numbered": "Named in the article of a numbered event", "cis_at_gulf_count": "Russia/Caucasus/Central Asia fighters at a Gulf event",
+    "art_mention_x_numbered": "Named in the article of a numbered event",
+    "roster_off": "No longer on the UFC roster", "recent_setback": "Recent injury / withdrawal note",
+    "roster_off_count": "Fighters no longer on the UFC roster", "recent_setback_count": "Fighters with a recent injury / withdrawal",
+    "apex_event": "UFC Apex event", "apex_x_rankbest": "Rank at an Apex event", "apex_x_mains": "Headlining experience at an Apex event",
+    "apex_x_title": "Title fight at an Apex event", "cis_at_gulf_count": "Russia/Caucasus/Central Asia fighters at a Gulf event",
 }
 
 
@@ -543,6 +547,9 @@ ABLATION_GROUPS = {
                                                                     "region_match_count", "cis_at_gulf_count"]),
     "no_article_signal": ("Without the event-article rumour/report signal",
                           ["art_mentioned_count", "art_on_card_count", "art_mention_x_numbered"]),
+    "no_roster_history": ("Without roster history (no longer listed / recent injury or withdrawal notes)",
+                          ["roster_off_count", "recent_setback_count"]),
+    "no_apex": ("Without UFC Apex venue features", ["apex_event", "apex_x_rankbest", "apex_x_mains", "apex_x_title"]),
     "no_earned_shot": ("Without 'earned the title shot' features",
                        ["last_win_vs_ranked_count", "last_win_vs_top5_count", "last_main_win_count", "challenger_earned"]),
 }
