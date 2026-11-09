@@ -1,0 +1,258 @@
+"""Build (and cache on disk) the historical prediction problems used for training/backtesting.
+
+For every completed UFC event E since ``train_start`` and every horizon H in ``cfg.horizons``
+a *group* is created: "predict E's main event on date E.date - H days".
+
+Processing is chronological by year so that the stage-A retrieval model applied to a group
+of year Y was itself trained only on groups whose events finished before
+(Y-01-01 - embargo). The resulting candidate sets are therefore exactly what the system
+could have produced at the time - no look-ahead even in the retrieval step.
+
+Output per year (``.npz``, float32): full candidate matrices (for calibration/testing) and
+negative-sampled matrices with sampling offsets (for training), plus per-group metadata.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+import pandas as pd
+
+from .. import db
+from ..config import ModelConfig, get_settings
+from ..errors import InsufficientDataError
+from ..logging_setup import get_logger
+from .builder import EventSpec, FeatureContext, pair_feature_columns, stage_a_matrix
+from .candidates import FighterScorer, generate_pairs
+
+log = get_logger("features.dataset")
+FEATURE_VERSION = "f1"
+HARD_NEGATIVES = 30
+STAGE_A_NEGATIVES = 100
+STAGE_A_START = "2005-01-01"
+
+
+@dataclass
+class GroupMeta:
+    gid: int
+    event_id: str
+    event_name: str
+    event_date: str
+    event_type: str
+    country: str | None
+    year: int
+    horizon: int
+    cutoff: str
+    true1: str
+    true2: str
+    has_positive: bool
+    true1_in_pool: bool
+    true2_in_pool: bool
+    true1_retrieved: bool
+    true2_retrieved: bool
+    n_pool: int
+    n_pairs: int
+
+
+def labelled_events(ctx: FeatureContext, start: str) -> list[EventSpec]:
+    ev = db.query(
+        "SELECT event_id, name, date, event_type, country FROM events WHERE status='completed' AND date>=? ORDER BY date",
+        (start,))
+    out = []
+    for e in ev:
+        if e["event_type"] == "other":
+            continue
+        pair = ctx.main_pair.get(e["event_id"])
+        if not pair or not all(isinstance(x, str) for x in pair):
+            continue
+        out.append(EventSpec(e["event_id"], e["name"], e["date"], e["event_type"], e["country"]))
+    return out
+
+
+def fingerprint(cfg: ModelConfig) -> str:
+    parts = [FEATURE_VERSION, json.dumps(asdict(cfg), sort_keys=True, default=str)]
+    for sql in ("SELECT COUNT(*), MAX(date) FROM events WHERE status='completed'", "SELECT COUNT(*) FROM bouts",
+                "SELECT COUNT(*), MAX(published_at) FROM rankings_snapshots", "SELECT COUNT(*) FROM pageviews",
+                "SELECT COUNT(*) FROM nationality_evidence", "SELECT COUNT(*) FROM wiki_titles"):
+        with db.reader() as conn:
+            parts.append(str(tuple(conn.execute(sql).fetchone())))
+    return hashlib.sha1("|".join(parts).encode()).hexdigest()[:16]
+
+
+class ProblemStore:
+    """Disk-backed per-year matrices."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        meta = json.loads((root / "meta.json").read_text(encoding="utf-8"))
+        self.columns: list[str] = meta["columns"]
+        self.stage_a_columns: list[str] = meta["stage_a_columns"]
+        self.years: list[int] = meta["years"]
+        self.groups = pd.DataFrame(meta["groups"])
+        self.recall = meta.get("recall", {})
+
+    def load(self, years: list[int], kind: str) -> dict[str, np.ndarray]:
+        """kind = 'full' | 'train'. Concatenates years; groups stay contiguous."""
+        parts = []
+        for y in years:
+            p = self.root / f"{kind}_{y}.npz"
+            if p.exists():
+                with np.load(p, allow_pickle=True) as z:
+                    parts.append({k: z[k] for k in z.files})
+        if not parts:
+            return {}
+        return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+
+    def stage_a(self) -> dict[str, np.ndarray]:
+        with np.load(self.root / "stage_a.npz", allow_pickle=True) as z:
+            return {k: z[k] for k in z.files}
+
+
+def _sample(n_rows: int, positive: int | None, prior: np.ndarray, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """Stratified negative sampling: keep the positive and the HARD_NEGATIVES highest-prior pairs (offset 0),
+    plus a uniform sample of the rest with offset ln(N_rest / n_sampled) (McFadden sampling-of-alternatives correction)."""
+    order = np.argsort(-prior)
+    hard = set(order[:HARD_NEGATIVES].tolist())
+    if positive is not None:
+        hard.add(positive)
+    rest = np.array([i for i in range(n_rows) if i not in hard], dtype=int)
+    k = min(len(rest), get_settings().model.train_negatives_per_event - HARD_NEGATIVES)
+    samp = rng.choice(rest, size=k, replace=False) if k > 0 else np.array([], dtype=int)
+    idx = np.concatenate([np.array(sorted(hard), dtype=int), np.sort(samp)])
+    off = np.zeros(len(idx), dtype=np.float32)
+    if k > 0:
+        off[len(hard):] = math.log(len(rest) / k)
+    return idx, off
+
+
+def build(ctx: FeatureContext | None = None, cfg: ModelConfig | None = None,
+          progress: Callable[[float, str], None] | None = None, force: bool = False) -> ProblemStore:
+    cfg = cfg or get_settings().model
+    progress = progress or (lambda p, m: log.info("[%3.0f%%] %s", 100 * p, m))
+    fp = fingerprint(cfg)
+    root = get_settings().artifacts_dir / "features" / fp
+    if (root / "meta.json").exists() and not force:
+        progress(1.0, f"Using cached feature store {fp}")
+        return ProblemStore(root)
+    ctx = ctx or FeatureContext(cfg)
+    root.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(cfg.random_seed)
+    events = labelled_events(ctx, STAGE_A_START)
+    if len([e for e in events if e.date >= cfg.train_start]) < 150:
+        raise InsufficientDataError(
+            f"Only {len(events)} labelled UFC events available since {STAGE_A_START}; at least 150 are needed to train "
+            "the headliner model. Run a data update and check the UFCStats source status.")
+    years = sorted({int(e.date[:4]) for e in events})
+    groups_meta: list[dict] = []
+    stage_a_rows: list[pd.DataFrame] = []      # accumulated sampled fighter rows (with event date for embargo)
+    stage_a_y: list[np.ndarray] = []
+    stage_a_w: list[np.ndarray] = []
+    stage_a_dates: list[np.ndarray] = []
+    columns: list[str] | None = None
+    stage_a_cols: list[str] | None = None
+    gid = 0
+    recall_acc: dict[int, list[int]] = {h: [0, 0, 0] for h in cfg.horizons}   # pairs hit, both fighters retrieved, n
+    total = len(events)
+    done = 0
+    for year in years:
+        yevents = [e for e in events if int(e.date[:4]) == year]
+        # stage-A model for this year: trained on accumulated rows of events < Jan 1 - embargo
+        limit = (pd.Timestamp(f"{year}-01-01") - pd.Timedelta(days=cfg.embargo_days)).strftime("%Y-%m-%d")
+        scorer = None
+        if stage_a_rows:
+            dates = np.concatenate(stage_a_dates)
+            mask = dates < limit
+            if mask.sum() > 1000 and np.concatenate(stage_a_y)[mask].sum() >= 20:
+                X = pd.concat(stage_a_rows, ignore_index=True)[mask]
+                scorer = FighterScorer().fit(X, np.concatenate(stage_a_y)[mask], np.concatenate(stage_a_w)[mask])
+        full_parts: dict[str, list] = {"X": [], "y": [], "group": [], "f1": [], "f2": [], "div": []}
+        train_parts: dict[str, list] = {"X": [], "y": [], "group": [], "offset": []}
+        for ev in yevents:
+            done += 1
+            if done % 25 == 0:
+                progress(done / total, f"Building features: {ev.date} {ev.name} ({done}/{total})")
+            t1, t2 = ctx.main_pair[ev.event_id]
+            for h in cfg.horizons:
+                cutoff = (pd.Timestamp(ev.date) - pd.Timedelta(days=h)).strftime("%Y-%m-%d")
+                ff = ctx.fighter_frame(ev, cutoff)
+                if len(ff) < 10:
+                    continue
+                XA = stage_a_matrix(ff, ev, h)
+                if stage_a_cols is None:
+                    stage_a_cols = list(XA.columns)
+                ya = ff.index.isin([t1, t2]).astype(int)
+                # stage-A training rows: positives + random negatives (weighted back to the full pool)
+                neg = np.where(ya == 0)[0]
+                k = min(len(neg), STAGE_A_NEGATIVES)
+                samp = np.concatenate([np.where(ya == 1)[0], rng.choice(neg, size=k, replace=False)])
+                w = np.ones(len(samp))
+                w[ya[samp] == 0] = len(neg) / max(1, k)
+                stage_a_rows.append(XA.iloc[samp].reset_index(drop=True))
+                stage_a_y.append(ya[samp])
+                stage_a_w.append(w)
+                stage_a_dates.append(np.array([ev.date] * len(samp)))
+                if ev.date < cfg.train_start:
+                    continue             # early events only feed stage A
+                # retrieval
+                if scorer is not None:
+                    sc = scorer.score(XA)
+                else:   # cold start (first training year only): transparent prior
+                    sc = (-XA["rank_eff"].fillna(20).to_numpy() + 0.01 * XA["elo"].fillna(1500).to_numpy()
+                          + 3 * XA["main_events"].fillna(0).to_numpy())
+                pairs = generate_pairs(ff, sc, cfg, max_pairs=cfg.max_pairs)
+                if len(pairs) == 0:
+                    continue
+                P = ctx.pair_frame(ff, pairs, ev, cutoff, h)
+                if columns is None:
+                    columns = pair_feature_columns(P)
+                ids = list(ff.index)
+                pos_mask = ((P["fighter1_id"] == t1) & (P["fighter2_id"] == t2)) | ((P["fighter1_id"] == t2) & (P["fighter2_id"] == t1))
+                pos = int(np.where(pos_mask)[0][0]) if pos_mask.any() else None
+                retrieved = set(P["fighter1_id"]) | set(P["fighter2_id"])
+                y = np.zeros(len(P), dtype=np.int8)
+                if pos is not None:
+                    y[pos] = 1
+                Xm = P[columns].to_numpy(dtype=np.float32)
+                full_parts["X"].append(Xm)
+                full_parts["y"].append(y)
+                full_parts["group"].append(np.full(len(P), gid, dtype=np.int32))
+                full_parts["f1"].append(P["fighter1_id"].to_numpy(dtype=object))
+                full_parts["f2"].append(P["fighter2_id"].to_numpy(dtype=object))
+                full_parts["div"].append(P["division"].to_numpy(dtype=object))
+                prior = sc[pairs[:, 0]] + sc[pairs[:, 1]]
+                idx, off = _sample(len(P), pos, prior, rng)
+                train_parts["X"].append(Xm[idx])
+                train_parts["y"].append(y[idx])
+                train_parts["group"].append(np.full(len(idx), gid, dtype=np.int32))
+                train_parts["offset"].append(off)
+                groups_meta.append(asdict(GroupMeta(
+                    gid=gid, event_id=ev.event_id, event_name=ev.name, event_date=ev.date, event_type=ev.event_type,
+                    country=ev.country, year=year, horizon=h, cutoff=cutoff, true1=t1, true2=t2,
+                    has_positive=pos is not None, true1_in_pool=t1 in ids, true2_in_pool=t2 in ids,
+                    true1_retrieved=t1 in retrieved, true2_retrieved=t2 in retrieved, n_pool=len(ff), n_pairs=len(P))))
+                ra = recall_acc[h]
+                ra[0] += pos is not None
+                ra[1] += (t1 in retrieved) + (t2 in retrieved)
+                ra[2] += 1
+                gid += 1
+        if full_parts["X"]:
+            np.savez(root / f"full_{year}.npz", **{k: np.concatenate(v) for k, v in full_parts.items()})
+            np.savez(root / f"train_{year}.npz", **{k: np.concatenate(v) for k, v in train_parts.items()})
+    if columns is None:
+        raise InsufficientDataError("No prediction problems could be built (empty candidate sets).")
+    XA_all = pd.concat(stage_a_rows, ignore_index=True)
+    np.savez(root / "stage_a.npz", X=XA_all.to_numpy(dtype=np.float32), y=np.concatenate(stage_a_y),
+             w=np.concatenate(stage_a_w), date=np.concatenate(stage_a_dates))
+    recall = {str(h): {"pair_recall": v[0] / v[2] if v[2] else None,
+                       "fighter_recall": v[1] / (2 * v[2]) if v[2] else None, "n": v[2]} for h, v in recall_acc.items()}
+    meta = {"fingerprint": fp, "columns": columns, "stage_a_columns": stage_a_cols,
+            "years": sorted({g["year"] for g in groups_meta}), "groups": groups_meta, "recall": recall,
+            "config": asdict(cfg)}
+    (root / "meta.json").write_text(json.dumps(meta, default=str), encoding="utf-8")
+    progress(1.0, f"Feature store {fp}: {len(groups_meta)} groups")
+    return ProblemStore(root)

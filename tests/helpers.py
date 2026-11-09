@@ -1,0 +1,94 @@
+"""Synthetic but internally consistent UFC-like data for offline tests."""
+from __future__ import annotations
+
+import random
+from datetime import date, timedelta
+
+from ufcpredictor import db
+from ufcpredictor.ingest.normalize import normalize_name
+
+DIVS = ["Lightweight", "Welterweight", "Middleweight"]
+COUNTRIES = ["United States", "Brazil", "Russia", "United Kingdom"]
+
+
+def make_world(n_events: int = 60, fighters_per_div: int = 14, seed: int = 3, start: date = date(2015, 1, 3)) -> dict:
+    """Insert events/fighters/bouts/stats into the configured (temporary) DB. Returns ids for assertions."""
+    rnd = random.Random(seed)
+    db.init_db()
+    fighters = []
+    for d in DIVS:
+        for i in range(fighters_per_div):
+            fid = f"{d[:2].lower()}{i:02d}"
+            fighters.append({"fighter_id": fid, "name": f"{d} Fighter {i}", "name_norm": normalize_name(f"{d} Fighter {i}"),
+                             "dob": f"{1985 + i % 10}-0{1 + i % 9}-15", "weight_lbs": {"Lightweight": 155, "Welterweight": 170, "Middleweight": 185}[d],
+                             "nationality": COUNTRIES[i % 4], "division": d, "skill": rnd.gauss(0, 1)})
+    events, bouts, stats = [], [], []
+    champs = {d: f"{d[:2].lower()}00" for d in DIVS}
+    for e in range(n_events):
+        d0 = start + timedelta(days=14 * e)
+        eid = f"ev{e:03d}"
+        etype = "numbered" if e % 3 == 0 else "fight_night"
+        name = f"UFC {100 + e}" if etype == "numbered" else f"UFC Fight Night {200 + e}"
+        country = COUNTRIES[e % 4]
+        events.append({"event_id": eid, "name": name, "date": d0.isoformat(), "country": country, "event_type": etype,
+                       "event_number": 100 + e if etype == "numbered" else None, "status": "completed", "source": "test"})
+        used = set()
+        order = 0
+        # main event: title fight on numbered events
+        div = DIVS[e % 3]
+        pool = [f for f in fighters if f["division"] == div]
+        if etype == "numbered":
+            champ = champs[div]
+            opp = rnd.choice([f["fighter_id"] for f in pool if f["fighter_id"] != champ][:5])
+            pairs = [(champ, opp, True)]
+        else:
+            a, b = rnd.sample([f["fighter_id"] for f in pool], 2)
+            pairs = [(a, b, False)]
+        for d in DIVS:
+            pl = [f["fighter_id"] for f in fighters if f["division"] == d]
+            rnd.shuffle(pl)
+            for k in range(0, 6, 2):
+                pairs.append((pl[k], pl[k + 1], False))
+        for a, b, title in pairs:
+            if a in used or b in used:
+                continue
+            used |= {a, b}
+            sa = next(f["skill"] for f in fighters if f["fighter_id"] == a)
+            sb = next(f["skill"] for f in fighters if f["fighter_id"] == b)
+            win = a if rnd.random() < 1 / (1 + 10 ** ((sb - sa) / 2)) else b
+            method = rnd.choice(["KO/TKO", "SUB", "DEC_U", "DEC_S"])
+            rnd_ = 3 if method.startswith("DEC") else rnd.randint(1, 3)
+            bid = f"{eid}b{order}"
+            wc = next(f["division"] for f in fighters if f["fighter_id"] == a)
+            bouts.append({"bout_id": bid, "event_id": eid, "bout_order": order, "is_main_event": int(order == 0),
+                          "fighter1_id": a, "fighter2_id": b, "fighter1_name": next(f["name"] for f in fighters if f["fighter_id"] == a),
+                          "fighter2_name": next(f["name"] for f in fighters if f["fighter_id"] == b), "winner_id": win,
+                          "result": "win", "method": method, "round": rnd_, "time_sec": 180, "total_time_sec": (rnd_ - 1) * 300 + 180,
+                          "scheduled_rounds": 5 if order == 0 else 3, "weight_class": wc, "is_title_bout": int(title),
+                          "is_interim_title": 0, "is_womens": 0, "source": "test"})
+            if title:
+                champs[wc] = win
+            for f in (a, b):
+                stats.append({"bout_id": bid, "fighter_id": f, "kd": rnd.randint(0, 1), "sig_landed": rnd.randint(10, 80),
+                              "sig_attempted": 120, "total_landed": 90, "total_attempted": 150, "td_landed": rnd.randint(0, 3),
+                              "td_attempted": 5, "sub_att": rnd.randint(0, 2), "rev": 0, "ctrl_sec": 60})
+            order += 1
+    with db.session() as conn:
+        db.upsert_many(conn, "events", events, ["event_id"])
+        db.upsert_many(conn, "fighters", [{k: v for k, v in f.items() if k not in ("division", "skill")} for f in fighters], ["fighter_id"])
+        db.upsert_many(conn, "bouts", bouts, ["bout_id"])
+        db.upsert_many(conn, "bout_stats", stats, ["bout_id", "fighter_id"])
+    return {"events": events, "fighters": fighters, "bouts": bouts}
+
+
+def truncate_after(cutoff: str) -> None:
+    """Delete everything dated on/after cutoff (simulates the database as it was before the cutoff)."""
+    with db.session() as conn:
+        ids = [r[0] for r in conn.execute("SELECT event_id FROM events WHERE date >= ?", (cutoff,)).fetchall()]
+        for eid in ids:
+            conn.execute("DELETE FROM bout_stats WHERE bout_id IN (SELECT bout_id FROM bouts WHERE event_id=?)", (eid,))
+            conn.execute("DELETE FROM bouts WHERE event_id=?", (eid,))
+            conn.execute("DELETE FROM events WHERE event_id=?", (eid,))
+        conn.execute("DELETE FROM ranking_entries WHERE snapshot_id IN (SELECT snapshot_id FROM rankings_snapshots WHERE published_at >= ?)", (cutoff,))
+        conn.execute("DELETE FROM rankings_snapshots WHERE published_at >= ?", (cutoff,))
+        conn.execute("DELETE FROM pageviews WHERE month >= ?", (cutoff[:7],))

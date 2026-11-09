@@ -1,0 +1,269 @@
+"""FastAPI application: JSON API under /api + the prebuilt React frontend.
+
+Errors are returned as ``{"error": {type, component, message, hint, details, traceback?}}``
+(traceback only in debug mode) so the UI can say exactly which component failed and why.
+"""
+from __future__ import annotations
+
+import traceback
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from .. import db, jobs, services
+from ..config import APP_VERSION, get_settings
+from ..errors import EventResolutionError, NotTrainedError, UFCPError, describe_exception
+from ..logging_setup import get_logger, setup_logging, tail_log
+
+log = get_logger("api")
+WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+
+
+class PredictRequest(BaseModel):
+    event: str
+    date: str | None = None
+    country: str | None = None
+    event_type: str | None = None
+    top_n: int = 10
+
+
+def _status_for(exc: BaseException) -> int:
+    if isinstance(exc, EventResolutionError):
+        return 404
+    if isinstance(exc, NotTrainedError):
+        return 409
+    if isinstance(exc, jobs.JobBusyError):
+        return 409
+    if isinstance(exc, UFCPError):
+        return 422 if exc.component in ("validation",) else 503 if exc.component in ("network", "source") else 500
+    return 500
+
+
+def create_app() -> FastAPI:
+    setup_logging()
+    db.init_db()
+    jobs.recover_stale_jobs()
+    app = FastAPI(title="UFC Headliner Prediction Engine", version=APP_VERSION)
+
+    @app.exception_handler(Exception)
+    async def handle_any(request: Request, exc: Exception):  # noqa: ANN001
+        debug = get_settings().debug
+        info = describe_exception(exc, include_traceback=debug)
+        code = _status_for(exc)
+        if code >= 500:
+            log.error("API error on %s %s: %s", request.method, request.url.path, exc, exc_info=True)
+        else:
+            log.info("API %s on %s: %s", code, request.url.path, exc)
+        return JSONResponse(status_code=code, content={"error": info})
+
+    @app.exception_handler(HTTPException)
+    async def handle_http(request: Request, exc: HTTPException):  # noqa: ANN001
+        return JSONResponse(status_code=exc.status_code, content={"error": {
+            "type": "HTTPException", "component": "api", "message": str(exc.detail), "hint": "", "details": {}}})
+
+    # ------------------------------------------------------------------ core
+    @app.get("/api/health")
+    def health():
+        from ..training import bundle_path
+
+        s = get_settings()
+        return {"status": "ok", "version": APP_VERSION, "debug": s.debug, "time": db.utcnow_iso(),
+                "db_path": str(s.db_path), "model_trained": bundle_path().exists()}
+
+    @app.get("/api/dashboard")
+    def dashboard():
+        return services.dashboard()
+
+    @app.get("/api/events/upcoming")
+    def upcoming():
+        return {"events": services._clean(services.upcoming()), "warnings": []}
+
+    @app.get("/api/events/resolve")
+    def resolve(q: str):
+        from ..predict import resolve_event
+
+        try:
+            e = resolve_event(q)
+            return {"matches": [{"event_id": e.get("event_id"), "name": e["name"], "date": e.get("date"),
+                                 "hypothetical": bool(e.get("hypothetical")), "note": " ".join(e.get("notes", []))}]}
+        except EventResolutionError as exc:
+            return {"matches": [], "message": exc.message}
+
+    @app.post("/api/predict")
+    def predict(req: PredictRequest):
+        from ..predict import predict_event
+
+        res = predict_event(req.event, date_override=req.date, country=req.country, event_type=req.event_type,
+                            top_n=max(1, min(req.top_n, 30)))
+        return services._clean(res)
+
+    @app.get("/api/predictions/history")
+    def prediction_history():
+        rows = db.query("SELECT id, created_at, event_name, event_date, top_pair, top_prob, main_event_announced, "
+                        "outcome_pair, outcome_rank, outcome_prob FROM predictions ORDER BY id DESC LIMIT 500")
+        scored = [r for r in rows if r["outcome_pair"] and not r["main_event_announced"]]
+        summ = {"n_scored": len(scored),
+                "top1": (sum(1 for r in scored if r["outcome_rank"] == 1) / len(scored)) if scored else None,
+                "top3": (sum(1 for r in scored if r["outcome_rank"] and r["outcome_rank"] <= 3) / len(scored)) if scored else None}
+        for r in rows:
+            r["main_event_announced"] = bool(r["main_event_announced"])
+        return {"predictions": rows, "summary": summ}
+
+    # ------------------------------------------------------------------ fighters
+    @app.get("/api/fighters")
+    def fighters(q: str | None = None, division: str | None = None, active_only: bool = True,
+                 limit: int = Query(50, ge=1, le=500)):
+        return {"fighters": services.search_fighters(q, division, active_only, limit)}
+
+    @app.get("/api/fighters/{fighter_id}")
+    def fighter(fighter_id: str):
+        prof = services.fighter_profile(fighter_id)
+        if prof is None:
+            raise HTTPException(404, f"Fighter '{fighter_id}' not found")
+        return prof
+
+    @app.get("/api/divisions")
+    def divisions():
+        return {"divisions": services.divisions()}
+
+    # ------------------------------------------------------------------ model
+    @app.get("/api/model/performance")
+    def performance():
+        from ..backtest import load_report
+        from ..training import bundle_path, load_bundle
+
+        rep = load_report()
+        if not rep:
+            return {"available": False, "message": "No backtest has been run yet. Run 'Backtest' or 'Full refresh' "
+                                                     "on the Data Sources page (or `python -m ufcpredictor backtest`)."}
+        rep = dict(rep)
+        rep["feature_importance"] = []
+        if bundle_path().exists():
+            try:
+                rep["feature_importance"] = _importance(load_bundle())
+            except Exception as exc:
+                log.warning("feature importance unavailable: %s", exc)
+        rep.setdefault("message", None)
+        return services._clean(rep)
+
+    # ------------------------------------------------------------------ data
+    @app.get("/api/sources")
+    def sources():
+        return {"sources": services.sources()}
+
+    @app.get("/api/sources/{source}/traceback")
+    def source_tb(source: str):
+        return {"source": source, "traceback": services.source_traceback(source)}
+
+    @app.get("/api/data/issues")
+    def data_issues(severity: str | None = None):
+        return {"issues": services.issues(severity)}
+
+    @app.get("/api/diagnostics")
+    def diagnostics(network: bool = True):
+        return services.diagnostics(network)
+
+    @app.post("/api/jobs/{kind}")
+    def start_job(kind: str):
+        return {"job_id": jobs.start(kind)}
+
+    @app.get("/api/jobs")
+    def list_jobs():
+        return {"jobs": jobs.list_jobs()}
+
+    @app.get("/api/jobs/{job_id}")
+    def get_job(job_id: int):
+        j = jobs.get(job_id)
+        if j is None:
+            raise HTTPException(404, f"Job {job_id} not found")
+        return j
+
+    @app.get("/api/logs")
+    def logs(lines: int = Query(200, ge=1, le=5000)):
+        return {"lines": tail_log(lines)}
+
+    # ------------------------------------------------------------------ insights
+    @app.get("/api/insights/{kind}")
+    def insights(kind: str, since_year: int | None = None, until_year: int | None = None, division: str | None = None,
+                 min_fights: int | None = None, min_fighters: int | None = None, category: str | None = None,
+                 limit: int = 20):
+        from .. import insights as I
+
+        kw: dict[str, Any] = {}
+        if kind == "overview":
+            return services._clean(I.overview())
+        if kind == "countries":
+            kw = {k: v for k, v in {"since_year": since_year, "min_fighters": min_fighters, "min_fights": min_fights}.items() if v is not None}
+            return services._clean(I.countries(**kw))
+        if kind == "divisions":
+            return services._clean(I.divisions(since_year=since_year))
+        if kind == "trends":
+            return services._clean(I.trends(division=division))
+        if kind == "leaders":
+            return services._clean(I.leaders(category or "wins", limit=limit, since_year=since_year))
+        if kind == "methods":
+            return services._clean(I.methods_by_round(division=division, since_year=since_year))
+        if kind == "upsets":
+            return services._clean(I.upsets(limit=limit, since_year=since_year))
+        raise HTTPException(404, f"Unknown insights view '{kind}'")
+
+    # ------------------------------------------------------------------ frontend
+    if (WEB_DIR / "index.html").exists():
+        if (WEB_DIR / "assets").exists():
+            app.mount("/assets", StaticFiles(directory=WEB_DIR / "assets"), name="assets")
+
+        @app.get("/{path:path}", include_in_schema=False)
+        def spa(path: str):
+            if path.startswith("api/"):
+                raise HTTPException(404, f"Unknown API route /{path}")
+            f = WEB_DIR / path
+            if path and f.is_file() and WEB_DIR in f.resolve().parents:
+                return FileResponse(f)
+            return FileResponse(WEB_DIR / "index.html")
+    else:
+        @app.get("/", include_in_schema=False)
+        def no_frontend():
+            return JSONResponse({"message": "Frontend build not found (ufcpredictor/web). The API is available under /api.",
+                                 "docs": "/docs"})
+    return app
+
+
+def _importance(bundle: dict) -> list[dict[str, Any]]:
+    from ..backtest import label
+
+    out = []
+    meta = bundle["meta"]
+    name = meta["selected_model"]
+    models = bundle["models"]
+    pick = [name] if name in models else []
+    if name == "ensemble":
+        w = meta.get("ensemble_weights") or []
+        members = meta.get("ensemble_members") or []
+        pick = [m for m, _ in sorted(zip(members, w), key=lambda x: -x[1])[:2]]
+    for m in pick + [x for x in ("conditional_logit", "lightgbm_ranker") if x in models and x not in pick]:
+        try:
+            fi = models[m].feature_importance()
+        except Exception:
+            continue
+        if fi is None or len(fi) == 0:
+            continue
+        fi = fi.sort_values("importance", ascending=False).head(30)
+        tot = float(fi["importance"].abs().sum()) or 1.0
+        for r in fi.itertuples(index=False):
+            out.append({"feature": r.feature, "label": label(str(r.feature)), "importance": float(r.importance) / tot,
+                        "method": f"{m}: {r.method}"})
+    return out
+
+
+app = None
+
+
+def get_app() -> FastAPI:
+    global app
+    if app is None:
+        app = create_app()
+    return app

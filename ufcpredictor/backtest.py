@@ -1,0 +1,453 @@
+"""Chronological (rolling-origin) backtest and model comparison.
+
+For every test year Y (``cfg.backtest_first_year`` .. latest):
+
+* **train**  = problems whose event happened before ``(Y-1)-01-01 - embargo``
+* **calib**  = problems with events in ``[(Y-1)-01-01 - embargo, Y-01-01 - embargo)``
+  -> early stopping, probability calibration (temperature + 'other' log-odds) and
+  ensemble weights are fitted here only;
+* base models are then **refit on train + calib** (exactly what production does) and the
+  calibrator from the previous step is applied;
+* **test**   = every event in year Y, predicted from cutoffs 30/60/90 days before the event.
+
+The embargo guarantees that every training label (who headlined) was public before the
+earliest test cutoff. Features are point-in-time by construction (``features.history``).
+"""
+from __future__ import annotations
+
+import json
+import math
+import time
+from dataclasses import asdict
+from typing import Any, Callable
+
+import numpy as np
+import pandas as pd
+
+from . import db
+from .config import ModelConfig, get_settings
+from .errors import InsufficientDataError
+from .features.builder import FIGHTER_FEATURES
+from .features.dataset import ProblemStore, build
+from .logging_setup import get_logger
+from .models.baselines import EloBaseline, RankHeuristic
+from .models.calibration import SoftmaxCalibrator
+from .models.clogit import ConditionalLogit
+from .models.ensemble import LinearPool
+from .models.gbm import LGBMRanker, XGBRanker
+from .models.metrics import evaluate_choice, evaluate_fighters, fighter_marginals
+from .models.sk_models import BinaryLogistic, RandomForestChoice
+
+log = get_logger("backtest")
+
+ERAS = [("2008-2012 (pre-FOX)", 2008, 2012), ("2013-2018 (FOX era)", 2013, 2018),
+        ("2019-2025 (ESPN era)", 2019, 2025), ("2026+ (Paramount era, Meta rankings)", 2026, 2100)]
+
+FEATURE_LABELS = {
+    "is_title_fight": "Title fight (champion + division contender)", "title_x_numbered": "Title fight on a numbered event",
+    "title_x_fn": "Title fight on a Fight Night", "champions_in_pair": "Champions in the matchup",
+    "interims_in_pair": "Interim champions in the matchup", "is_unification": "Title unification",
+    "champ_superfight": "Champion vs champion superfight", "rank_eff_best": "Best divisional rank (0 = champion)",
+    "rank_eff_worst": "Worse divisional rank of the two", "rank_official_best": "Best official UFC rank",
+    "rank_official_worst": "Worse official UFC rank", "queue_best": "Best position in the contender queue",
+    "queue_worst": "Worse position in the contender queue", "challenger_queue_pos": "Challenger's place in title queue",
+    "elo_sum": "Combined Elo rating", "elo_max": "Higher Elo", "elo_min": "Lower Elo", "elo_absdiff": "Elo gap",
+    "win_prob_fav": "Favourite's Elo win probability (competitiveness)", "pv_3m_max": "Popularity (Wikipedia views, higher)",
+    "pv_3m_min": "Popularity (Wikipedia views, lower)", "pv_12m_max_max": "Peak popularity (12 months)",
+    "main_events_max": "Previous main events (more experienced)", "main_events_min": "Previous main events (less experienced)",
+    "numbered_mains_max": "Numbered-event headlining history", "fn_mains_max": "Fight Night headlining history",
+    "mains_3y_max": "Main events in the last 3 years", "title_fights_max": "Previous title fights",
+    "win_streak_max": "Longer win streak", "win_streak_min": "Shorter win streak", "both_won_last": "Both won their last fight",
+    "days_since_last_max": "Longer layoff of the two", "days_since_last_min": "Shorter layoff of the two",
+    "booked_any": "A fighter is already booked elsewhere", "booked_both": "Both fighters booked elsewhere",
+    "host_match_count": "Fighters from the host country", "host_x_fn": "Home fighters on a Fight Night",
+    "host_x_numbered": "Home fighters on a numbered event", "prior_meetings": "Previous meetings (rematch)",
+    "last_meeting_inconclusive": "Previous meeting was inconclusive", "days_since_meeting": "Time since last meeting",
+    "same_division": "Same division", "division_gap": "Weight classes apart", "five_round_fights_max": "5-round experience",
+    "age_max": "Older fighter's age", "age_min": "Younger fighter's age", "is_numbered": "Numbered event",
+    "is_fight_night": "Fight Night", "days_ahead": "Days until the event", "any_unavailable_note": "Injury/inactivity note",
+    "any_next_fight_listed": "Next fight already listed in rankings", "defenses_max": "Title defenses in current reign",
+    "former_champions_in_pair": "Former champions in the matchup", "any_last_main": "Headlined their last fight",
+    "rankbest_x_numbered": "Rank on a numbered event", "pvmax_x_numbered": "Popularity on a numbered event",
+    "mains_x_numbered": "Numbered-event headliner experience on a numbered event", "both_ranked": "Both fighters ranked",
+    "booked_gap_min": "Days between other booking and this event", "any_womens": "Women's division",
+}
+
+
+def label(feature: str) -> str:
+    if feature in FEATURE_LABELS:
+        return FEATURE_LABELS[feature]
+    if feature.startswith("div_"):
+        return f"Division: {feature[4:]}"
+    for suf, word in (("_max", "(higher)"), ("_min", "(lower)")):
+        if feature.endswith(suf):
+            return f"{feature[: -len(suf)].replace('_', ' ')} {word}"
+    return feature.replace("_", " ")
+
+
+def model_factories(quick: bool = False) -> dict[str, Callable[[], Any]]:
+    f: dict[str, Callable[[], Any]] = {
+        "rank_heuristic": RankHeuristic,
+        "elo_baseline": EloBaseline,
+        "conditional_logit": lambda: ConditionalLogit(l2=1.0),
+        "lightgbm_ranker": LGBMRanker,
+    }
+    if not quick:
+        f["logistic_regression"] = BinaryLogistic
+        f["random_forest"] = RandomForestChoice
+        f["xgboost_ranker"] = XGBRanker
+    return f
+
+
+BASELINES = {"rank_heuristic", "elo_baseline"}
+
+
+def _subset(d: dict[str, np.ndarray], gids: np.ndarray) -> dict[str, np.ndarray]:
+    if not d:
+        return {}
+    m = np.isin(d["group"], gids)
+    return {k: v[m] for k, v in d.items()}
+
+
+def group_outcomes(p_rows: np.ndarray, p_other: np.ndarray, y: np.ndarray, groups: np.ndarray) -> pd.DataFrame:
+    """Per-group: probability of the actual outcome, rank of the true pair, multi-class Brier."""
+    order_gids, first = np.unique(groups, return_index=True)
+    order = np.argsort(first)
+    gids = order_gids[order]
+    out = []
+    start = 0
+    # groups are contiguous; iterate boundaries
+    bounds = np.r_[np.flatnonzero(np.diff(groups)) + 1, len(groups)]
+    for gi, end in enumerate(bounds):
+        p = p_rows[start:end]
+        yy = y[start:end]
+        po = float(p_other[gi])
+        if yy.any():
+            j = int(np.argmax(yy))
+            pt = float(p[j])
+            rank = int((p > pt).sum() + 1)
+            brier = float(((p - yy) ** 2).sum() + po ** 2)
+        else:
+            pt, rank = po, None
+            brier = float((p ** 2).sum() + (1 - po) ** 2)
+        out.append({"group": int(groups[start]), "p_true": pt, "rank": rank, "brier": brier, "p_other": po,
+                    "p_top": float(p.max()) if len(p) else 0.0})
+        start = end
+    return pd.DataFrame(out)
+
+
+def summarize(go: pd.DataFrame) -> dict[str, float]:
+    if go.empty:
+        return {}
+    r = go["rank"]
+    return {
+        "n_events": int(len(go)),
+        "top1": float((r <= 1).mean()), "top3": float((r <= 3).mean()), "top5": float((r <= 5).mean()),
+        "log_loss": float(-np.log(np.clip(go["p_true"], 1e-12, 1)).mean()),
+        "brier": float(go["brier"].mean()), "mean_p_other": float(go["p_other"].mean()),
+    }
+
+
+def _fit(name: str, factory, tr: dict, cols: list[str], cal: dict, weight: float):
+    m = factory()
+    Xtr = pd.DataFrame(tr["X"], columns=cols)
+    Xcal = pd.DataFrame(cal["X"], columns=cols) if cal else None
+    kw: dict[str, Any] = {}
+    if name == "conditional_logit":
+        kw = {"offset": tr["offset"].astype(float), "weight": np.full(len(Xtr), weight)}
+    if name.startswith("lightgbm") and cal:
+        kw = {"X_val": Xcal, "y_val": cal["y"].astype(int), "groups_val": cal["group"]}
+    m.fit(Xtr, tr["y"].astype(int), tr["group"], **kw)
+    return m
+
+
+def _merge(a: dict, b: dict) -> dict:
+    if not a:
+        return b
+    if not b:
+        return a
+    return {k: np.concatenate([a[k], b[k]]) for k in a if k in b}
+
+
+def run_backtest(cfg: ModelConfig | None = None, progress: Callable[[float, str], None] | None = None,
+                 quick: bool = False, years: list[int] | None = None, ablations: bool = True,
+                 store: ProblemStore | None = None) -> dict[str, Any]:
+    cfg = cfg or get_settings().model
+    progress = progress or (lambda p, m: log.info("[%3.0f%%] %s", 100 * p, m))
+    t0 = time.time()
+    store = store or build(cfg=cfg, progress=lambda p, m: progress(0.3 * p, m))
+    G = store.groups
+    cols = store.columns
+    all_years = sorted(G["year"].unique())
+    test_years = years or [y for y in all_years if y >= cfg.backtest_first_year]
+    if not test_years:
+        raise InsufficientDataError(f"No test years >= {cfg.backtest_first_year} in the feature store.")
+    factories = model_factories(quick)
+    weight = 1.0 / len(cfg.horizons)
+    per_group: list[pd.DataFrame] = []
+    fighter_rows: list[pd.DataFrame] = []
+    reliab: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {}
+    ens_weights: dict[int, dict[str, float]] = {}
+    fold_info = []
+    for fi, Y in enumerate(test_years):
+        progress(0.3 + 0.6 * fi / len(test_years), f"Backtest fold {Y}: training models")
+        b_train = (pd.Timestamp(f"{Y - 1}-01-01") - pd.Timedelta(days=cfg.embargo_days)).strftime("%Y-%m-%d")
+        b_cal = (pd.Timestamp(f"{Y}-01-01") - pd.Timedelta(days=cfg.embargo_days)).strftime("%Y-%m-%d")
+        g_tr = G[G["event_date"] < b_train]["gid"].to_numpy()
+        g_cal = G[(G["event_date"] >= b_train) & (G["event_date"] < b_cal)]["gid"].to_numpy()
+        g_te = G[G["year"] == Y]["gid"].to_numpy()
+        if len(g_tr) < 150 or len(g_cal) < 20 or len(g_te) == 0:
+            log.warning("skipping fold %s (train=%d calib=%d test=%d groups)", Y, len(g_tr), len(g_cal), len(g_te))
+            continue
+        yrs_tr = [y for y in all_years if y <= Y - 1]
+        tr = _subset(store.load(yrs_tr, "train"), g_tr)
+        cal = _subset(store.load([Y - 2, Y - 1], "full"), g_cal)
+        cal_train = _subset(store.load([Y - 2, Y - 1], "train"), g_cal)
+        te = _subset(store.load([Y], "full"), g_te)
+        Xcal = pd.DataFrame(cal["X"], columns=cols)
+        Xte = pd.DataFrame(te["X"], columns=cols)
+        cal_probs: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        test_probs: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        for name, fac in factories.items():
+            ts = time.time()
+            try:
+                m1 = _fit(name, fac, tr, cols, cal, weight)
+                calib = SoftmaxCalibrator().fit(m1.score(Xcal), cal["y"].astype(int), cal["group"])
+                cal_probs[name] = calib.transform(m1.score(Xcal), cal["group"])
+                # refit on train + calibration window (production procedure), keep the calibrator
+                m2 = m1 if name in BASELINES else _fit(name, fac, _merge(tr, cal_train), cols, cal, weight)
+                test_probs[name] = calib.transform(m2.score(Xte), te["group"])
+            except Exception as exc:   # one failing model must not kill the backtest
+                log.error("model %s failed in fold %s: %s", name, Y, exc, exc_info=True)
+                continue
+            log.info("fold %s %s: %.1fs", Y, name, time.time() - ts)
+        learned = [n for n in cal_probs if n not in BASELINES]
+        if len(learned) >= 2:
+            pool = LinearPool().fit([cal_probs[n] for n in learned], cal["y"].astype(int), cal["group"])
+            test_probs["ensemble"] = pool.combine([test_probs[n] for n in learned])
+            ens_weights[Y] = {n: float(w) for n, w in zip(learned, pool.weights_)}
+        for name, (p_rows, p_other) in test_probs.items():
+            go = group_outcomes(p_rows, p_other, te["y"].astype(int), te["group"])
+            go["model"] = name
+            go["test_year"] = Y
+            per_group.append(go)
+            reliab.setdefault(name, []).append((p_rows.astype(float), te["y"].astype(int)))
+            marg = fighter_marginals(p_rows, te["f1"], te["f2"], te["group"])
+            marg["model"] = name
+            fighter_rows.append(marg)
+        fold_info.append({"year": Y, "train_groups": int(len(g_tr)), "calib_groups": int(len(g_cal)),
+                          "test_groups": int(len(g_te)), "train_until": b_train, "calib_until": b_cal})
+    if not per_group:
+        raise InsufficientDataError("The backtest produced no folds - not enough historical data.")
+    PG = pd.concat(per_group, ignore_index=True).merge(G, left_on="group", right_on="gid", how="left")
+    progress(0.92, "Aggregating metrics")
+    report = _report(PG, pd.concat(fighter_rows, ignore_index=True), reliab, store, cfg, ens_weights, fold_info)
+    if ablations:
+        progress(0.94, "Ablation studies")
+        report["ablations"] = run_ablations(store, cfg, test_years[-4:] if not quick else test_years[-2:])
+    report["runtime_seconds"] = round(time.time() - t0, 1)
+    report["generated_at"] = db.utcnow_iso()
+    save_report(report)
+    progress(1.0, f"Backtest finished: selected {report['selected_model']}")
+    return report
+
+
+def _report(PG: pd.DataFrame, FM: pd.DataFrame, reliab, store: ProblemStore, cfg: ModelConfig,
+            ens_weights, fold_info) -> dict[str, Any]:
+    from .models.metrics import evaluate_choice as _ec  # noqa: F401  (documented equivalence)
+
+    prim = cfg.primary_horizon
+    comparison, by_h, by_era, by_type, by_year = [], [], [], [], []
+    truth = {int(r.gid): {r.true1, r.true2} for r in store.groups.itertuples()}
+    for name, g in PG.groupby("model"):
+        gp = g[g["horizon"] == prim]
+        s = summarize(gp)
+        fm = FM[(FM["model"] == name) & FM["group"].isin(gp["group"])]
+        fe = evaluate_fighters(fm[["group", "fighter", "p"]], {k: v for k, v in truth.items() if k in set(gp["group"])})
+        p_all = np.concatenate([p for p, _ in reliab[name]])
+        y_all = np.concatenate([y for _, y in reliab[name]])
+        comparison.append({"model": name, **s, "ece": _ece(p_all, y_all),
+                           "fighter_top1": fe.get("top1"), "fighter_top5": fe.get("top5"),
+                           "fighter_both_top5": fe.get("both_top5"), "fighter_brier": fe.get("brier"),
+                           "fighter_log_loss": fe.get("log_loss"), "fighter_precision_at_2": fe.get("precision_at_2"),
+                           "fighter_ece": fe.get("ece"), "is_baseline": name in BASELINES})
+        for h, gh in g.groupby("horizon"):
+            by_h.append({"model": name, "horizon_days": int(h), **summarize(gh)})
+        for era, lo, hi in ERAS:
+            ge = gp[(gp["year"] >= lo) & (gp["year"] <= hi)]
+            if len(ge):
+                by_era.append({"era": era, "model": name, **summarize(ge)})
+        for et, ge in gp.groupby("event_type"):
+            by_type.append({"event_type": et, "model": name, **summarize(ge)})
+        for yv, ge in gp.groupby("year"):
+            by_year.append({"year": int(yv), "model": name, **summarize(ge)})
+    comp = pd.DataFrame(comparison)
+    learned = comp[~comp["is_baseline"]]
+    selected = learned.sort_values("log_loss").iloc[0]["model"] if len(learned) else comp.sort_values("log_loss").iloc[0]["model"]
+    calibration = []
+    for name, parts in reliab.items():
+        p_all = np.concatenate([p for p, _ in parts])
+        y_all = np.concatenate([y for _, y in parts])
+        calibration.append({"model": name, "bins": _bins(p_all, y_all), "ece": _ece(p_all, y_all)})
+    fighter_cal = []
+    for name in PG["model"].unique():
+        gp = PG[(PG["model"] == name) & (PG["horizon"] == prim)]
+        fm = FM[(FM["model"] == name) & FM["group"].isin(gp["group"])]
+        yv = np.array([f in truth[int(g)] for g, f in zip(fm["group"], fm["fighter"])], dtype=int)
+        fighter_cal.append({"model": name, "bins": _bins(fm["p"].to_numpy(), yv), "ece": _ece(fm["p"].to_numpy(), yv)})
+    recall = [{"horizon_days": int(h), **v} for h, v in store.recall.items()]
+    return {
+        "available": True, "selected_model": selected, "config": asdict(cfg), "folds": fold_info,
+        "comparison": comp.sort_values("log_loss").to_dict("records"),
+        "by_horizon": by_h, "by_era": by_era, "by_event_type": by_type, "by_year": by_year,
+        "calibration": calibration, "fighter_calibration": fighter_cal, "candidate_recall": recall,
+        "ensemble_weights": {str(k): v for k, v in ens_weights.items()},
+        "factor_analysis": factor_analysis(store),
+        "baselines_note": ("rank_heuristic = champion-vs-highest-ranked rule of thumb; elo_baseline = higher combined Elo. "
+                           "Both are calibrated the same way as the learned models so the comparison is fair."),
+        "n_test_events_primary": int(PG[(PG['horizon'] == prim)]["event_id"].nunique()),
+        "primary_horizon": prim,
+    }
+
+
+BIN_EDGES = [0, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0000001]
+
+
+def _bins(p: np.ndarray, y: np.ndarray) -> list[dict]:
+    out = []
+    idx = np.digitize(p, BIN_EDGES) - 1
+    for b in range(len(BIN_EDGES) - 1):
+        m = idx == b
+        if m.sum():
+            out.append({"p_mean": float(p[m].mean()), "freq": float(y[m].mean()), "count": int(m.sum())})
+    return out
+
+
+def _ece(p: np.ndarray, y: np.ndarray) -> float:
+    bins = _bins(p, y)
+    n = sum(b["count"] for b in bins)
+    return float(sum(b["count"] * abs(b["p_mean"] - b["freq"]) for b in bins) / n) if n else float("nan")
+
+
+def factor_analysis(store: ProblemStore) -> list[dict]:
+    """Which fighter attributes actually correlate with being booked as a headliner (weighted to the full pool)."""
+    z = store.stage_a()
+    X = pd.DataFrame(z["X"], columns=store.stage_a_columns)
+    y = z["y"].astype(float)
+    w = z["w"].astype(float)
+    out = []
+    for c in FIGHTER_FEATURES:
+        if c not in X:
+            continue
+        x = X[c].to_numpy(dtype=float)
+        m = ~np.isnan(x)
+        if m.sum() < 500 or np.nanstd(x[m]) == 0:
+            continue
+        xw, yw, ww = x[m], y[m], w[m]
+        mx, my = np.average(xw, weights=ww), np.average(yw, weights=ww)
+        cov = np.average((xw - mx) * (yw - my), weights=ww)
+        sx = math.sqrt(np.average((xw - mx) ** 2, weights=ww))
+        sy = math.sqrt(np.average((yw - my) ** 2, weights=ww))
+        corr = cov / (sx * sy) if sx > 0 and sy > 0 else 0.0
+        q_lo, q_hi = np.quantile(xw, [0.1, 0.9])
+        hi = xw >= q_hi
+        lo = xw <= q_lo
+        out.append({"feature": c, "label": label(c), "correlation": float(corr),
+                    "headliner_rate_top_decile": float(np.average(yw[hi], weights=ww[hi])) if hi.any() else None,
+                    "headliner_rate_bottom_decile": float(np.average(yw[lo], weights=ww[lo])) if lo.any() else None,
+                    "coverage": float(m.mean())})
+    out.sort(key=lambda r: -abs(r["correlation"]))
+    return out
+
+
+ABLATION_GROUPS = {
+    "no_booking_proxy": ("Without booking/availability features (tests sensitivity to the backtest booking proxy)",
+                         ["booked_any", "booked_both", "booked_gap_min", "queue_best", "queue_worst", "challenger_queue_pos"]),
+    "no_official_rankings": ("Without official rankings (Elo-derived ranks only)",
+                             ["rank_official_best", "rank_official_worst", "both_ranked", "rank_change_max", "rank_change_min",
+                              "any_next_fight_listed", "any_unavailable_note"]),
+    "no_popularity": ("Without Wikipedia popularity", ["pv_3m_max", "pv_3m_min", "pv_12m_max_max", "pv_12m_max_min", "pvmax_x_numbered"]),
+    "no_headlining_history": ("Without previous headlining history",
+                              ["main_events_max", "main_events_min", "numbered_mains_max", "numbered_mains_min", "fn_mains_max",
+                               "fn_mains_min", "mains_3y_max", "mains_3y_min", "mains_x_numbered", "any_last_main", "co_mains_max", "co_mains_min"]),
+    "no_host_country": ("Without host-country features", ["host_match_count", "host_x_fn", "host_x_numbered"]),
+}
+
+
+def run_ablations(store: ProblemStore, cfg: ModelConfig, years: list[int]) -> list[dict]:
+    """Conditional logit with feature groups removed (fast, transparent), evaluated on the most recent test years."""
+    G = store.groups
+    cols = store.columns
+    out = []
+    variants = {"full_model": ("All features", [])} | ABLATION_GROUPS
+    results: dict[str, list[pd.DataFrame]] = {k: [] for k in variants}
+    for Y in years:
+        b_train = (pd.Timestamp(f"{Y - 1}-01-01") - pd.Timedelta(days=cfg.embargo_days)).strftime("%Y-%m-%d")
+        b_cal = (pd.Timestamp(f"{Y}-01-01") - pd.Timedelta(days=cfg.embargo_days)).strftime("%Y-%m-%d")
+        g_tr = G[G["event_date"] < b_train]["gid"].to_numpy()
+        g_cal = G[(G["event_date"] >= b_train) & (G["event_date"] < b_cal)]["gid"].to_numpy()
+        g_te = G[(G["year"] == Y) & (G["horizon"] == cfg.primary_horizon)]["gid"].to_numpy()
+        tr = _subset(store.load([y for y in store.years if y <= Y - 1], "train"), g_tr)
+        cal = _subset(store.load([Y - 2, Y - 1], "full"), g_cal)
+        te = _subset(store.load([Y], "full"), g_te)
+        if not tr or not te or not cal:
+            continue
+        for name, (_, drop) in variants.items():
+            keep = [i for i, c in enumerate(cols) if c not in set(drop)]
+            kc = [cols[i] for i in keep]
+            m = ConditionalLogit(l2=1.0).fit(pd.DataFrame(tr["X"][:, keep], columns=kc), tr["y"].astype(int), tr["group"],
+                                             offset=tr["offset"].astype(float), weight=np.full(len(tr["y"]), 1 / len(cfg.horizons)))
+            calib = SoftmaxCalibrator().fit(m.score(pd.DataFrame(cal["X"][:, keep], columns=kc)), cal["y"].astype(int), cal["group"])
+            p, po = calib.transform(m.score(pd.DataFrame(te["X"][:, keep], columns=kc)), te["group"])
+            results[name].append(group_outcomes(p, po, te["y"].astype(int), te["group"]))
+    for name, (desc, _) in variants.items():
+        if results[name]:
+            s = summarize(pd.concat(results[name]))
+            out.append({"name": name, "description": desc, **s})
+    return out
+
+
+def sanitize(o):
+    """Recursively convert numpy types and NaN/inf to JSON-safe values (NaN -> None)."""
+    if isinstance(o, dict):
+        return {str(k): sanitize(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [sanitize(v) for v in o]
+    if isinstance(o, np.ndarray):
+        return [sanitize(v) for v in o.tolist()]
+    if isinstance(o, (np.integer,)):
+        return int(o)
+    if isinstance(o, (float, np.floating)):
+        return float(o) if math.isfinite(float(o)) else None
+    if isinstance(o, (np.bool_,)):
+        return bool(o)
+    return o
+
+
+def save_report(report: dict[str, Any]) -> None:
+    path = get_settings().artifacts_dir / "backtest_latest.json"
+    report = sanitize(report)
+    path.write_text(json.dumps(report, default=_json_default, indent=1), encoding="utf-8")
+    with db.session() as conn:
+        conn.execute("INSERT INTO model_runs(created_at, kind, model_version, status, config, summary, artifact_path) "
+                     "VALUES (?,?,?,?,?,?,?)",
+                     (db.utcnow_iso(), "backtest", report.get("selected_model"), "succeeded",
+                      json.dumps(report.get("config"), default=str),
+                      json.dumps({"comparison": report.get("comparison")}, default=_json_default), str(path)))
+
+
+def load_report() -> dict[str, Any] | None:
+    path = get_settings().artifacts_dir / "backtest_latest.json"
+    if not path.exists():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _json_default(o):
+    if isinstance(o, (np.integer,)):
+        return int(o)
+    if isinstance(o, (np.floating,)):
+        return None if not np.isfinite(o) else float(o)
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    return str(o)

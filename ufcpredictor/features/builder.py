@@ -1,0 +1,385 @@
+"""Feature construction for one prediction problem (an event seen from a cutoff date).
+
+``FeatureContext`` loads every point-in-time data structure once. For a given event and
+cutoff it builds:
+
+1. the **fighter frame** - one row per fighter in the candidate pool (fighters with a UFC
+   bout in the ``active_days`` before the cutoff, plus current champions / ranked fighters);
+2. the **pair frame** - one row per candidate matchup, with symmetric aggregates of both
+   fighters' features plus matchup-specific features (title fight, unification, contender
+   queue position, rematch, host country, booking conflicts, division, event type).
+
+Only data dated strictly before the cutoff is used (see ``history.state_at``).
+"""
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+
+from .. import db
+from ..config import ModelConfig, get_settings
+from ..ingest.normalize import DIVISION_INDEX, DIVISIONS, WOMEN_DIVISIONS
+from .context import ChampionTimeline, Popularity, RankingsHistory, nationalities
+from .elo import win_probability
+from .history import FighterHistory
+
+UNRANKED = 20.0          # effective rank used for unranked fighters (ranks run 0 = champion .. 15)
+BOOKING_WINDOW_AFTER = 28  # days after the target event within which another booking blocks a fighter
+BOOKING_KNOWN_DAYS = 56    # backtest proxy only counts bouts this many days after the cutoff (cards announced by then)
+
+FIGHTER_FEATURES = [
+    "is_champion", "is_interim", "former_champion", "reign_defenses", "title_defenses_career",
+    "n_fights", "win_rate", "win_streak", "loss_streak", "last_won", "last_finish_win", "wins_last5",
+    "days_since_last", "fights_2y", "age", "tenure_years",
+    "elo", "elo_peak", "elo_rank_div", "opp_elo_last5",
+    "main_events", "numbered_mains", "fn_mains", "co_mains", "mains_3y", "title_fights", "title_wins",
+    "five_round_fights", "last_was_main", "last_was_title",
+    "ko_rate", "sub_rate", "finish_rate", "finished_losses",
+    "slpm", "sapm", "str_diff", "sig_acc", "sig_def", "td_avg", "td_acc", "td_def", "kd_per_fight",
+    "slpm_last3", "sapm_last3",
+    "rank_official", "ranked", "rank_change", "p4p_rank", "rank_eff", "rank_next_fight_listed", "rank_unavailable_note",
+    "pv_3m", "pv_12m_max", "pv_trend",
+    "host_match", "booked", "booked_gap_days", "is_womens",
+]
+
+PAIR_SYMMETRIC = [
+    "elo", "rank_eff", "main_events", "numbered_mains", "fn_mains", "title_fights", "title_wins", "win_streak",
+    "days_since_last", "age", "pv_3m", "pv_12m_max", "five_round_fights", "fights_2y", "str_diff", "wins_last5",
+    "opp_elo_last5", "n_fights", "finish_rate", "rank_change", "mains_3y", "win_rate", "co_mains", "tenure_years",
+]
+
+
+@dataclass
+class EventSpec:
+    event_id: str | None
+    name: str
+    date: str               # YYYY-MM-DD
+    event_type: str         # numbered | fight_night | tuf_finale | special
+    country: str | None
+
+
+class FeatureContext:
+    def __init__(self, cfg: ModelConfig | None = None):
+        self.cfg = cfg or get_settings().model
+        self.history = FighterHistory()
+        self.champs = ChampionTimeline(self.history.bouts)
+        self.ranks = RankingsHistory()
+        self.pop = Popularity()
+        self.nat = nationalities()
+        fr = db.query("SELECT fighter_id, name, dob FROM fighters")
+        self.dob = {r["fighter_id"]: r["dob"] for r in fr if r["dob"]}
+        self.names = {r["fighter_id"]: r["name"] for r in fr}
+        self.names.update({k: v for k, v in self.history.names.items() if k not in self.names})
+        # meetings index: frozenset(a,b) -> list of (date, result, method, title)
+        self.meetings: dict[frozenset, list[tuple]] = defaultdict(list)
+        b = self.history.bouts.dropna(subset=["fighter1_id", "fighter2_id"])
+        for r in b.itertuples(index=False):
+            self.meetings[frozenset((r.fighter1_id, r.fighter2_id))].append(
+                (r.date, r.result, r.method, int(r.is_title_bout)))
+        self.event_fighters: dict[str, set] = defaultdict(set)
+        for r in b.itertuples(index=False):
+            self.event_fighters[r.event_id].update((r.fighter1_id, r.fighter2_id))
+        main = b[b["bout_order"] == 0]
+        self.main_pair = {r.event_id: (r.fighter1_id, r.fighter2_id) for r in main.itertuples(index=False)}
+
+    # ================================================================ fighter frame
+    def pool(self, cutoff: str) -> list[str]:
+        active = set(self.history.active_fighters(cutoff, self.cfg.active_days))
+        snap = self.ranks.at(cutoff)
+        if snap is not None:
+            active |= set(snap.rank.keys())
+        st = self.champs.state_at(cutoff, snap)
+        active |= {v for d in st.values() for v in d.values() if v}
+        return sorted(active)
+
+    def fighter_frame(self, event: EventSpec, cutoff: str, *, bookings: dict[str, dict] | None = None,
+                      exclude: set[str] | None = None, pool: list[str] | None = None) -> pd.DataFrame:
+        """One row per pool fighter with point-in-time features (index = fighter_id).
+
+        ``bookings``: fighter_id -> {"date": event date, "event": name}; when None (backtest),
+        the booking proxy (next real bout on another card within the window) is used.
+        """
+        pool = pool if pool is not None else self.pool(cutoff)
+        if exclude:
+            pool = [f for f in pool if f not in exclude]
+        h = self.history
+        st = h.state_at(cutoff, pool)
+        pool = [f for f in pool if f in st.index]
+        st = st.loc[pool]
+        snap = self.ranks.at(cutoff)
+        prev = self.ranks.at_days_before(cutoff, 60)
+        champ_state = self.champs.state_at(cutoff, snap)
+        defenses = self.champs.defenses_before(cutoff)
+        tdate = pd.Timestamp(cutoff)
+        f = pd.DataFrame(index=pd.Index(pool, name="fighter_id"))
+        f["name"] = [self.names.get(x, x) for x in pool]
+        # division: champion's title division > ranked division > last bout division
+        div = st["division"].copy()
+        champ_div = {}
+        interim_div = {}
+        for d, s_ in champ_state.items():
+            if s_["undisputed"]:
+                champ_div.setdefault(s_["undisputed"], d)
+            if s_["interim"]:
+                interim_div.setdefault(s_["interim"], d)
+        rank_map = snap.rank if snap else {}
+        for fid in pool:
+            if fid in champ_div:
+                div[fid] = champ_div[fid]
+            elif fid in interim_div:
+                div[fid] = interim_div[fid]
+            elif fid in rank_map:
+                div[fid] = rank_map[fid][0]
+        f["division"] = div
+        f["is_champion"] = [1.0 if x in champ_div else 0.0 for x in pool]
+        f["is_interim"] = [1.0 if x in interim_div else 0.0 for x in pool]
+        f["champ_division"] = [champ_div.get(x) or interim_div.get(x) for x in pool]
+        f["former_champion"] = ((st["title_wins"] > 0) & (f["is_champion"] == 0) & (f["is_interim"] == 0)).astype(float)
+        f["reign_defenses"] = [float(self.champs.reign_defenses(cutoff, x, champ_div[x])) if x in champ_div else 0.0
+                               for x in pool]
+        f["title_defenses_career"] = [float(defenses.get(x, 0)) for x in pool]
+        n = st["n_fights"].astype(float)
+        decisive = (st["wins"] + st["losses"]).astype(float)
+        f["n_fights"] = n
+        f["win_rate"] = (st["wins"] / decisive.where(decisive > 0)).astype(float)
+        f["win_streak"] = st["win_streak"].astype(float)
+        f["loss_streak"] = st["loss_streak"].astype(float)
+        f["last_won"] = st["res"].eq("W").astype(float)
+        f["last_finish_win"] = (st["res"].eq("W") & st["method"].isin(["KO/TKO", "SUB"])).astype(float)
+        f["wins_last5"] = st["wins_last5"].astype(float)
+        f["last_date"] = st["date"]
+        f["days_since_last"] = (tdate - st["date_ts"]).dt.days.astype(float)
+        win2 = h.window_counts(cutoff, 730, ["n_fights"], pool)
+        f["fights_2y"] = win2["n_fights"].reindex(pool).astype(float)
+        win3 = h.window_counts(cutoff, 1095, ["main_events"], pool)
+        f["mains_3y"] = win3["main_events"].reindex(pool).astype(float)
+        f["age"] = [((tdate - pd.Timestamp(self.dob[x])).days / 365.25) if x in self.dob else math.nan for x in pool]
+        f["tenure_years"] = ((tdate - pd.to_datetime(st["first_date"])).dt.days / 365.25).astype(float)
+        f["elo"] = st["post_elo"].astype(float)
+        f["elo_peak"] = st["elo_peak"].astype(float)
+        f["opp_elo_last5"] = st["opp_elo_last5"].astype(float)
+        for c in ("main_events", "numbered_mains", "fn_mains", "co_mains", "title_fights", "title_wins", "five_round_fights",
+                  "finished_losses"):
+            f[c] = st[c].astype(float)
+        f["last_was_main"] = st["is_main"].astype(float)
+        f["last_was_title"] = st["is_title_bout"].astype(float)
+        wins = st["wins"].astype(float)
+        f["ko_rate"] = st["ko_wins"] / n
+        f["sub_rate"] = st["sub_wins"] / n
+        f["finish_rate"] = ((st["ko_wins"] + st["sub_wins"]) / wins.where(wins > 0)).astype(float)
+        mins = (st["stat_time_sec"] / 60.0).astype(float)
+        mins = mins.where(mins > 0)
+        f["slpm"] = st["sig_l"] / mins
+        f["sapm"] = st["sig_abs"] / mins
+        f["str_diff"] = f["slpm"] - f["sapm"]
+        f["sig_acc"] = (st["sig_l"] / st["sig_a"].where(st["sig_a"] > 0)).astype(float)
+        f["sig_def"] = (1 - st["sig_abs"] / st["opp_sig_a"].where(st["opp_sig_a"] > 0)).astype(float)
+        f["td_avg"] = st["td_l"] / mins * 15
+        f["td_acc"] = (st["td_l"] / st["td_a"].where(st["td_a"] > 0)).astype(float)
+        f["td_def"] = (1 - st["opp_td_l"] / st["opp_td_a"].where(st["opp_td_a"] > 0)).astype(float)
+        f["kd_per_fight"] = st["kd"] / n
+        f["slpm_last3"] = st["slpm_last3"].astype(float)
+        f["sapm_last3"] = st["sapm_last3"].astype(float)
+        # Elo rank within division among recently active fighters
+        recent = f["days_since_last"] <= 730
+        f["elo_rank_div"] = np.nan
+        for d, g in f[recent].groupby("division"):
+            f.loc[g.index, "elo_rank_div"] = g["elo"].rank(ascending=False, method="min")
+        # official rankings (NaN when no snapshot exists for this date)
+        if snap is not None:
+            f["rank_official"] = [0.0 if (x in champ_div or x in interim_div) else
+                                  float(rank_map[x][1]) if x in rank_map else math.nan for x in pool]
+            f["ranked"] = f["rank_official"].notna().astype(float)
+            pr = prev.rank if prev else {}
+            f["rank_change"] = [(float(pr[x][1]) if x in pr else 16.0) - (float(rank_map[x][1]) if x in rank_map else 16.0)
+                                if prev is not None else math.nan for x in pool]
+            f["p4p_rank"] = [float(snap.p4p[x]) if x in snap.p4p else math.nan for x in pool]
+            f["rank_next_fight_listed"] = [1.0 if x in snap.next_fight else 0.0 for x in pool]
+            f["rank_unavailable_note"] = [1.0 if self.ranks.unavailable_note(snap.note.get(x)) else 0.0 for x in pool]
+            f["rank_eff"] = f["rank_official"].fillna(UNRANKED)
+            f["rank_source"] = f"{snap.source} {snap.published_date}"
+        else:
+            for c in ("rank_official", "ranked", "rank_change", "p4p_rank", "rank_next_fight_listed", "rank_unavailable_note"):
+                f[c] = math.nan
+            f["rank_eff"] = np.where(f["is_champion"] + f["is_interim"] > 0, 0.0,
+                                     np.minimum(f["elo_rank_div"].fillna(UNRANKED), UNRANKED))
+            f["rank_source"] = "derived (Elo)"
+        # popularity
+        pv = [self.pop.features(x, cutoff) for x in pool]
+        f["pv_3m"] = [p[0] for p in pv]
+        f["pv_12m_max"] = [p[1] for p in pv]
+        f["pv_trend"] = [p[2] for p in pv]
+        # host country
+        if event.country:
+            f["host_match"] = [(1.0 if self.nat[x] == event.country else 0.0) if x in self.nat else math.nan for x in pool]
+        else:
+            f["host_match"] = math.nan
+        f["nationality"] = [self.nat.get(x) for x in pool]
+        # bookings
+        if bookings is None:
+            bookings = self.booking_proxy(event, cutoff)
+        ev_date = pd.Timestamp(event.date)
+        f["booked"] = [1.0 if x in bookings else 0.0 for x in pool]
+        f["booked_gap_days"] = [abs((pd.Timestamp(bookings[x]["date"]) - ev_date).days) if x in bookings and bookings[x].get("date")
+                                else math.nan for x in pool]
+        f["is_womens"] = f["division"].isin(WOMEN_DIVISIONS).astype(float)
+        return f
+
+    def booking_proxy(self, event: EventSpec, cutoff: str) -> dict[str, dict]:
+        """Backtest stand-in for 'announced bookings': the fighter's real bout on ANOTHER card dated between the
+        cutoff and the target event + BOOKING_WINDOW_AFTER days. The target event's own card is never used."""
+        # Only bouts that would realistically already be announced at the cutoff: cards within the next
+        # BOOKING_KNOWN_DAYS days (UFC cards are typically built 6-10 weeks out).
+        end = min(pd.Timestamp(event.date) + pd.Timedelta(days=BOOKING_WINDOW_AFTER),
+                  pd.Timestamp(cutoff) + pd.Timedelta(days=BOOKING_KNOWN_DAYS)).strftime("%Y-%m-%d")
+        rows = self.history.fights_between(cutoff, end)
+        if event.event_id:
+            rows = rows[rows["event_id"] != event.event_id]
+        out: dict[str, dict] = {}
+        ev_date = pd.Timestamp(event.date)
+        for r in rows.itertuples(index=False):
+            cur = out.get(r.fighter_id)
+            if cur is None or abs((pd.Timestamp(r.date) - ev_date).days) < abs((pd.Timestamp(cur["date"]) - ev_date).days):
+                out[r.fighter_id] = {"date": r.date, "event": r.event_name, "opponent_id": r.opp_id, "source": "realized bout (backtest proxy)"}
+        return out
+
+    # ================================================================ pair frame
+    def pair_frame(self, ff: pd.DataFrame, pairs: np.ndarray, event: EventSpec, cutoff: str,
+                   horizon_days: float) -> pd.DataFrame:
+        """Matchup features for index pairs (rows of ``ff``)."""
+        a, b = pairs[:, 0], pairs[:, 1]
+        A = ff.iloc[a].reset_index()
+        B = ff.iloc[b].reset_index()
+        P: dict[str, np.ndarray] = {}   # built column-wise, converted to a DataFrame once at the end
+        P["fighter1_id"] = A["fighter_id"].to_numpy()
+        P["fighter2_id"] = B["fighter_id"].to_numpy()
+        for c in PAIR_SYMMETRIC:
+            x, y = A[c].to_numpy(dtype=float), B[c].to_numpy(dtype=float)
+            P[f"{c}_max"] = np.fmax(x, y)
+            P[f"{c}_min"] = np.fmin(x, y)
+        ea, eb = A["elo"].to_numpy(dtype=float), B["elo"].to_numpy(dtype=float)
+        P["elo_sum"] = ea + eb
+        P["elo_absdiff"] = np.abs(ea - eb)
+        P["win_prob_fav"] = np.maximum(win_probability(ea, eb), win_probability(eb, ea))
+        P["rank_eff_best"] = P["rank_eff_min"]
+        P["rank_eff_worst"] = P["rank_eff_max"]
+        ro_a, ro_b = A["rank_official"].to_numpy(dtype=float), B["rank_official"].to_numpy(dtype=float)
+        P["rank_official_best"] = np.fmin(ro_a, ro_b)
+        P["rank_official_worst"] = np.fmax(ro_a, ro_b)
+        P["both_ranked"] = np.where(np.isnan(A["ranked"].to_numpy(dtype=float)), np.nan,
+                                    (A["ranked"].to_numpy(dtype=float) * B["ranked"].to_numpy(dtype=float)))
+        div_a, div_b = A["division"].to_numpy(dtype=object), B["division"].to_numpy(dtype=object)
+        ca, cb = A["is_champion"].to_numpy(), B["is_champion"].to_numpy()
+        ia, ib = A["is_interim"].to_numpy(), B["is_interim"].to_numpy()
+        cda, cdb = A["champ_division"].to_numpy(dtype=object), B["champ_division"].to_numpy(dtype=object)
+        pair_div = np.where((ca + ia) > 0, cda, np.where((cb + ib) > 0, cdb, div_a))
+        P["division"] = pair_div
+        P["same_division"] = (div_a == div_b).astype(float)
+        idx_a = np.array([DIVISION_INDEX.get(d, np.nan) if isinstance(d, str) else np.nan for d in div_a], dtype=float)
+        idx_b = np.array([DIVISION_INDEX.get(d, np.nan) if isinstance(d, str) else np.nan for d in div_b], dtype=float)
+        P["division_gap"] = np.abs(idx_a - idx_b)
+        title_a = ((ca + ia) > 0) & ((div_b == cda) | ((cb + ib) > 0))
+        title_b = ((cb + ib) > 0) & ((div_a == cdb) | ((ca + ia) > 0))
+        P["is_title_fight"] = (title_a | title_b).astype(float)
+        P["is_unification"] = (((ca > 0) & (ib > 0) & (cda == B["champ_division"].to_numpy(dtype=object))) |
+                               ((cb > 0) & (ia > 0) & (cdb == A["champ_division"].to_numpy(dtype=object)))).astype(float)
+        P["champions_in_pair"] = (ca + cb).astype(float)
+        P["interims_in_pair"] = (ia + ib).astype(float)
+        P["champ_superfight"] = (((ca + ia) > 0) & ((cb + ib) > 0) & (cda != cdb)).astype(float)
+        P["former_champions_in_pair"] = (A["former_champion"].to_numpy() + B["former_champion"].to_numpy()).astype(float)
+        P["defenses_max"] = np.fmax(A["reign_defenses"].to_numpy(dtype=float), B["reign_defenses"].to_numpy(dtype=float))
+        # contender queue: position among available (not booked) non-champions of the pair division by rank_eff, elo
+        queue = self._queues(ff)
+        qa = np.array([queue.get((d, fid), np.nan) for d, fid in zip(pair_div, A["fighter_id"])], dtype=float)
+        qb = np.array([queue.get((d, fid), np.nan) for d, fid in zip(pair_div, B["fighter_id"])], dtype=float)
+        P["queue_best"] = np.fmin(qa, qb)
+        P["queue_worst"] = np.fmax(qa, qb)
+        P["challenger_queue_pos"] = np.where(P["is_title_fight"] > 0, np.where((ca + ia) > 0, qb, qa), np.nan)
+        hm_a, hm_b = A["host_match"].to_numpy(dtype=float), B["host_match"].to_numpy(dtype=float)
+        both_nan = np.isnan(hm_a) & np.isnan(hm_b)
+        P["host_match_count"] = np.where(both_nan, np.nan, np.nansum(np.vstack([hm_a, hm_b]), axis=0))
+        bk_a, bk_b = A["booked"].to_numpy(dtype=float), B["booked"].to_numpy(dtype=float)
+        P["booked_any"] = np.fmax(bk_a, bk_b)
+        P["booked_both"] = bk_a * bk_b
+        P["booked_gap_min"] = np.fmin(A["booked_gap_days"].to_numpy(dtype=float), B["booked_gap_days"].to_numpy(dtype=float))
+        P["both_won_last"] = A["last_won"].to_numpy(dtype=float) * B["last_won"].to_numpy(dtype=float)
+        P["any_last_main"] = np.fmax(A["last_was_main"].to_numpy(dtype=float), B["last_was_main"].to_numpy(dtype=float))
+        P["any_unavailable_note"] = np.fmax(A["rank_unavailable_note"].to_numpy(dtype=float), B["rank_unavailable_note"].to_numpy(dtype=float))
+        P["any_next_fight_listed"] = np.fmax(A["rank_next_fight_listed"].to_numpy(dtype=float), B["rank_next_fight_listed"].to_numpy(dtype=float))
+        P["any_womens"] = np.fmax(A["is_womens"].to_numpy(dtype=float), B["is_womens"].to_numpy(dtype=float))
+        # rematch features
+        n_meet, days_meet, inconcl, meet_title = [], [], [], []
+        tcut = pd.Timestamp(cutoff)
+        for fa, fb_ in zip(P["fighter1_id"], P["fighter2_id"]):
+            ms = [m for m in self.meetings.get(frozenset((fa, fb_)), []) if m[0] < cutoff]
+            n_meet.append(float(len(ms)))
+            if ms:
+                last = max(ms)
+                days_meet.append(float((tcut - pd.Timestamp(last[0])).days))
+                inconcl.append(1.0 if last[1] in ("nc", "draw") or last[2] in ("DEC_S", "DEC_M", "OVERTURNED", "CNC", "DQ") else 0.0)
+                meet_title.append(float(last[3]))
+            else:
+                days_meet.append(np.nan)
+                inconcl.append(0.0)
+                meet_title.append(0.0)
+        P["prior_meetings"] = np.array(n_meet, dtype=float)
+        P["days_since_meeting"] = np.array(days_meet, dtype=float)
+        P["last_meeting_inconclusive"] = np.array(inconcl, dtype=float)
+        P["last_meeting_title"] = np.array(meet_title, dtype=float)
+        # event context and division indicators
+        et = event.event_type
+        ones = np.ones(len(pairs))
+        P["is_numbered"] = ones * float(et == "numbered")
+        P["is_fight_night"] = ones * float(et == "fight_night")
+        P["is_tuf_finale"] = ones * float(et == "tuf_finale")
+        P["is_special"] = ones * float(et == "special")
+        P["event_country_known"] = ones * float(bool(event.country))
+        P["days_ahead"] = ones * float(horizon_days)
+        for d in DIVISIONS:
+            P[f"div_{d}"] = (pair_div == d).astype(float)
+        # explicit interactions (lets linear models express event-type-specific booking logic)
+        P["title_x_numbered"] = P["is_title_fight"] * P["is_numbered"]
+        P["title_x_fn"] = P["is_title_fight"] * P["is_fight_night"]
+        hm = np.nan_to_num(P["host_match_count"], nan=0.0)
+        P["host_x_fn"] = hm * (1 - P["is_numbered"])
+        P["host_x_numbered"] = hm * P["is_numbered"]
+        P["rankbest_x_numbered"] = P["rank_eff_best"] * P["is_numbered"]
+        P["pvmax_x_numbered"] = np.nan_to_num(P["pv_3m_max"], nan=0.0) * P["is_numbered"]
+        P["mains_x_numbered"] = P["numbered_mains_max"] * P["is_numbered"]
+        return pd.DataFrame(P)
+
+    @staticmethod
+    def _queues(ff: pd.DataFrame) -> dict[tuple[str, str], float]:
+        q: dict[tuple[str, str], float] = {}
+        avail = ff[(ff["is_champion"] == 0) & (ff["is_interim"] == 0) & (ff["booked"] == 0)]
+        for d, g in avail.groupby("division"):
+            order = g.sort_values(["rank_eff", "elo"], ascending=[True, False]).index
+            for i, fid in enumerate(order):
+                q[(d, fid)] = float(i + 1)
+        return q
+
+
+PAIR_META_COLS = ["fighter1_id", "fighter2_id", "division"]
+
+
+def pair_feature_columns(P: pd.DataFrame) -> list[str]:
+    return [c for c in P.columns if c not in PAIR_META_COLS]
+
+
+STAGE_A_EVENT_COLS = ["is_numbered", "is_fight_night", "days_ahead"]
+
+
+def stage_a_matrix(ff: pd.DataFrame, event: EventSpec, horizon_days: float) -> pd.DataFrame:
+    """Fighter-level design matrix for the retrieval model."""
+    X = ff[FIGHTER_FEATURES].astype(float).copy()
+    X["is_numbered"] = float(event.event_type == "numbered")
+    X["is_fight_night"] = float(event.event_type == "fight_night")
+    X["days_ahead"] = float(horizon_days)
+    X["champ_x_numbered"] = (X["is_champion"] + X["is_interim"]) * X["is_numbered"]
+    X["host_x_fn"] = X["host_match"].fillna(0) * (1 - X["is_numbered"])
+    X["mains_x_numbered"] = X["numbered_mains"] * X["is_numbered"]
+    return X

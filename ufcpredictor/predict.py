@@ -1,0 +1,520 @@
+"""Live prediction for an upcoming (or hypothetical) UFC event.
+
+Flow: resolve the event -> load today's point-in-time state -> known bookings from
+announced cards and the rankings' "next fight" column -> candidate pool -> stage-A
+retrieval -> candidate matchups -> calibrated probabilities from every model -> explanations.
+Every prediction is logged so it can be scored once the real main event is known.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+import threading
+from datetime import date, timedelta
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from . import db
+from .backtest import label, load_report
+from .config import get_settings
+from .errors import EventResolutionError, NotTrainedError
+from .features.builder import EventSpec, FeatureContext, stage_a_matrix
+from .features.candidates import generate_pairs
+from .features.dataset import fingerprint
+from .ingest import normalize as N
+from .logging_setup import get_logger
+from .training import load_bundle, score_all
+
+log = get_logger("predict")
+
+DISCLAIMER = ("These are statistical model estimates of who the UFC will book as the main event, learned from historical "
+              "booking patterns. They are not guarantees, inside information or betting advice. The 'other' share is the "
+              "model's probability that the main event is a pairing not listed (e.g. a debut, a returning star, a catch-weight "
+              "booking or a fighter outside the candidate set).")
+
+_lock = threading.Lock()
+_live: dict[str, Any] = {}
+
+
+# ===================================================================== live context
+def live_context() -> FeatureContext:
+    """FeatureContext cached until the database changes."""
+    fp = fingerprint(get_settings().model)
+    with _lock:
+        if _live.get("fp") != fp:
+            log.info("building live feature context (%s)", fp)
+            _live.clear()
+            _live["ctx"] = FeatureContext(get_settings().model)
+            _live["fp"] = fp
+        return _live["ctx"]
+
+
+def live_cutoff() -> str:
+    """Use everything known up to now (features use data strictly before the cutoff)."""
+    return (date.today() + timedelta(days=1)).isoformat()
+
+
+def current_frame() -> pd.DataFrame:
+    """Point-in-time features of every pool fighter as of now (for profiles / dashboard)."""
+    ctx = live_context()
+    with _lock:
+        if "ff" in _live:
+            return _live["ff"]
+    spec = EventSpec(None, "current", (date.today() + timedelta(days=60)).isoformat(), "numbered", None)
+    ff = ctx.fighter_frame(spec, live_cutoff(), bookings=known_bookings(None, ctx))
+    with _lock:
+        _live["ff"] = ff
+    return ff
+
+
+# ===================================================================== events
+def upcoming_events() -> list[dict[str, Any]]:
+    today = date.today().isoformat()
+    evs = db.query("SELECT * FROM events WHERE status='scheduled' AND date>=? ORDER BY date", (today,))
+    out = []
+    for e in evs:
+        bouts = db.query("SELECT * FROM scheduled_bouts WHERE event_id=? ORDER BY is_main_event DESC, bout_order", (e["event_id"],))
+        sources = sorted({b["source"] for b in bouts} | {e["source"]})
+        out.append({**e, "announced_main_event": announced_main(e, bouts), "sources": sources,
+                    "days_until": (date.fromisoformat(e["date"]) - date.today()).days})
+    return out
+
+
+def announced_main(event: dict, bouts: list[dict] | None = None) -> dict | None:
+    """Main event if a source has announced it (card position 0 / marked main event, or 'A vs. B' in the official name)."""
+    bouts = bouts if bouts is not None else db.query("SELECT * FROM scheduled_bouts WHERE event_id=?", (event["event_id"],))
+    mains = [b for b in bouts if b["is_main_event"]]
+    if mains:
+        # prefer ESPN (structured card order), then Wikipedia
+        mains.sort(key=lambda b: {"espn": 0, "wikipedia": 1}.get(b["source"], 2))
+        b = mains[0]
+        return {"fighter1": b["fighter1_name"], "fighter2": b["fighter2_name"], "fighter1_id": b["fighter1_id"],
+                "fighter2_id": b["fighter2_id"], "source": b["source"]}
+    hl = N.headliners_from_event_name(event.get("name"))
+    if hl:
+        return {"fighter1": hl[0], "fighter2": hl[1], "fighter1_id": None, "fighter2_id": None, "source": "event title"}
+    return None
+
+
+def _numbered_cadence() -> tuple[int | None, str | None, float]:
+    rows = db.query("SELECT event_number, date FROM events WHERE event_number IS NOT NULL ORDER BY date")
+    if not rows:
+        return None, None, 28.0
+    recent = [r for r in rows if r["date"] >= (date.today() - timedelta(days=730)).isoformat()]
+    gaps = []
+    for a, b in zip(recent, recent[1:]):
+        if b["event_number"] > a["event_number"]:
+            gaps.append((date.fromisoformat(b["date"]) - date.fromisoformat(a["date"])).days / (b["event_number"] - a["event_number"]))
+    last = rows[-1]
+    return last["event_number"], last["date"], float(np.median(gaps)) if gaps else 28.0
+
+
+def resolve_event(query: str, date_override: str | None = None, country: str | None = None,
+                  event_type: str | None = None) -> dict[str, Any]:
+    """Find a scheduled event matching the query, or build a clearly-labelled hypothetical one."""
+    q = (query or "").strip()
+    if not q:
+        raise EventResolutionError("No event given.")
+    notes: list[str] = []
+    rows = db.query("SELECT * FROM events WHERE status IN ('scheduled','completed') ORDER BY date DESC")
+    qn = N.normalize_name(N.strip_headliners(q))
+    num = N.event_number(q)
+    fn_num = N.fight_night_number(q)
+    match = None
+    for e in rows:
+        if e["event_id"] == q:
+            match = e
+            break
+        base = N.normalize_name(N.strip_headliners(e["name"]))
+        if base == qn or N.normalize_name(e["name"]) == N.normalize_name(q):
+            match = e
+            break
+        if num is not None and e.get("event_number") == num:
+            match = e
+            break
+        if fn_num is not None and N.fight_night_number(e["name"]) == fn_num:
+            match = e
+            break
+    if match:
+        if match["status"] == "completed" and not date_override:
+            notes.append("This event has already taken place - the prediction is computed as of today and is shown for "
+                         "reference only (use the Model Performance page for honest historical evaluation).")
+        ev = dict(match)
+        ev["hypothetical"] = False
+        ev["date_estimated"] = False
+    else:
+        if num is None and fn_num is None and not date_override:
+            raise EventResolutionError(f"Could not find an event matching '{q}'.",
+                                       details={"query": q})
+        ev = {"event_id": None, "name": q.strip(), "location_raw": None, "country": None, "venue": None,
+              "event_type": N.event_type(q), "event_number": num, "status": "hypothetical", "hypothetical": True,
+              "date_estimated": False}
+        if date_override:
+            ev["date"] = date_override
+        elif num is not None:
+            last_num, last_date, cadence = _numbered_cadence()
+            if last_num is None or num <= last_num:
+                raise EventResolutionError(f"'{q}' is not in the schedule and its date cannot be estimated; please give a date.")
+            ev["date"] = (date.fromisoformat(last_date) + timedelta(days=round(cadence * (num - last_num)))).isoformat()
+            ev["date_estimated"] = True
+            notes.append(f"'{q}' has not been scheduled yet. Its date ({ev['date']}) is estimated from the recent pace of "
+                         f"numbered events (one every {cadence:.0f} days since UFC {last_num} on {last_date}). "
+                         "Location is unknown, so home-country effects are not applied.")
+        else:
+            raise EventResolutionError(f"'{q}' is not in the schedule; please provide a date for a hypothetical event.")
+        notes.append("Hypothetical event: not found in any source's schedule.")
+    if date_override:
+        ev["date"] = date_override
+    if country:
+        ev["country"] = N.canonical_country(country) or country
+    if event_type:
+        ev["event_type"] = event_type
+    if ev.get("event_type") == "other":
+        notes.append("Developmental shows (Road to UFC / Contender Series) were excluded from training; estimates are unreliable.")
+    ev["notes"] = notes
+    return ev
+
+
+# ===================================================================== bookings
+def known_bookings(event: dict | None, ctx: FeatureContext) -> dict[str, dict]:
+    """Announced bouts on OTHER upcoming cards (ESPN / Wikipedia / UFCStats) + rankings 'next fight' column."""
+    today = date.today().isoformat()
+    rows = db.query(
+        """SELECT s.*, e.date AS event_date, e.name AS event_name FROM scheduled_bouts s JOIN events e ON e.event_id=s.event_id
+           WHERE e.date >= ? AND e.status='scheduled'""", (today,))
+    out: dict[str, dict] = {}
+    ev_id = event.get("event_id") if event else None
+    for r in rows:
+        if ev_id and r["event_id"] == ev_id:
+            continue
+        for fid, opp in ((r["fighter1_id"], r["fighter2_name"]), (r["fighter2_id"], r["fighter1_name"])):
+            if fid and fid not in out:
+                out[fid] = {"date": r["event_date"], "event": r["event_name"], "opponent": opp, "source": r["source"]}
+    snap = ctx.ranks.at(live_cutoff())
+    if snap:
+        evs = {N.normalize_name(N.strip_headliners(e["name"])): e for e in db.query(
+            "SELECT name, date, event_id FROM events WHERE status='scheduled'")}
+        for fid, ev_text in snap.next_fight.items():
+            if fid in out or not ev_text:
+                continue
+            e = evs.get(N.normalize_name(N.strip_headliners(ev_text)))
+            if e and ev_id and e["event_id"] == ev_id:
+                continue
+            if e is None and ev_text and event and N.normalize_name(N.strip_headliners(ev_text)) == N.normalize_name(N.strip_headliners(event.get("name", ""))):
+                continue
+            out[fid] = {"date": e["date"] if e else None, "event": ev_text, "opponent": None,
+                        "source": f"{snap.source} rankings 'next fight'"}
+    return out
+
+
+def same_card_bookings(event: dict) -> dict[str, dict]:
+    if not event.get("event_id"):
+        return {}
+    rows = db.query("SELECT * FROM scheduled_bouts WHERE event_id=? AND is_main_event=0", (event["event_id"],))
+    out = {}
+    for r in rows:
+        for fid, opp in ((r["fighter1_id"], r["fighter2_name"]), (r["fighter2_id"], r["fighter1_name"])):
+            if fid:
+                out[fid] = {"opponent": opp, "source": r["source"]}
+    return out
+
+
+# ===================================================================== summaries
+def fighter_summary(fid: str, ff: pd.DataFrame, ctx: FeatureContext, bookings: dict | None = None) -> dict[str, Any]:
+    r = ff.loc[fid] if fid in ff.index else None
+    st = ctx.history.state_at(live_cutoff(), [fid])
+    s = st.iloc[0] if len(st) else None
+    name = ctx.names.get(fid, fid)
+
+    def num(x):
+        return None if x is None or (isinstance(x, float) and math.isnan(x)) else float(x)
+
+    rec = "0-0-0"
+    last = None
+    if s is not None:
+        rec = f"{int(s['wins'])}-{int(s['losses'])}-{int(s['draws'])}" + (f" ({int(s['ncs'])} NC)" if s["ncs"] else "")
+        last = {"date": s["date"], "event": s["event_name"], "opponent": s["opp_name"],
+                "result": s["res"], "method": s["method"], "round": None if pd.isna(s["round"]) else int(s["round"])}
+    booking = (bookings or {}).get(fid)
+    rank = None
+    if r is not None and not pd.isna(r.get("rank_official", math.nan)):
+        rank = int(r["rank_official"])
+    elif r is not None and (r["is_champion"] or r["is_interim"]):
+        rank = 0
+    return {
+        "fighter_id": fid, "name": name, "nationality": ctx.nat.get(fid),
+        "division": None if r is None or not isinstance(r["division"], str) else r["division"],
+        "rank": rank, "rank_source": None if r is None else r.get("rank_source"),
+        "is_champion": bool(r is not None and r["is_champion"] > 0), "is_interim_champion": bool(r is not None and r["is_interim"] > 0),
+        "ufc_record": rec,
+        "win_streak": int(s["win_streak"]) if s is not None else 0, "loss_streak": int(s["loss_streak"]) if s is not None else 0,
+        "last_fight": last,
+        "days_since_last_fight": None if s is None else int((pd.Timestamp(date.today()) - s["date_ts"]).days),
+        "age": None if r is None else (None if pd.isna(r["age"]) else round(float(r["age"]), 1)),
+        "elo": None if s is None else round(float(s["post_elo"]), 1),
+        "elo_rank_division": None if r is None or pd.isna(r["elo_rank_div"]) else int(r["elo_rank_div"]),
+        "main_events": int(s["main_events"]) if s is not None else 0,
+        "title_fights": int(s["title_fights"]) if s is not None else 0,
+        "title_fight_wins": int(s["title_wins"]) if s is not None else 0,
+        "title_defenses": 0 if r is None else int(r["title_defenses_career"]),
+        "booked": None if not booking else {"event": booking.get("event"), "date": booking.get("date"),
+                                            "opponent": booking.get("opponent"), "source": booking.get("source")},
+        "pageviews_monthly": None if r is None or pd.isna(r["pv_3m"]) else int(round(math.expm1(float(r["pv_3m"])))),
+    }
+
+
+# ===================================================================== explanations
+NEUTRAL_THRESHOLD = 0.05
+
+
+def _fmt_rank(fs: dict) -> str:
+    if fs["is_champion"]:
+        return f"{fs['division']} champion"
+    if fs["is_interim_champion"]:
+        return f"interim {fs['division']} champion"
+    if fs["rank"] is not None:
+        return f"#{fs['rank']} {fs['division']}"
+    if fs["elo_rank_division"]:
+        return f"unranked {fs['division'] or ''} (Elo #{fs['elo_rank_division']} in division)".strip()
+    return f"unranked {fs['division'] or ''}".strip()
+
+
+def explain(row: pd.Series, contrib: pd.Series | None, fs1: dict, fs2: dict, event: dict) -> dict[str, Any]:
+    ups, downs = [], []
+    if contrib is not None:
+        c = contrib.sort_values()
+        for feat, v in c.items():
+            if abs(v) < NEUTRAL_THRESHOLD:
+                continue
+            item = {"label": label(feat), "detail": _detail(feat, row), "impact": round(float(v), 3)}
+            (ups if v > 0 else downs).append(item)
+        ups = sorted(ups, key=lambda x: -x["impact"])[:6]
+        downs = sorted(downs, key=lambda x: x["impact"])[:6]
+    title = bool(row.get("is_title_fight", 0) > 0)
+    champ = [f for f in (fs1, fs2) if f["is_champion"] or f["is_interim_champion"]]
+    if title and champ:
+        ch = champ[0]
+        other = fs2 if ch is fs1 else fs1
+        championship = (f"{'Interim ' if ch['is_interim_champion'] else ''}{ch['division']} title fight: {ch['name']} "
+                        f"(champion, {ch['title_defenses']} career defenses) vs {other['name']} ({_fmt_rank(other)}).")
+    elif len(champ) == 2:
+        championship = "Champion-vs-champion superfight."
+    else:
+        best = min((f["rank"] for f in (fs1, fs2) if f["rank"] is not None), default=None)
+        championship = ("Non-title bout" + (f" between ranked contenders (best rank #{best}); the winner could move "
+                                            "into title contention." if best is not None and best <= 5 else "."))
+    avail = []
+    for f in (fs1, fs2):
+        if f["booked"]:
+            avail.append(f"{f['name']} is already booked: {f['booked']['event']}"
+                         + (f" vs {f['booked']['opponent']}" if f["booked"].get("opponent") else "") + f" ({f['booked']['source']}).")
+        elif f["days_since_last_fight"] is not None:
+            d = f["days_since_last_fight"]
+            avail.append(f"{f['name']}: no known booking; last fought {d} days ago"
+                         + (" (long layoff)." if d > 450 else " (very recent - quick turnaround needed)." if d < 70 else "."))
+    summary = (f"{fs1['name']} ({_fmt_rank(fs1)}, {fs1['ufc_record']} UFC, {fs1['main_events']} main events) vs "
+               f"{fs2['name']} ({_fmt_rank(fs2)}, {fs2['ufc_record']} UFC, {fs2['main_events']} main events).")
+    if row.get("prior_meetings", 0) > 0:
+        summary += f" Rematch ({int(row['prior_meetings'])} previous meeting(s))."
+    return {"summary": summary, "factors_up": ups, "factors_down": downs, "championship": championship,
+            "availability": " ".join(avail)}
+
+
+def _detail(feat: str, row: pd.Series) -> str:
+    v = row.get(feat)
+    if v is None or (isinstance(v, float) and math.isnan(v)):
+        return "unknown"
+    if feat.startswith(("is_", "div_", "booked_any", "booked_both", "both_", "any_", "champ", "title_x", "same_")):
+        return "yes" if v > 0 else "no"
+    if "days" in feat:
+        return f"{v:.0f} days"
+    if feat.startswith("pv_"):
+        return f"~{math.expm1(v):,.0f} views/month"
+    if feat.startswith("rank"):
+        return "unranked" if v >= 20 else ("champion" if v == 0 else f"#{v:.0f}")
+    if "elo" in feat or feat.startswith("win_prob"):
+        return f"{v:.2f}" if feat.startswith("win_prob") else f"{v:.0f}"
+    return f"{v:.2f}" if abs(v) < 10 and v != int(v) else f"{v:.0f}"
+
+
+# ===================================================================== main entry
+def predict_event(query: str, *, date_override: str | None = None, country: str | None = None,
+                  event_type: str | None = None, top_n: int = 10, log_prediction: bool = True) -> dict[str, Any]:
+    bundle = load_bundle()
+    meta = bundle["meta"]
+    event = resolve_event(query, date_override, country, event_type)
+    ctx = live_context()
+    cfg = get_settings().model
+    today = date.today()
+    ev_date = date.fromisoformat(event["date"])
+    days_ahead = (ev_date - today).days
+    warnings: list[str] = list(event.pop("notes", []))
+    if days_ahead < 0:
+        warnings.append("The event date is in the past.")
+    h = float(min(max(days_ahead, min(cfg.horizons)), max(cfg.horizons)))
+    if days_ahead < min(cfg.horizons) or days_ahead > max(cfg.horizons):
+        warnings.append(f"The model was trained for predictions {min(cfg.horizons)}-{max(cfg.horizons)} days before an event; "
+                        f"this event is {days_ahead} days away, so the estimate is less reliable.")
+    spec = EventSpec(event.get("event_id"), event["name"], event["date"],
+                     event.get("event_type") if event.get("event_type") in ("numbered", "fight_night", "tuf_finale", "special") else "fight_night",
+                     event.get("country"))
+    bookings = known_bookings(event, ctx)
+    same_card = same_card_bookings(event)
+    if same_card:
+        warnings.append(f"{len(same_card)} fighter(s) already booked in other bouts on this card were excluded.")
+    cutoff = live_cutoff()
+    ff = ctx.fighter_frame(spec, cutoff, bookings=bookings, exclude=set(same_card))
+    XA = stage_a_matrix(ff, spec, h).reindex(columns=meta["stage_a_columns"])
+    sc = bundle["stage_a"].score(XA)
+    pairs = generate_pairs(ff, sc, cfg, max_pairs=cfg.max_pairs)
+    P = ctx.pair_frame(ff, pairs, spec, cutoff, h)
+    X = P.reindex(columns=meta["columns"]).astype(float)
+    groups = np.zeros(len(P), dtype=int)
+    probs = score_all(bundle, X, groups)
+    sel = meta["selected_model"] if meta["selected_model"] in probs else next(iter(probs))
+    p, po = probs[sel]
+    p_other = float(po[0])
+    learned = [n for n in probs if n not in ("rank_heuristic", "elo_baseline")]
+    stack = np.vstack([probs[n][0] for n in learned]) if learned else None
+    contrib = None
+    if "conditional_logit" in bundle["models"]:
+        try:
+            cdf = bundle["models"]["conditional_logit"].contributions(X)
+            if cdf is not None:
+                contrib = cdf - cdf.mean(axis=0)     # relative to the average candidate of this event
+        except Exception:
+            log.debug("contributions failed", exc_info=True)
+    order = np.argsort(-p)[:top_n]
+    matchups = []
+    summaries: dict[str, dict] = {}
+
+    def fsum(fid):
+        if fid not in summaries:
+            summaries[fid] = fighter_summary(fid, ff, ctx, bookings)
+        return summaries[fid]
+
+    for rank, i in enumerate(order, 1):
+        row = P.iloc[i]
+        f1, f2 = fsum(row["fighter1_id"]), fsum(row["fighter2_id"])
+        if f2["is_champion"] and not f1["is_champion"]:
+            f1, f2 = f2, f1
+        rng = [float(stack[:, i].min()), float(stack[:, i].max())] if stack is not None else None
+        matchups.append({
+            "rank": rank, "fighter1": f1, "fighter2": f2, "probability": float(p[i]), "probability_range": rng,
+            "division": row["division"] if isinstance(row["division"], str) else None,
+            "is_title_fight": bool(row["is_title_fight"] > 0), "is_rematch": bool(row["prior_meetings"] > 0),
+            "explanation": explain(row, None if contrib is None else contrib.iloc[i], f1, f2, event),
+        })
+    # fighter marginals
+    marg: dict[str, float] = {}
+    opp: dict[str, list[tuple[float, str]]] = {}
+    for i in range(len(P)):
+        a, b = P["fighter1_id"].iat[i], P["fighter2_id"].iat[i]
+        marg[a] = marg.get(a, 0.0) + p[i]
+        marg[b] = marg.get(b, 0.0) + p[i]
+        opp.setdefault(a, []).append((p[i], b))
+        opp.setdefault(b, []).append((p[i], a))
+    fighters = []
+    for fid, pf in sorted(marg.items(), key=lambda x: -x[1])[: max(top_n, 15)]:
+        mo = sorted(opp[fid], reverse=True)[:3]
+        fighters.append({"fighter": fsum(fid), "probability": float(pf),
+                         "most_likely_opponents": [{"name": ctx.names.get(o, o), "probability": float(q)} for q, o in mo]})
+    # announced main event cross-check
+    ann = announced_main(event) if event.get("event_id") else None
+    ann_out = None
+    if ann:
+        ids = [ann.get("fighter1_id"), ann.get("fighter2_id")]
+        index = None
+        if not all(ids):
+            from .ingest.pipeline import load_index
+            index = load_index()
+            ids = [ids[k] or index.resolve(ann[f"fighter{k + 1}"], on_date=event["date"]).fighter_id for k in range(2)]
+        mrank = mprob = None
+        if all(ids):
+            hit = np.where(((P["fighter1_id"] == ids[0]) & (P["fighter2_id"] == ids[1])) |
+                           ((P["fighter1_id"] == ids[1]) & (P["fighter2_id"] == ids[0])))[0]
+            if len(hit):
+                mprob = float(p[hit[0]])
+                mrank = int((p > mprob).sum() + 1)
+        ann_out = {"fighter1": ann["fighter1"], "fighter2": ann["fighter2"], "source": ann["source"],
+                   "model_rank": mrank, "model_probability": mprob}
+        warnings.append("The main event has already been announced; the ranking below is the model's independent "
+                        "estimate (it does not read the announcement).")
+    report = load_report()
+    summary = next((c for c in (report or {}).get("comparison", []) if c["model"] == sel), None)
+    warnings += _data_warnings()
+    result = {
+        "event": {"event_id": event.get("event_id"), "name": event["name"], "date": event["date"],
+                  "date_estimated": bool(event.get("date_estimated")), "location": event.get("location_raw"),
+                  "country": event.get("country"), "event_type": spec.event_type,
+                  "hypothetical": bool(event.get("hypothetical")), "notes": []},
+        "as_of": db.utcnow_iso(), "days_ahead": days_ahead,
+        "model": {"name": sel, "version": meta["version"], "trained_at": meta["trained_at"],
+                  "backtest_top1": summary.get("top1") if summary else None,
+                  "backtest_top3": summary.get("top3") if summary else None},
+        "announced_main_event": ann_out, "matchups": matchups, "other_probability": p_other,
+        "fighters": fighters, "data_warnings": warnings, "disclaimer": DISCLAIMER,
+        "n_candidates": int(len(P)),
+    }
+    if log_prediction:
+        _log(result)
+    return result
+
+
+def _data_warnings() -> list[str]:
+    out = []
+    for s in db.query("SELECT source, status, last_success_at, notes FROM source_status"):
+        if s["status"] in ("down", "blocked", "stale", "degraded") and s["source"] in ("ufcstats_mirror", "wikipedia", "espn"):
+            out.append(f"Data source '{s['source']}' is {s['status']} (last success {s['last_success_at'] or 'never'}); "
+                       "some information may be out of date.")
+    return out
+
+
+def _log(res: dict[str, Any]) -> None:
+    try:
+        top = res["matchups"][0] if res["matchups"] else None
+        with db.session() as conn:
+            conn.execute(
+                "INSERT INTO predictions(created_at, event_id, event_name, event_date, days_ahead, model_version, "
+                "main_event_announced, top_pair, top_prob, payload) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (res["as_of"], res["event"]["event_id"], res["event"]["name"], res["event"]["date"], res["days_ahead"],
+                 res["model"]["version"], int(res["announced_main_event"] is not None),
+                 f"{top['fighter1']['name']} vs {top['fighter2']['name']}" if top else None,
+                 top["probability"] if top else None, json.dumps(res, default=str)))
+    except Exception:
+        log.warning("could not log prediction", exc_info=True)
+
+
+def score_logged_predictions() -> int:
+    """Fill in outcomes for logged predictions whose event has since completed (prospective track record)."""
+    rows = db.query("SELECT id, event_id, event_name, event_date, payload FROM predictions WHERE scored_at IS NULL")
+    n = 0
+    for r in rows:
+        ev = None
+        if r["event_id"]:
+            ev = db.query("SELECT * FROM events WHERE event_id=? AND status='completed'", (r["event_id"],))
+        if not ev:
+            d = r["event_date"]
+            ev = db.query("SELECT * FROM events WHERE status='completed' AND date BETWEEN date(?, '-1 day') AND date(?, '+1 day')", (d, d))
+        if not ev:
+            continue
+        main = db.query("SELECT fighter1_id, fighter2_id, fighter1_name, fighter2_name FROM bouts WHERE event_id=? AND bout_order=0",
+                        (ev[0]["event_id"],))
+        if not main:
+            continue
+        m = main[0]
+        payload = json.loads(r["payload"])
+        rank = prob = None
+        for mu in payload.get("matchups", []):
+            ids = {mu["fighter1"]["fighter_id"], mu["fighter2"]["fighter_id"]}
+            if ids == {m["fighter1_id"], m["fighter2_id"]}:
+                rank, prob = mu["rank"], mu["probability"]
+                break
+        with db.session() as conn:
+            conn.execute("UPDATE predictions SET outcome_pair=?, outcome_rank=?, outcome_prob=?, scored_at=? WHERE id=?",
+                         (f"{m['fighter1_name']} vs {m['fighter2_name']}", rank, prob, db.utcnow_iso(), r["id"]))
+        n += 1
+    return n

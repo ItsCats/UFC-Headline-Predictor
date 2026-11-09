@@ -49,9 +49,11 @@ class ModelConfig:
     # A fighter is "active" if they fought in the UFC within this many days.
     active_days: int = 3 * 365
     # Candidate retrieval: top-K fighters per division + top-G overall.
-    per_division_k: int = 10
-    global_k: int = 40
-    superfight_k: int = 16
+    per_division_k: int = 8        # "anchors" per division
+    per_division_k2: int = 20      # "opponents" per division
+    cross_k1: int = 5              # adjacent-division matchups: top cross_k1 x top cross_k2
+    cross_k2: int = 8
+    max_pairs: int = 1200          # cap on candidate matchups per event (highest prior kept)
     # Negative sampling for training rows (positives always kept).
     train_negatives_per_event: int = 150
     random_seed: int = 7

@@ -413,12 +413,16 @@ _FN_NUMBER_RE = re.compile(r"Fight Night\s+(\d{1,4})\b", re.I)
 
 
 def event_type(name: str | None) -> str:
-    """numbered | fight_night | tuf_finale | special. Uses only the event *brand*, never the headliner names."""
+    """numbered | fight_night | tuf_finale | special | other. Uses only the event *brand*, never the headliner names."""
     if not name:
         return "special"
     if _NUMBERED_RE.match(name):
         return "numbered"
     low = name.lower()
+    if "road to ufc" in low or "contender series" in low:
+        return "other"          # developmental shows - not UFC cards with a UFC-booked main event
+    if low.startswith("noche ufc"):
+        return "fight_night"
     if "ultimate fighter" in low or low.startswith("tuf"):
         return "tuf_finale"
     if ("fight night" in low or re.search(r"\bufc on (espn|abc|fox|fx|fuel|versus|spike|cbs|paramount)", low)

@@ -1,0 +1,202 @@
+"""Command-line interface: ``python -m ufcpredictor <command>``.
+
+Commands: init, update, backtest, train, refresh, predict, serve, status, diagnose.
+Add ``--debug`` to any command for DEBUG logging and full tracebacks.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import traceback
+import webbrowser
+
+from .config import configure, get_settings
+
+
+def _progress(p: float, msg: str) -> None:
+    print(f"[{p * 100:5.1f}%] {msg}", flush=True)
+
+
+def _print_error(exc: BaseException, debug: bool) -> None:
+    from .errors import describe_exception
+
+    info = describe_exception(exc, include_traceback=True)
+    print(f"\nERROR in component '{info['component']}' ({info['type']}): {info['message']}", file=sys.stderr)
+    if info.get("hint"):
+        print(f"Hint: {info['hint']}", file=sys.stderr)
+    if debug:
+        print("\n" + info.get("traceback", ""), file=sys.stderr)
+    else:
+        print("Run again with --debug for the full traceback (also written to data/logs/ufcpredictor.log).", file=sys.stderr)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="ufcpredictor", description="UFC Headliner Prediction Engine")
+    ap.add_argument("--debug", action="store_true", help="debug logging + full tracebacks")
+    ap.add_argument("--data-dir", help="data directory (default: ./data)")
+    ap.add_argument("--offline", action="store_true", help="never touch the network; use cached data only")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("init", help="create the database")
+    u = sub.add_parser("update", help="download / refresh all data sources")
+    u.add_argument("--full", action="store_true", help="re-process everything even if unchanged")
+    u.add_argument("--steps", help="comma-separated subset of steps")
+    b = sub.add_parser("backtest", help="chronological out-of-sample evaluation of all models")
+    b.add_argument("--quick", action="store_true", help="fewer models, no ablations (faster)")
+    b.add_argument("--years", help="comma-separated test years")
+    t = sub.add_parser("train", help="train the production model")
+    t.add_argument("--quick", action="store_true")
+    r = sub.add_parser("refresh", help="update + backtest + train (what 'Full refresh' does in the UI)")
+    r.add_argument("--quick", action="store_true")
+    p = sub.add_parser("predict", help="predict the main event of an event, e.g. \"UFC 337\"")
+    p.add_argument("event")
+    p.add_argument("--date")
+    p.add_argument("--country")
+    p.add_argument("--type", dest="event_type")
+    p.add_argument("--top", type=int, default=10)
+    p.add_argument("--json", action="store_true")
+    s = sub.add_parser("serve", help="start the web application")
+    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--port", type=int, default=8000)
+    s.add_argument("--no-browser", action="store_true")
+    sub.add_parser("status", help="data sources + model status")
+    d = sub.add_parser("diagnose", help="network / environment / database diagnostics")
+    d.add_argument("--no-network", action="store_true")
+    args = ap.parse_args(argv)
+
+    configure(debug=args.debug or None, data_dir=args.data_dir, offline=args.offline or None)
+    from . import db
+    from .logging_setup import setup_logging
+
+    setup_logging()
+    try:
+        db.init_db()
+        if args.cmd == "init":
+            print(f"Database ready at {get_settings().db_path}")
+        elif args.cmd == "update":
+            from .ingest.pipeline import update_all
+            from .predict import score_logged_predictions
+
+            res = update_all(_progress, full=args.full, steps=args.steps.split(",") if args.steps else None)
+            score_logged_predictions()
+            print(json.dumps({k: v for k, v in res["steps"].items()}, indent=1, default=str))
+            failed = [k for k, v in res["steps"].items() if not v.get("ok")]
+            if failed:
+                print(f"\nSome steps failed: {failed}. The app keeps working with the other sources; "
+                      "see `python -m ufcpredictor status`.")
+        elif args.cmd == "backtest":
+            from .backtest import run_backtest
+
+            years = [int(y) for y in args.years.split(",")] if args.years else None
+            rep = run_backtest(progress=_progress, quick=args.quick, years=years, ablations=not args.quick)
+            _print_backtest(rep)
+        elif args.cmd == "train":
+            from .training import train_production
+
+            meta = train_production(_progress, quick=args.quick)
+            print(f"Trained model {meta['version']} (selected: {meta['selected_model']})")
+        elif args.cmd == "refresh":
+            from .backtest import run_backtest
+            from .ingest.pipeline import update_all
+            from .training import train_production
+
+            update_all(_progress)
+            rep = run_backtest(progress=_progress, quick=args.quick, ablations=not args.quick)
+            _print_backtest(rep)
+            meta = train_production(_progress, quick=args.quick)
+            print(f"Trained model {meta['version']} (selected: {meta['selected_model']})")
+        elif args.cmd == "predict":
+            from .predict import predict_event
+
+            res = predict_event(args.event, date_override=args.date, country=args.country, event_type=args.event_type,
+                                top_n=args.top)
+            if args.json:
+                print(json.dumps(res, indent=1, default=str))
+            else:
+                _print_prediction(res)
+        elif args.cmd == "serve":
+            import uvicorn
+
+            from .api.app import create_app
+
+            url = f"http://{args.host}:{args.port}"
+            print(f"UFC Headliner Prediction Engine running at {url}  (press Ctrl+C to stop)")
+            if not args.no_browser:
+                try:
+                    webbrowser.open(url)
+                except Exception:
+                    pass
+            uvicorn.run(create_app(), host=args.host, port=args.port, log_level="debug" if args.debug else "info")
+        elif args.cmd == "status":
+            from . import services
+
+            for s_ in services.sources():
+                print(f"{s_['source']:<22} {s_['status']:<9} {'STALE ' if s_['stale'] else ''}last ok: {s_['last_success_at'] or 'never'}"
+                      f" | as of {s_['data_as_of'] or '-'}\n    {s_['notes'] or ''}" + (f"\n    error: {s_['last_error']}" if s_['last_error'] else ""))
+            print(json.dumps(services.model_status(), indent=1, default=str))
+            print(json.dumps(db.table_counts(), indent=1))
+        elif args.cmd == "diagnose":
+            from . import services
+
+            print(json.dumps(services.diagnostics(network=not args.no_network), indent=1, default=str))
+        return 0
+    except KeyboardInterrupt:
+        print("\nInterrupted.", file=sys.stderr)
+        return 130
+    except BaseException as exc:  # noqa: BLE001 - top-level reporter
+        from .logging_setup import get_logger
+
+        get_logger("cli").error("command %s failed", args.cmd, exc_info=True)
+        _print_error(exc, get_settings().debug)
+        return 1
+
+
+def _pct(x) -> str:
+    if x is None:
+        return "n/a"
+    return "<0.1%" if x < 0.001 else f"{x * 100:.1f}%"
+
+
+def _print_backtest(rep: dict) -> None:
+    print(f"\nBacktest ({rep.get('n_test_events_primary')} test events, horizon {rep.get('primary_horizon')} days before the event)")
+    print(f"{'model':<22}{'top-1':>8}{'top-3':>8}{'top-5':>8}{'logloss':>9}{'brier':>8}{'fighter top-5':>15}")
+    for c in rep["comparison"]:
+        mark = " <- selected" if c["model"] == rep["selected_model"] else (" (baseline)" if c.get("is_baseline") else "")
+        print(f"{c['model']:<22}{_pct(c['top1']):>8}{_pct(c['top3']):>8}{_pct(c['top5']):>8}{c['log_loss']:>9.3f}"
+              f"{c['brier']:>8.3f}{_pct(c.get('fighter_top5')):>15}{mark}")
+    for r in rep.get("candidate_recall", []):
+        print(f"candidate recall @ {r['horizon_days']}d: pairs {_pct(r['pair_recall'])}, fighters {_pct(r['fighter_recall'])}")
+
+
+def _print_prediction(res: dict) -> None:
+    ev = res["event"]
+    print(f"\n{ev['name']} — {ev['date']}{' (estimated date)' if ev['date_estimated'] else ''}"
+          f" — {ev['location'] or ev['country'] or 'location unknown'}")
+    print(f"Model: {res['model']['name']} v{res['model']['version']}  |  {res['days_ahead']} days ahead\n")
+    if res.get("announced_main_event"):
+        a = res["announced_main_event"]
+        print(f"ANNOUNCED main event: {a['fighter1']} vs {a['fighter2']} ({a['source']}); model rank: "
+              f"{a['model_rank'] or 'outside candidates'}, probability {_pct(a['model_probability'])}\n")
+    print("Predicted main events (model estimates, not guarantees):")
+    for m in res["matchups"]:
+        lo_hi = f"  [models: {_pct(m['probability_range'][0])}-{_pct(m['probability_range'][1])}]" if m.get("probability_range") else ""
+        tags = (" [TITLE]" if m["is_title_fight"] else "") + (" [REMATCH]" if m["is_rematch"] else "")
+        print(f"{m['rank']:>2}. {m['fighter1']['name']} vs. {m['fighter2']['name']} — {_pct(m['probability'])}{lo_hi}{tags}")
+        print(f"    {m['explanation']['summary']}")
+        ups = ", ".join(f["label"] for f in m["explanation"]["factors_up"][:3])
+        downs = ", ".join(f["label"] for f in m["explanation"]["factors_down"][:3])
+        if ups:
+            print(f"    + {ups}")
+        if downs:
+            print(f"    - {downs}")
+    print(f"    Other / not listed — {_pct(res['other_probability'])}")
+    print("\nMost likely headliners (any opponent):")
+    for f in res["fighters"][:10]:
+        print(f"  {f['fighter']['name']:<28} {_pct(f['probability'])}")
+    for w in res["data_warnings"]:
+        print(f"! {w}")
+    print(f"\n{res['disclaimer']}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
