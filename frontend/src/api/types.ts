@@ -325,11 +325,25 @@ export interface ForecastFighter {
   /** P(the title win happens in that calendar year), keyed by year. */
   p_by_year: Record<string, number>;
   most_likely_year: number | null;
+  /** A scheduled title fight already booked for this fighter (null when none). */
+  title_fight?: BookedTitleFight | null;
+}
+
+export interface BookedTitleFight {
+  event: string;
+  date: string;
+  opponent: string;
+  opponent_id: string;
+  /** Vacant belt (no current champion in the division). */
+  vacant: boolean;
+  /** P(wins that fight): Elo, recalibrated on past title fights. */
+  p_win: number;
 }
 
 export interface ForecastContender {
   fighter_id: string;
   name: string;
+  title_fight?: BookedTitleFight | null;
   p_within: Record<ForecastHorizonKey, number>;
   most_likely_year: number | null;
   group: ForecastGroup;

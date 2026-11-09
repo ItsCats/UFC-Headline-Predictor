@@ -8,7 +8,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api, foldText } from "../api/client";
 import { useApi } from "../api/hooks";
-import type { ChampionForecastResponse, DivisionRace, ExcludedFighter, ForecastEvaluation, ForecastFighter, ForecastOrigin } from "../api/types";
+import type { BookedTitleFight, ChampionForecastResponse, DivisionRace, ExcludedFighter, ForecastEvaluation, ForecastFighter, ForecastOrigin } from "../api/types";
 import { Badge, RankBadge, RosterBadge } from "../components/Badges";
 import { ThemedTooltip, useAxisProps } from "../components/charts";
 import { Card, FighterLink, PageHeader, Tabs } from "../components/Common";
@@ -167,6 +167,18 @@ function ReliabilityStrip({ d }: { d: ChampionForecastResponse }) {
 /** Contenders shown per division card on phones before "Show all". */
 const RACE_ROWS_NARROW = 3;
 
+/** "Title fight vs X · UFC 336, Jan 30, 2027 · 30% to win" */
+function TitleFightNote({ t }: { t?: BookedTitleFight | null }) {
+  if (!t) return null;
+  return (
+    <span className="tiny title-fight-note" title="Booked title fight. Win chance from Elo ratings, recalibrated on past UFC title fights (challengers won 31% of them).">
+      <IconBelt size={12} /> {t.vacant ? "Vacant title fight" : "Title fight"} vs{" "}
+      <FighterLink id={t.opponent_id} name={t.opponent} /> · {t.event.split(":")[0]}, {date(t.date)} ·{" "}
+      <strong>{pct(t.p_win, 0)} to win</strong>
+    </span>
+  );
+}
+
 function RaceCard({ race, champId, scale }: { race: DivisionRace; champId: string | null; scale: number }) {
   const [all, setAll] = useState(() => typeof window === "undefined" || window.innerWidth >= 760);
   const shown = all ? race.contenders : race.contenders.slice(0, RACE_ROWS_NARROW);
@@ -204,6 +216,7 @@ function RaceCard({ race, champId, scale }: { race: DivisionRace; champId: strin
                       {c.most_likely_year ? <>likely <strong>{c.most_likely_year}</strong></> : "—"}
                     </span>
                   </div>
+                  <TitleFightNote t={c.title_fight} />
                   <div className="race-bars">
                     <span className="lbl">3 yrs</span>
                     {p3 === null ? <span /> : <ProbBar p={p3} scaleMax={scale} />}
@@ -347,6 +360,7 @@ function FighterTable({ rows, d, scale, q, division, empty }: {
           </button>
           <span className="stack" style={{ gap: 0, minWidth: 0 }}>
             <span className="strong"><FighterLink id={f.fighter_id} name={f.name} /></span>
+            <TitleFightNote t={f.title_fight} />
             <span className="tiny muted">
               {f.nationality ?? "nationality unknown"}
               {f.former_champion && f.rank !== 0 && <> · <span className="badge badge-gold" title="Former UFC champion">Ex-champ</span></>}

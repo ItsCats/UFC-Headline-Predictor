@@ -2043,3 +2043,13 @@ details.disclosure.card > summary {
     z-index: 3;
   }
 }
+
+.title-fight-note {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+.title-fight-note svg { color: var(--accent, #d20a0a); }
