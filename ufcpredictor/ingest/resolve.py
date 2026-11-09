@@ -20,6 +20,23 @@ from rapidfuzz import fuzz, process
 from .normalize import DIVISION_LIMIT_LBS, normalize_name, to_date
 
 
+def _collapse_initials(toks: list[str]) -> list[str]:
+    """Join runs of single-letter tokens: ['t', 'j', 'dillashaw'] -> ['tj', 'dillashaw']."""
+    out: list[str] = []
+    run = ""
+    for t in toks:
+        if len(t) == 1:
+            run += t
+            continue
+        if run:
+            out.append(run)
+            run = ""
+        out.append(t)
+    if run:
+        out.append(run)
+    return out
+
+
 @dataclass
 class Match:
     fighter_id: str | None
@@ -114,7 +131,16 @@ class FighterIndex:
         if len(toks) >= 2:
             variants.append(" ".join(toks[1:] + toks[:1]))       # surname-first order
             variants.append(" ".join(toks[-1:] + toks[:-1]))
+            variants.append("".join(toks))                        # mononym on UFCStats: "Su Mudaerji" -> "Sumudaerji"
         if len(toks) >= 3:
+            # Korean names with a hyphenated given name: "Park Jun-yong" -> "park jun yong" / UFCStats "JunYong Park"
+            variants.append(f"{''.join(toks[1:])} {toks[0]}")
+            variants.append(f"{toks[0]} {''.join(toks[1:])}")
+            variants.append(f"{''.join(toks[:-1])} {toks[-1]}")
+            # initials written with dots: "T.J. Dillashaw" -> "t j dillashaw" / UFCStats "TJ Dillashaw"
+            ini = _collapse_initials(toks)
+            if ini != toks:
+                variants.append(" ".join(ini))
             variants.append(f"{toks[0]} {toks[-1]}")              # drop middle names
             variants.append(" ".join(toks[:2]))
         for v in variants:

@@ -35,10 +35,22 @@ class TitleEvent:
 class ChampionTimeline:
     """Champion state per division derived from title-bout results."""
 
+    # A division missing from a rankings snapshot (e.g. Women's Featherweight, which the UFC never ranked, or a
+    # parse gap) says nothing about its champion: the title-fight timeline is kept, provided that champion is still
+    # active (a UFC bout within this many days before the cutoff) - a retired champion of a dissolved division is not.
+    ABSENT_DIVISION_ACTIVE_DAYS = 730
+
     def __init__(self, bouts: pd.DataFrame):
         tb = bouts[(bouts["is_title_bout"] == 1) & bouts["weight_class"].isin(DIVISIONS)].sort_values(
             ["date", "bout_order"], ascending=[True, False])
         self.title_bouts = tb
+        # per-fighter sorted bout dates (activity check for divisions absent from a snapshot)
+        bd: dict[str, list[str]] = defaultdict(list)
+        for col in ("fighter1_id", "fighter2_id"):
+            for f, d in zip(bouts[col], bouts["date"]):
+                if isinstance(f, str):
+                    bd[f].append(d)
+        self._bout_dates = {f: sorted(v) for f, v in bd.items()}
         champ: dict[str, str | None] = {}
         interim: dict[str, str | None] = {}
         reign_start: dict[tuple[str, str], str] = {}
@@ -71,16 +83,38 @@ class ChampionTimeline:
     def state_at(self, cutoff: str, snapshot: "RankSnapshot | None" = None) -> dict[str, dict[str, str | None]]:
         """{division: {'undisputed': fid|None, 'interim': fid|None}} as of ``cutoff``."""
         st: dict[str, dict[str, str | None]] = {d: {"undisputed": None, "interim": None} for d in DIVISIONS}
+        end_idx = bisect.bisect_left(self._dates, cutoff)
         start_idx = 0
         if snapshot is not None:
+            # timeline state just before the snapshot day, then overridden by what the snapshot actually states
+            start_idx = min(bisect.bisect_left(self._dates, snapshot.published_date), end_idx)
+            for e in self.events[:start_idx]:
+                st[e.division][e.kind] = e.fighter_id
+            divisions = snapshot.divisions if snapshot.divisions is not None else set(DIVISIONS)
             for d in DIVISIONS:
-                st[d] = {"undisputed": snapshot.champion.get(d), "interim": snapshot.interim.get(d)}
-            # re-apply title results dated on/after the snapshot day (idempotent if already reflected)
-            start_idx = bisect.bisect_left(self._dates, snapshot.published_date)
-        end_idx = bisect.bisect_left(self._dates, cutoff)
+                if d not in divisions:
+                    # snapshot silent about this division: keep the title-fight timeline if its holders are active
+                    for kind in ("undisputed", "interim"):
+                        if st[d][kind] and not self._active(st[d][kind], snapshot.published_date):
+                            st[d][kind] = None
+                    continue
+                # a champion row whose name could not be resolved means "there is a champion, identity unknown":
+                # keep the timeline's holder rather than declaring the title vacant
+                if d not in snapshot.champion_unresolved or d in snapshot.champion:
+                    st[d]["undisputed"] = snapshot.champion.get(d)
+                if d not in snapshot.interim_unresolved or d in snapshot.interim:
+                    st[d]["interim"] = snapshot.interim.get(d)
+        # re-apply title results dated on/after the snapshot day (idempotent if already reflected)
         for e in self.events[start_idx:end_idx]:
             st[e.division][e.kind] = e.fighter_id
         return st
+
+    def _active(self, fighter_id: str, cutoff: str) -> bool:
+        dates = self._bout_dates.get(fighter_id, [])
+        i = bisect.bisect_left(dates, cutoff)
+        if i == 0:
+            return False
+        return (pd.Timestamp(cutoff) - pd.Timestamp(dates[i - 1])).days <= self.ABSENT_DIVISION_ACTIVE_DAYS
 
     def defenses_before(self, cutoff: str) -> dict[str, int]:
         """Successful title defenses per fighter before cutoff (career)."""
@@ -128,6 +162,11 @@ class RankSnapshot:
     next_fight: dict[str, str] = field(default_factory=dict)              # fighter -> event text
     note: dict[str, str] = field(default_factory=dict)
     nationality: dict[str, str] = field(default_factory=dict)
+    # divisions the snapshot lists at all (None = unknown -> treat every division as listed)
+    divisions: set[str] | None = None
+    # divisions whose champion / interim row exists but could not be linked to a fighter id
+    champion_unresolved: set[str] = field(default_factory=set)
+    interim_unresolved: set[str] = field(default_factory=set)
 
 
 _UNAVAILABLE_RE = re.compile(r"injur|surgery|suspend|suspension|retir|vacat|pregnan|medical|jail|arrest|visa|illness", re.I)
@@ -144,19 +183,29 @@ class RankingsHistory:
             f"WHERE source IN ({','.join('?' for _ in sources)}) ORDER BY published_at", tuple(sources))
         entries = db.read_df(
             "SELECT snapshot_id, division, rank, is_champion, is_interim, fighter_id, next_fight_event, note, nationality "
-            "FROM ranking_entries WHERE fighter_id IS NOT NULL")
+            "FROM ranking_entries")
         by_snap = {k: g for k, g in entries.groupby("snapshot_id")}
         self.max_age_days = max_age_days
         self.snaps: list[RankSnapshot] = []
         for s in snaps:
             g = by_snap.get(s["snapshot_id"])
-            if g is None:
+            if g is None or not g["fighter_id"].notna().any():
                 continue
-            rs = RankSnapshot(s["snapshot_id"], s["source"], s["published_at"], s["published_at"][:10], s["as_of_label"])
+            rs = RankSnapshot(s["snapshot_id"], s["source"], s["published_at"], s["published_at"][:10], s["as_of_label"],
+                              divisions=set())
             for e in g.itertuples(index=False):
                 div = e.division
                 if div.startswith("media:"):
                     continue          # Meta rankings are official after 2026-06-20; media list kept only for display
+                resolved = isinstance(e.fighter_id, str) and bool(e.fighter_id)
+                if div in DIVISIONS:
+                    rs.divisions.add(div)
+                if not resolved:
+                    if div in DIVISIONS and e.is_champion and not e.is_interim:
+                        rs.champion_unresolved.add(div)
+                    elif div in DIVISIONS and e.is_interim:
+                        rs.interim_unresolved.add(div)
+                    continue
                 if div in ("P4P", "Women's P4P"):
                     rs.p4p[e.fighter_id] = int(e.rank)
                     continue
@@ -222,12 +271,23 @@ class Popularity:
 
     FIRST_MONTH = "2015-07"
     MIN_COVERAGE = 0.95
+    # The pageviews step only looks up articles of fighters with a UFC bout on/after this date
+    # (ingest.pipeline.step_wikipedia_pageviews). Whether a fighter was looked up therefore depends on bouts that
+    # may lie AFTER a historical cutoff; requiring such a bout BEFORE the cutoff makes the NaN/known split as-of.
+    LOOKUP_SINCE = "2014-01-01"
 
-    def features(self, fighter_id: str, cutoff: str) -> tuple[float, float, float]:
-        """(log1p mean monthly views last 3 full months, log1p max month in last 12, trend) - NaN if unknown."""
+    def features(self, fighter_id: str, cutoff: str, last_bout_date: str | None = None) -> tuple[float, float, float]:
+        """(log1p mean monthly views last 3 full months, log1p max month in last 12, trend) - NaN if unknown.
+
+        ``last_bout_date``: the fighter's last UFC bout strictly before ``cutoff``. Fighters whose last bout before
+        the cutoff predates :data:`LOOKUP_SINCE` get NaN even when an article was looked up later (that lookup only
+        happened because they fought again after the cutoff - future information).
+        """
         nan = (math.nan, math.nan, math.nan)
         cut_month = cutoff[:7]
         if not self.enabled or cut_month <= "2015-09" or fighter_id not in self.checked:
+            return nan
+        if not isinstance(last_bout_date, str) or last_bout_date < self.LOOKUP_SINCE or last_bout_date >= cutoff:
             return nan
         title = self.title.get(fighter_id)
         if title is None:

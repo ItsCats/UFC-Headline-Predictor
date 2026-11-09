@@ -214,24 +214,27 @@ class FeatureContext:
                                      np.minimum(f["elo_rank_div"].fillna(UNRANKED), UNRANKED))
             f["rank_source"] = "derived (Elo)"
         # popularity
-        pv = [self.pop.features(x, cutoff) for x in pool]
+        pv = [self.pop.features(x, cutoff, last_bout_date=d) for x, d in zip(pool, st["date"])]
         f["pv_3m"] = [p[0] for p in pv]
         f["pv_12m_max"] = [p[1] for p in pv]
         f["pv_trend"] = [p[2] for p in pv]
-        # host country
+        # host country. An UNKNOWN nationality counts as "not from the host country" (0), never NaN: which fighters
+        # have a stored nationality depends on later data (ESPN athlete flags of later cards, later rankings, Sherdog
+        # lookups of currently active fighters), so a missing-value signal would leak future careers into the
+        # backtest (historically, fighters with a known nationality headline 2-3x as often as those without).
         if event.country:
-            f["host_match"] = [(1.0 if self.nat[x] == event.country else 0.0) if x in self.nat else math.nan for x in pool]
+            f["host_match"] = [1.0 if self.nat.get(x) == event.country else 0.0 for x in pool]
         else:
             f["host_match"] = math.nan
         f["nationality"] = [self.nat.get(x) for x in pool]
         ev_region = country_region(event.country)
         regions = [country_region(self.nat.get(x)) for x in pool]
         if ev_region:
-            f["region_match"] = [(1.0 if r == ev_region else 0.0) if r else math.nan for r in regions]
+            f["region_match"] = [1.0 if r and r == ev_region else 0.0 for r in regions]
         else:
             f["region_match"] = math.nan
         # Gulf events (Abu Dhabi, Riyadh, Doha) have consistently featured fighters from Russia / the Caucasus / Central Asia
-        f["cis_at_gulf_event"] = [(1.0 if r == "CIS & Caucasus" else 0.0) if r else math.nan for r in regions] \
+        f["cis_at_gulf_event"] = [1.0 if r == "CIS & Caucasus" else 0.0 for r in regions] \
             if ev_region == "Middle East & North Africa" else 0.0
         # bookings
         if bookings is None:

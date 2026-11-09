@@ -59,6 +59,14 @@ class GroupMeta:
     n_pairs: int
 
 
+def effective_embargo(cfg: ModelConfig) -> int:
+    """Embargo actually applied between the last training label and the first test cutoff.
+
+    A test event on Jan 1 predicted ``h`` days ahead has its cutoff ``h`` days before Jan 1, so the embargo must be at
+    least the longest horizon; otherwise labels of events after that cutoff would be in the training data."""
+    return max(int(cfg.embargo_days), max((int(h) for h in cfg.horizons), default=0))
+
+
 def labelled_events(ctx: FeatureContext, start: str) -> list[EventSpec]:
     ev = db.query(
         "SELECT event_id, name, date, event_type, country FROM events WHERE status='completed' AND date>=? ORDER BY date",
@@ -162,7 +170,7 @@ def build(ctx: FeatureContext | None = None, cfg: ModelConfig | None = None,
     for year in years:
         yevents = [e for e in events if int(e.date[:4]) == year]
         # stage-A model for this year: trained on accumulated rows of events < Jan 1 - embargo
-        limit = (pd.Timestamp(f"{year}-01-01") - pd.Timedelta(days=cfg.embargo_days)).strftime("%Y-%m-%d")
+        limit = (pd.Timestamp(f"{year}-01-01") - pd.Timedelta(days=effective_embargo(cfg))).strftime("%Y-%m-%d")
         scorer = None
         if stage_a_rows:
             dates = np.concatenate(stage_a_dates)

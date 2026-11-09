@@ -90,6 +90,16 @@ class EventResolutionError(UFCPError):
     default_hint = "Pick an event from the upcoming list, or enter a name like 'UFC 337' (optionally with a date)."
 
 
+def _log_path_hint() -> str:
+    """The real log file (it follows ``--data-dir`` / ``UFCP_DATA_DIR``), with the platform's separators."""
+    try:
+        from .logging_setup import log_file_path
+
+        return str(log_file_path())
+    except Exception:  # noqa: BLE001 - never let error reporting itself fail
+        return "data/logs/ufcpredictor.log"
+
+
 def describe_exception(exc: BaseException, include_traceback: bool = False) -> dict[str, Any]:
     """Uniform dict for any exception (UFCPError or not)."""
     if isinstance(exc, UFCPError):
@@ -98,7 +108,7 @@ def describe_exception(exc: BaseException, include_traceback: bool = False) -> d
         "type": type(exc).__name__,
         "component": "internal",
         "message": str(exc) or type(exc).__name__,
-        "hint": "Unexpected internal error. Re-run with --debug and check data/logs/ufcpredictor.log.",
+        "hint": f"Unexpected internal error. Re-run with --debug and check the log file {_log_path_hint()}.",
         "details": {},
     }
     if include_traceback:

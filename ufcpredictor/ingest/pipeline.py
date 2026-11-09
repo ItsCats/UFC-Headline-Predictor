@@ -7,7 +7,9 @@ historical pages are cached forever, and only missing items are fetched.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import time
 import traceback
 from collections import defaultdict
@@ -59,7 +61,11 @@ def step_ufcstats_mirror(progress: Progress = _noop, full: bool = False) -> dict
     progress(0.0, "Downloading UFCStats tables (conditional requests)")
     files = M.download()
     stale = any(f.stale for f in files.values())
-    unchanged = all(f.not_modified for f in files.values())
+    # "unchanged" = exactly the file contents that were last ingested successfully. HTTP 304 alone is not enough:
+    # if a previous run downloaded new files and then failed while parsing/storing them, the next run gets 304
+    # for the new files and would otherwise never ingest them.
+    fingerprint = hashlib.sha1(b"".join(hashlib.sha1(files[k].content).digest() for k in sorted(files))).hexdigest()
+    unchanged = db.get_meta(MIRROR_FINGERPRINT_KEY) == fingerprint
     have = db.query("SELECT COUNT(*) AS n FROM bouts WHERE source='ufcstats_mirror'")[0]["n"]
     if unchanged and have > 0 and not full:
         newest = db.query("SELECT MAX(date) AS d FROM events WHERE status='completed'")[0]["d"]
@@ -86,30 +92,65 @@ def step_ufcstats_mirror(progress: Progress = _noop, full: bool = False) -> dict
             b[f"fighter{side}_id"] = cands[0] if len(cands) == 1 else None
             if len(cands) != 1:
                 ambiguous.append((b, side))
-    # pass 2: disambiguate with activity windows from pass 1 + dob/weight
-    index = FighterIndex(fighters, _activity_from_bouts(bouts, ev_date))
-    unresolved = 0
+    # pass 2: disambiguate with activity windows + dob/weight. Repeated until nothing changes: a same-name fighter
+    # whose bouts were *all* ambiguous in pass 1 only gets an activity window once some of them are resolved by
+    # division/weight, which then disambiguates the rest (e.g. 'Jean Silva' in a lightweight bout).
+    real_ids = {f["fighter_id"] for f in fighters}
+    aliases = _db_aliases(real_ids)
+    pending = list(ambiguous)
+    not_found: list[tuple[dict, str]] = []
+    failed: list[tuple[dict, str, str]] = []
+    for _round in range(10):
+        index = FighterIndex(fighters, _activity_from_bouts(bouts, ev_date), aliases)
+        failed = []
+        changed = False
+        for b, side in pending:
+            other = b["fighter2_id" if side == "1" else "fighter1_id"]
+            m = index.resolve(b[f"fighter{side}_name"], on_date=ev_date[b["event_id"]], division=b["weight_class"])
+            if m.fighter_id and m.fighter_id != other:
+                b[f"fighter{side}_id"] = m.fighter_id
+                changed = True
+            elif m.method == "not_found":
+                not_found.append((b, side))
+            else:
+                failed.append((b, side, m.method))
+        pending = [(b, side) for b, side, _ in failed]
+        if not changed or not pending:
+            break
+    # Names without any matching profile: first try a UFCStats profile that has no bouts at all and whose name is a
+    # close variant ('Zach Reese' -> profile 'Zachary Reese', 'Ilimbek Akylbek' -> 'Ilimbek Akylbek Uulu');
+    # otherwise the fighter has bouts but no profile in the mirror yet (typically a recent debut) and gets a
+    # provisional id derived from the name, replaced automatically once the profile appears.
     provisional: dict[str, dict] = {}
-    for b, side in ambiguous:
+    rescued: dict[str, str | None] = {}
+    used = {fid for b in bouts for fid in (b.get("fighter1_id"), b.get("fighter2_id")) if fid}
+    unused = {f["fighter_id"]: f for f in fighters if f["fighter_id"] not in used}
+    for b, side in not_found:
+        nm = b[f"fighter{side}_name"]
+        key = N.normalize_name(nm)
+        if key not in rescued:
+            rescued[key] = _rescue_profile(key, ev_date[b["event_id"]], b["weight_class"], unused)
+            if rescued[key]:
+                unused.pop(rescued[key], None)
+                issues.append({"code": "name_variant_linked", "severity": "info",
+                               "message": f"'{nm}' (bout name) linked to UFCStats profile "
+                                          f"'{index.names.get(rescued[key])}' ({rescued[key]}): the only bout-less "
+                                          "profile with a matching name variant."})
         other = b["fighter2_id" if side == "1" else "fighter1_id"]
-        m = index.resolve(b[f"fighter{side}_name"], on_date=ev_date[b["event_id"]], division=b["weight_class"])
-        if m.fighter_id and m.fighter_id != other:
-            b[f"fighter{side}_id"] = m.fighter_id
-        elif m.method == "not_found":
-            # Fighter has bouts but no UFCStats profile in the mirror yet (typically a recent debut).
-            # Use a provisional id derived from the name; it is replaced automatically once the profile appears.
-            nm = b[f"fighter{side}_name"]
-            pid = "prov:" + N.normalize_name(nm).replace(" ", "-")
-            b[f"fighter{side}_id"] = pid
-            if pid not in provisional:
-                provisional[pid] = {"fighter_id": pid, "name": nm, "name_norm": N.normalize_name(nm), "nickname": None,
-                                    "dob": None, "height_in": None, "reach_in": None, "stance": None, "weight_lbs": None,
-                                    "ufcstats_url": None}
-        else:
-            unresolved += 1
-            issues.append({"code": "unresolved_bout_fighter", "severity": "warning",
-                           "message": f"Could not identify '{b[f'fighter{side}_name']}' in {ev_name[b['event_id']]} "
-                                      f"({m.method}); bout kept without that fighter id."})
+        if rescued[key] and rescued[key] != other:
+            b[f"fighter{side}_id"] = rescued[key]
+            continue
+        pid = "prov:" + key.replace(" ", "-")
+        b[f"fighter{side}_id"] = pid
+        if pid not in provisional:
+            provisional[pid] = {"fighter_id": pid, "name": nm, "name_norm": key, "nickname": None,
+                                "dob": None, "height_in": None, "reach_in": None, "stance": None, "weight_lbs": None,
+                                "ufcstats_url": None}
+    unresolved = len(failed)
+    for b, side, method in failed:
+        issues.append({"code": "unresolved_bout_fighter", "severity": "warning",
+                       "message": f"Could not identify '{b[f'fighter{side}_name']}' in {ev_name[b['event_id']]} "
+                                  f"({method}); bout kept without that fighter id."})
     for b in bouts:
         w = b.pop("winner_name")
         b["winner_id"] = None
@@ -154,19 +195,41 @@ def step_ufcstats_mirror(progress: Progress = _noop, full: bool = False) -> dict
                                   + ", ".join(sorted(p['name'] for p in provisional.values()))})
     f_rows = [{**f, "source": M.INFO.name, "retrieved_at": now} for f in fighters]
     b_rows = [{**b, "source": M.INFO.name, "retrieved_at": now} for b in bouts]
+    # previous id of every bout side, to carry provisional identities over to the real profile once it appears
+    old_sides = {(r["bout_id"], s): r[f"fighter{s}_id"] for r in db.query(
+        "SELECT bout_id, fighter1_id, fighter2_id FROM bouts WHERE fighter1_id LIKE 'prov:%' OR fighter2_id LIKE 'prov:%'")
+        for s in ("1", "2")}
+    renames: dict[str, set[str]] = defaultdict(set)
+    for b in bouts:
+        for s in ("1", "2"):
+            old = old_sides.get((b["bout_id"], s))
+            new = b.get(f"fighter{s}_id")
+            if old and old.startswith("prov:") and new and new != old:
+                renames[old].add(new)
     with db.session() as conn:
         db.upsert_many(conn, "events", ev_rows, ["event_id"])
         db.upsert_many(conn, "fighters", f_rows, ["fighter_id"],
                        update_cols=["name", "name_norm", "nickname", "dob", "height_in", "reach_in", "stance",
                                     "weight_lbs", "ufcstats_url", "source", "retrieved_at"])
         db.upsert_many(conn, "bouts", b_rows, ["bout_id"])
+        # stat lines attached to a fighter id that is no longer on that bout (identity re-resolved, e.g. a
+        # provisional id replaced by the real profile) would otherwise remain as a duplicate third "side"
+        conn.execute("""DELETE FROM bout_stats WHERE EXISTS (SELECT 1 FROM bouts b WHERE b.bout_id = bout_stats.bout_id
+                        AND bout_stats.fighter_id IS NOT b.fighter1_id AND bout_stats.fighter_id IS NOT b.fighter2_id)""")
         db.upsert_many(conn, "bout_stats", stat_rows, ["bout_id", "fighter_id"])
+        for old, new in renames.items():
+            if len(new) == 1:
+                _repoint_fighter(conn, old, next(iter(new)))
         # provisional identities no longer referenced (their real profile has appeared) are removed
         conn.execute("""DELETE FROM fighters WHERE fighter_id LIKE 'prov:%' AND fighter_id NOT IN
                         (SELECT fighter1_id FROM bouts WHERE fighter1_id IS NOT NULL
                          UNION SELECT fighter2_id FROM bouts WHERE fighter2_id IS NOT NULL)""")
+        _drop_dangling_fighter_refs(conn)
         # scheduled placeholders for events that have now been completed are superseded
+        _supersede_placeholders(conn)
         conn.execute("DELETE FROM data_issues WHERE component=?", (M.INFO.name,))
+        conn.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                     (MIRROR_FINGERPRINT_KEY, fingerprint))
     for i in issues:
         db.record_issue(M.INFO.name, i.get("severity", "warning"), i["code"], i["message"])
     newest = max(e["date"] for e in events)
@@ -180,6 +243,134 @@ def step_ufcstats_mirror(progress: Progress = _noop, full: bool = False) -> dict
 
 
 # ============================================================ helpers
+MIRROR_FINGERPRINT_KEY = "ufcstats_mirror_fingerprint"
+# Wikipedia titles that are not a fighter's own article (title resolution sometimes lands on a TUF season / list page)
+_JUNK_TITLE_RE = re.compile(r"\b(ufc|ultimate fighter|list of|season|tournament)\b", re.I)
+
+
+def _db_aliases(valid_ids: set[str]) -> list[tuple[str, str]]:
+    """Known alternative names -> fighter id: names seen on ESPN cards and the fighter's own Wikipedia article title
+    (e.g. UFCStats 'Abus Magomedov' = article 'Abusupiyan Magomedov'). A title shared by several fighters, or an
+    alias that is the real name of a *different* fighter (e.g. 'Joe Ellenberger' redirects to his twin's article),
+    is ambiguous and skipped."""
+    names = db.query("SELECT fighter_id, name_norm FROM fighters")
+    owners: dict[str, set[str]] = defaultdict(set)
+    for r in names:
+        owners[r["name_norm"]].add(r["fighter_id"])
+    out: list[tuple[str, str]] = []
+
+    def ok(key: str, fid: str) -> bool:
+        return bool(key) and fid in valid_ids and not (owners.get(key, set()) - {fid})
+
+    for r in db.query("SELECT alias_norm, fighter_id FROM fighter_aliases"):
+        if ok(r["alias_norm"], r["fighter_id"]):
+            out.append((r["alias_norm"], r["fighter_id"]))
+    by_title: dict[str, set[str]] = defaultdict(set)
+    for r in db.query("SELECT fighter_id, wiki_title FROM wiki_titles WHERE wiki_title IS NOT NULL"):
+        if r["fighter_id"] in valid_ids:
+            by_title[r["wiki_title"]].add(r["fighter_id"])
+    for title, fids in by_title.items():
+        if len(fids) != 1 or _JUNK_TITLE_RE.search(title):
+            continue
+        fid = next(iter(fids))
+        key = N.normalize_name(title)
+        if ok(key, fid):
+            out.append((key, fid))
+    return out
+
+
+def _rescue_profile(key: str, on_date: str | None, division: str | None, unused: dict[str, dict]) -> str | None:
+    """For a bout name with no matching profile: the unique *bout-less* UFCStats profile whose name is a close variant
+    (same surname + given-name prefix/near-spelling, or one name's tokens contained in the other's), with a weight
+    and age compatible with the bout. Returns None when there is no such profile or more than one."""
+    from rapidfuzz import fuzz
+
+    kt = key.split()
+    if len(kt) < 2:
+        return None
+    on = N.to_date(on_date)
+    limit = N.DIVISION_LIMIT_LBS.get(division or "")
+    found = []
+    for fid, f in unused.items():
+        pk = f.get("name_norm") or N.normalize_name(f.get("name"))
+        pt = pk.split()
+        if len(pt) < 2 or pk == key:
+            continue
+        shared = set(kt) & set(pt)
+        subset = len(shared) >= 2 and (set(kt) <= set(pt) or set(pt) <= set(kt))
+        if not (subset or kt[-1] == pt[-1]):
+            continue
+        a, b = kt[0], pt[0]
+        given_ok = subset or a == b or (min(len(a), len(b)) >= 3 and (a.startswith(b) or b.startswith(a))) \
+            or fuzz.ratio(key, pk) >= 75
+        if not given_ok:
+            continue
+        w = f.get("weight_lbs")
+        if limit and w and abs(w - limit) > 15:
+            continue
+        dob = N.to_date(f.get("dob"))
+        if on and dob and not (18 <= (on - dob).days / 365.25 <= 45):
+            continue
+        found.append(fid)
+    return found[0] if len(found) == 1 else None
+
+
+def _repoint_fighter(conn, old: str, new: str) -> None:
+    """Move everything recorded under a provisional fighter id to the real profile that replaced it."""
+    conn.execute("UPDATE ranking_entries SET fighter_id=? WHERE fighter_id=?", (new, old))
+    conn.execute("UPDATE scheduled_bouts SET fighter1_id=? WHERE fighter1_id=?", (new, old))
+    conn.execute("UPDATE scheduled_bouts SET fighter2_id=? WHERE fighter2_id=?", (new, old))
+    for table in ("nationality_evidence", "fighter_aliases", "wiki_titles"):
+        conn.execute(f"UPDATE OR IGNORE {table} SET fighter_id=? WHERE fighter_id=?", (new, old))
+        conn.execute(f"DELETE FROM {table} WHERE fighter_id=?", (old,))
+    conn.execute("""UPDATE fighters SET
+                      espn_id=COALESCE(espn_id, (SELECT espn_id FROM fighters WHERE fighter_id=?)),
+                      wiki_title=COALESCE(wiki_title, (SELECT wiki_title FROM fighters WHERE fighter_id=?)),
+                      sherdog_url=COALESCE(sherdog_url, (SELECT sherdog_url FROM fighters WHERE fighter_id=?))
+                    WHERE fighter_id=?""", (old, old, old, new))
+    conn.execute("DELETE FROM meta WHERE key=?", ("sherdog:" + old,))
+
+
+def _drop_dangling_fighter_refs(conn) -> None:
+    """References to provisional ids that no longer exist (unlinks them so they can be re-resolved)."""
+    gone = "fighter_id LIKE 'prov:%' AND fighter_id NOT IN (SELECT fighter_id FROM fighters)"
+    conn.execute(f"UPDATE ranking_entries SET fighter_id=NULL WHERE {gone}")
+    for col in ("fighter1_id", "fighter2_id"):
+        conn.execute(f"UPDATE scheduled_bouts SET {col}=NULL WHERE {gone.replace('fighter_id', col)}")
+    for table in ("nationality_evidence", "fighter_aliases", "wiki_titles"):
+        conn.execute(f"DELETE FROM {table} WHERE {gone}")
+    conn.execute("DELETE FROM meta WHERE key LIKE 'sherdog:prov:%' AND substr(key, 9) NOT IN (SELECT fighter_id FROM fighters)")
+
+
+def _supersede_placeholders(conn) -> int:
+    """Scheduled (or since-cancelled) placeholder rows of events that now exist as completed UFCStats events are
+    merged into the completed event: ids carried over, announced bouts and logged predictions re-pointed, row removed."""
+    completed = [dict(r) for r in conn.execute(
+        "SELECT event_id, name, date, espn_id, wiki_title FROM events WHERE status='completed'").fetchall()]
+    by_date: dict[str, list[dict]] = defaultdict(list)
+    by_espn: dict[str, dict] = {}
+    for e in completed:
+        by_date[e["date"]].append(e)
+        if e["espn_id"]:
+            by_espn[e["espn_id"]] = e
+    n = 0
+    for p in conn.execute("SELECT event_id, name, date, espn_id, wiki_title FROM events "
+                          "WHERE status IN ('scheduled','cancelled')").fetchall():
+        m = by_espn.get(p["espn_id"]) if p["espn_id"] else None
+        if m is None:
+            m = _match_event(p["name"], p["date"], by_date)
+        if m is None or m["event_id"] == p["event_id"]:
+            continue
+        conn.execute("UPDATE events SET espn_id=COALESCE(espn_id, ?), wiki_title=COALESCE(wiki_title, ?) WHERE event_id=?",
+                     (p["espn_id"], p["wiki_title"], m["event_id"]))
+        conn.execute("UPDATE OR IGNORE scheduled_bouts SET event_id=? WHERE event_id=?", (m["event_id"], p["event_id"]))
+        conn.execute("DELETE FROM scheduled_bouts WHERE event_id=?", (p["event_id"],))
+        conn.execute("UPDATE predictions SET event_id=? WHERE event_id=?", (m["event_id"], p["event_id"]))
+        conn.execute("DELETE FROM events WHERE event_id=?", (p["event_id"],))
+        n += 1
+    return n
+
+
 def load_index() -> FighterIndex:
     fighters = db.query("SELECT fighter_id, name, name_norm, dob, weight_lbs FROM fighters")
     act_rows = db.query(
@@ -189,8 +380,19 @@ def load_index() -> FighterIndex:
            JOIN events e ON e.event_id=b.event_id WHERE f IS NOT NULL GROUP BY f""")
     activity = {r["fighter_id"]: {"first": r["first"], "last": r["last"],
                                   "divisions": set((r["divs"] or "").split(",")) - {""}} for r in act_rows}
-    aliases = [(r["alias_norm"], r["fighter_id"]) for r in db.query("SELECT alias_norm, fighter_id FROM fighter_aliases")]
-    return FighterIndex(fighters, activity, aliases)
+    return FighterIndex(fighters, activity, _db_aliases({f["fighter_id"] for f in fighters}))
+
+
+def _replace_issue(component: str, severity: str | None, code: str, message: str | None) -> None:
+    """Record a recurring condition once: drop earlier issues with the same component/code (and record the new one
+    when ``message`` is given), so each update does not add another copy of the same message."""
+    try:
+        with db.session() as conn:
+            conn.execute("DELETE FROM data_issues WHERE component=? AND code=?", (component, code))
+    except Exception:  # issue bookkeeping must never break an update step
+        log.debug("could not clear issues", exc_info=True)
+    if message is not None:
+        db.record_issue(component, severity or "warning", code, message)
 
 
 def _add_alias(conn, name: str, fighter_id: str, source: str) -> None:
@@ -200,14 +402,30 @@ def _add_alias(conn, name: str, fighter_id: str, source: str) -> None:
                      (key, fighter_id, source))
 
 
+def _events_compatible(a: str | None, b: str | None) -> bool:
+    """False when two event names cannot be the same card: different numbered events ('UFC 334' vs 'UFC 335'),
+    or a numbered event vs a Fight Night / TUF Finale. Headliner names are not compared (main events change)."""
+    na, nb = N.event_number(a), N.event_number(b)
+    if na is not None and nb is not None:
+        return na == nb
+    if (na is None) != (nb is None):
+        other = b if na is not None else a
+        return N.event_type(other) not in ("fight_night", "tuf_finale")
+    return True
+
+
 def _match_event(name: str, d: str | None, events_by_date: dict[str, list[dict]]) -> dict | None:
     """Match an external event to a DB event by date (±1 day) and brand/headliner similarity."""
     if not d:
         return None
     dd = date.fromisoformat(d)
     cands = []
+    seen: set[str] = set()
     for off in (0, -1, 1):
-        cands += events_by_date.get((dd + timedelta(days=off)).isoformat(), [])
+        for e in events_by_date.get((dd + timedelta(days=off)).isoformat(), []):
+            if e["event_id"] not in seen and _events_compatible(name, e["name"]):
+                seen.add(e["event_id"])
+                cands.append(e)
     if not cands:
         return None
     if len(cands) == 1:
@@ -248,9 +466,7 @@ def _store_snapshot(snap: dict, index: FighterIndex) -> int | None:
             if k in seen:
                 continue
             seen.add(k)
-            m = index.resolve(e["fighter_name"], on_date=on, division=div if div in N.DIVISIONS else None)
-            if m.fighter_id is None and e.get("wiki_title"):
-                m = index.resolve(e["wiki_title"], on_date=on)
+            m = _resolve_ranked(index, e["fighter_name"], e.get("wiki_title"), div, on)
             rows.append({
                 "snapshot_id": sid, "division": div_key, "rank": int(e["rank"]), "is_champion": int(bool(e.get("is_champion"))),
                 "is_interim": int(bool(e.get("is_interim"))), "fighter_name": e["fighter_name"], "fighter_id": m.fighter_id,
@@ -278,6 +494,42 @@ def _store_snapshot(snap: dict, index: FighterIndex) -> int | None:
     return sid
 
 
+def _resolve_ranked(index: FighterIndex, name: str, wiki_title: str | None, division: str, on: str):
+    div = division.split(":", 1)[1] if division.startswith("media:") else division
+    m = index.resolve(name, on_date=on, division=div if div in N.DIVISIONS else None)
+    if m.fighter_id is None and wiki_title:
+        m = index.resolve(wiki_title, on_date=on, division=div if div in N.DIVISIONS else None)
+    return m
+
+
+def relink_ranking_entries(index: FighterIndex | None = None) -> int:
+    """Re-resolve ranked fighters that are still unlinked in stored snapshots. Snapshots are stored once (immutable
+    revisions), so names that only became resolvable later - new aliases / Wikipedia titles, a profile that appeared
+    in the UFCStats mirror, a provisional id that was replaced - would otherwise stay unlinked forever."""
+    rows = db.query("""SELECT r.rowid AS rid, r.division, r.fighter_name, r.wiki_title, r.nationality, s.published_at, s.source
+                       FROM ranking_entries r JOIN rankings_snapshots s ON s.snapshot_id = r.snapshot_id
+                       WHERE r.fighter_id IS NULL""")
+    if not rows:
+        return 0
+    index = index or load_index()
+    cache: dict[tuple, str | None] = {}
+    updates, evidence = [], []
+    for r in rows:
+        k = (r["fighter_name"], r["wiki_title"], r["division"].split(":", 1)[-1], r["published_at"][:10])
+        if k not in cache:
+            cache[k] = _resolve_ranked(index, r["fighter_name"], r["wiki_title"], r["division"], r["published_at"][:10]).fighter_id
+        if cache[k]:
+            updates.append((cache[k], r["rid"]))
+            if r["nationality"]:
+                evidence.append((cache[k], r["source"], r["nationality"], db.utcnow_iso()))
+    if updates:
+        with db.session() as conn:
+            conn.executemany("UPDATE ranking_entries SET fighter_id=? WHERE rowid=?", updates)
+            conn.executemany("INSERT INTO nationality_evidence(fighter_id, source, nationality, retrieved_at) VALUES (?,?,?,?) "
+                             "ON CONFLICT(fighter_id, source) DO NOTHING", evidence)
+    return len(updates)
+
+
 # ============================================================ ESPN
 def step_espn(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
     from ..sources import espn
@@ -303,7 +555,8 @@ def step_espn(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
         raise UFCPError("ESPN returned no calendar entries", component="espn")
     # link completed events + gather nationality evidence
     linked = 0
-    label_checks = {"agree": 0, "disagree": 0}
+    # one cross-check result per event (re-checking an event on a full refresh replaces, never double counts)
+    label_checks: dict[str, str] = json.loads(db.get_meta("espn_label_checks_by_event") or "{}")
     todo = []
     for ev in cal:
         if ev.get("date") and ev["date"] < today.isoformat():
@@ -349,7 +602,7 @@ def step_espn(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
                             (r.fighter_id, "espn", ref["nationality"], db.utcnow_iso()))
                     _add_alias(conn, nm, r.fighter_id, "espn")
                 if cb.get("is_main_event") and main_db and len(pair) == 2:
-                    label_checks["agree" if pair == main_db else "disagree"] += 1
+                    label_checks[m["event_id"]] = "agree" if pair == main_db else "disagree"
             conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("espn_card:" + m["event_id"], db.utcnow_iso()))
         linked += 1
     # upcoming events
@@ -361,12 +614,15 @@ def step_espn(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
         failures += 1
         n_up = 0
         log.warning("ESPN upcoming events failed: %s", exc)
-        db.record_issue("espn", "warning", "upcoming_failed", f"ESPN upcoming events could not be loaded: {exc}")
-    prev = json.loads(db.get_meta("espn_label_checks") or '{"agree":0,"disagree":0}')
-    totals = {k: prev.get(k, 0) + v for k, v in label_checks.items()}
+        _replace_issue("espn", "warning", "upcoming_failed", f"ESPN upcoming events could not be loaded: {exc}")
+    else:
+        _replace_issue("espn", None, "upcoming_failed", None)
+    db.set_meta("espn_label_checks_by_event", label_checks)
+    totals = {k: sum(1 for v in label_checks.values() if v == k) for k in ("agree", "disagree")}
     db.set_meta("espn_label_checks", totals)
+    _replace_issue("espn", None, "main_event_label_disagreement", None)
     if totals["disagree"]:
-        db.record_issue("espn", "info", "main_event_label_disagreement",
+        _replace_issue("espn", "info", "main_event_label_disagreement",
                         f"ESPN and UFCStats disagree on the main event for {totals['disagree']} of "
                         f"{sum(totals.values())} cross-checked events (UFCStats card order is used).")
     status = S.OK if failures == 0 else S.DEGRADED
@@ -376,13 +632,22 @@ def step_espn(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
     return {"calendar": len(cal), "linked": linked, "upcoming": n_up, "failures": failures}
 
 
+SCHEDULED_GRACE_DAYS = 7    # a past 'scheduled' event is only declared cancelled after this many days without results
+
+
 def _store_scheduled(cards: list[dict], source: str, index: FighterIndex) -> int:
     """Store scheduled (future) events + announced bouts from ESPN/Wikipedia/UFCStats."""
     today = date.today().isoformat()
     existing = db.query("SELECT event_id, name, date, status, espn_id, wiki_title FROM events")
     by_date: dict[str, list[dict]] = defaultdict(list)
+    by_espn: dict[str, dict] = {}
+    by_wiki: dict[str, dict] = {}
     for e in existing:
         by_date[e["date"]].append(e)
+        if e["espn_id"]:
+            by_espn.setdefault(e["espn_id"], e)
+        if e["wiki_title"]:
+            by_wiki.setdefault(e["wiki_title"], e)
     n = 0
     now = db.utcnow_iso()
     with db.session() as conn:
@@ -390,7 +655,13 @@ def _store_scheduled(cards: list[dict], source: str, index: FighterIndex) -> int
             d = c.get("date")
             if not d or d < today:
                 continue
-            m = _match_event(c["name"], d, by_date)
+            # the same event already stored under its ESPN id / Wikipedia article (also when its date has moved)
+            m = by_espn.get(c["espn_id"]) if c.get("espn_id") else None
+            if m is None and c.get("wiki_title"):
+                m = by_wiki.get(c["wiki_title"])
+            same_event = m is not None
+            if m is None:
+                m = _match_event(c["name"], d, by_date)
             if m and m["status"] == "completed":
                 continue
             if m:
@@ -414,18 +685,37 @@ def _store_scheduled(cards: list[dict], source: str, index: FighterIndex) -> int
                 for k, v in row.items():
                     if v is not None and (merged.get(k) in (None, "") or k in ("espn_id", "wiki_title") and not merged.get(k)):
                         merged[k] = v
+                if same_event:
+                    # the source's own record of this event is authoritative for when/where (postponed / moved cards)
+                    for k in ("date", "venue", "location_raw", "city", "region", "country"):
+                        if row[k] is not None:
+                            merged[k] = row[k]
                 if ":" in c["name"] and ":" not in (merged.get("name") or ""):
                     merged["name"] = c["name"]
                     merged["event_type"] = N.event_type(c["name"])
                     merged["event_number"] = merged.get("event_number") or N.event_number(c["name"])
+                merged["status"] = "scheduled"      # listed again as upcoming (it may have been marked cancelled)
                 merged["retrieved_at"] = now
                 db.upsert_many(conn, "events", [merged], ["event_id"])
+                if merged["date"] != m["date"]:
+                    by_date[m["date"]] = [e for e in by_date[m["date"]] if e["event_id"] != eid]
+                    by_date[merged["date"]].append(m)
+                m.update({k: merged[k] for k in ("name", "date", "status", "espn_id", "wiki_title")})
             else:
                 db.upsert_many(conn, "events", [row], ["event_id"])
-                by_date[d].append({**row})
+                m = {k: row[k] for k in ("event_id", "name", "date", "status", "espn_id", "wiki_title")}
+                by_date[d].append(m)
+            if m.get("espn_id"):
+                by_espn.setdefault(m["espn_id"], m)
+            if m.get("wiki_title"):
+                by_wiki.setdefault(m["wiki_title"], m)
             n += 1
             bouts = c.get("bouts") or []
             if bouts:
+                # keep when each bout was first announced (used to tell predictions made before the announcement)
+                first_seen = {(r["fighter1_name"], r["fighter2_name"]): r["first_seen_at"] for r in conn.execute(
+                    "SELECT fighter1_name, fighter2_name, first_seen_at FROM scheduled_bouts WHERE event_id=? AND source=?",
+                    (eid, source)).fetchall()}
                 conn.execute("DELETE FROM scheduled_bouts WHERE event_id=? AND source=?", (eid, source))
             for b in bouts:
                 if b.get("is_tba"):
@@ -437,14 +727,52 @@ def _store_scheduled(cards: list[dict], source: str, index: FighterIndex) -> int
                 conn.execute(
                     "INSERT OR REPLACE INTO scheduled_bouts(event_id, source, bout_order, is_main_event, fighter1_name, "
                     "fighter2_name, fighter1_id, fighter2_id, weight_class, first_seen_at, last_seen_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?, COALESCE((SELECT first_seen_at FROM scheduled_bouts WHERE event_id=? AND source=? "
-                    "AND fighter1_name=? AND fighter2_name=?), ?), ?)",
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                     (eid, source, int(b.get("bout_order") or 0), int(bool(b.get("is_main_event"))), b["fighter1_name"],
-                     b["fighter2_name"], ids[0], ids[1], b.get("weight_class"), eid, source, b["fighter1_name"],
-                     b["fighter2_name"], now, now))
-        # drop scheduled events that are now in the past and were never completed (cancelled or renamed)
-        conn.execute("UPDATE events SET status='cancelled' WHERE status='scheduled' AND date < ?", (today,))
+                     b["fighter2_name"], ids[0], ids[1], b.get("weight_class"),
+                     first_seen.get((b["fighter1_name"], b["fighter2_name"])) or now, now))
+            if bouts:
+                _fill_from_other_sources(conn, eid, source, index)
+        _supersede_placeholders(conn)
+        # scheduled events well in the past that never got results were cancelled (or renamed beyond recognition);
+        # within the grace period they are only awaiting the results feed
+        grace = (date.today() - timedelta(days=SCHEDULED_GRACE_DAYS)).isoformat()
+        conn.execute("UPDATE events SET status='cancelled' WHERE status='scheduled' AND date < ?", (grace,))
     return n
+
+
+def _fill_from_other_sources(conn, eid: str, source: str, index: FighterIndex) -> None:
+    """An announced bout with one unresolved side: when another source lists the same event with the resolved
+    fighter facing an identified opponent whose name is a plausible variant (same surname / fuzzy), use that id
+    (e.g. Wikipedia 'Sharabutdin Magomedov' = ESPN/UFCStats 'Shara Magomedov')."""
+    from rapidfuzz import fuzz
+
+    rows = [dict(r) for r in conn.execute("SELECT * FROM scheduled_bouts WHERE event_id=?", (eid,)).fetchall()]
+    mine = [r for r in rows if r["source"] == source]
+    others = [r for r in rows if r["source"] != source]
+    for r in mine:
+        for side, opp in (("1", "2"), ("2", "1")):
+            if r[f"fighter{side}_id"] is not None or r[f"fighter{opp}_id"] is None:
+                continue
+            known = r[f"fighter{opp}_id"]
+            cands = set()
+            for o in others:
+                if known == o["fighter1_id"] and o["fighter2_id"]:
+                    cands.add(o["fighter2_id"])
+                elif known == o["fighter2_id"] and o["fighter1_id"]:
+                    cands.add(o["fighter1_id"])
+            if len(cands) != 1:
+                continue
+            cand = next(iter(cands))
+            a = N.normalize_name(r[f"fighter{side}_name"]).split()
+            b = N.normalize_name(index.names.get(cand, "")).split()
+            if not a or not b:
+                continue
+            if not (set(a) & set(b) or fuzz.ratio(" ".join(a), " ".join(b)) >= 70):
+                continue
+            conn.execute(f"UPDATE scheduled_bouts SET fighter{side}_id=? WHERE event_id=? AND source=? "
+                         "AND fighter1_name=? AND fighter2_name=?",
+                         (cand, eid, source, r["fighter1_name"], r["fighter2_name"]))
 
 
 # ============================================================ Wikipedia
@@ -611,7 +939,9 @@ def step_wikipedia_pageviews(progress: Progress = _noop, full: bool = False, max
     if coverage < 0.95:
         note += (". Popularity features stay DISABLED until coverage reaches 95% (partial coverage would bias the "
                  "model); the download resumes on the next update" + (" (time budget reached)" if stopped_early else ""))
-        db.record_issue("wikimedia_pageviews", "warning", "pageviews_incomplete", note)
+        _replace_issue("wikimedia_pageviews", "warning", "pageviews_incomplete", note)
+    else:
+        _replace_issue("wikimedia_pageviews", None, "pageviews_incomplete", None)
     S.record_status("wikimedia_pageviews", status, records=n_titles, data_as_of=last_month, notes=note)
     return {"titles": n_titles, "fetched": fetched, "errors": errors, "coverage": coverage, "stopped_early": stopped_early}
 
@@ -737,12 +1067,14 @@ def resolve_nationalities() -> dict[str, int]:
 def step_finalize(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
     from .validate import validate_core
 
-    progress(0.0, "Resolving nationalities")
+    progress(0.0, "Linking ranked fighters that were not identified when their snapshot was stored")
+    relinked = relink_ranking_entries()
+    progress(0.2, "Resolving nationalities")
     nat = resolve_nationalities()
     progress(0.5, "Validating dataset")
     report = validate_core()
     db.set_meta("last_validation", report)
-    return {"nationality": nat, "validation": report}
+    return {"relinked_ranking_entries": relinked, "nationality": nat, "validation": report}
 
 
 STEPS: dict[str, Callable[..., dict]] = {

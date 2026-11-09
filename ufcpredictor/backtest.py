@@ -28,7 +28,7 @@ from . import db
 from .config import ModelConfig, get_settings
 from .errors import InsufficientDataError
 from .features.builder import FIGHTER_FEATURES
-from .features.dataset import ProblemStore, build
+from .features.dataset import ProblemStore, build, effective_embargo
 from .logging_setup import get_logger
 from .models.baselines import EloBaseline, RankHeuristic
 from .models.calibration import SoftmaxCalibrator
@@ -121,11 +121,21 @@ def model_factories(quick: bool = False) -> dict[str, Callable[[], Any]]:
 BASELINES = {"rank_heuristic", "elo_baseline"}
 
 
+def fold_bounds(Y: int, cfg: ModelConfig) -> tuple[str, str]:
+    """(train_until, calib_until) for test year ``Y``: train < train_until <= calib < calib_until <= first test cutoff."""
+    emb = pd.Timedelta(days=effective_embargo(cfg))
+    return ((pd.Timestamp(f"{Y - 1}-01-01") - emb).strftime("%Y-%m-%d"),
+            (pd.Timestamp(f"{Y}-01-01") - emb).strftime("%Y-%m-%d"))
+
+
 def _subset(d: dict[str, np.ndarray], gids: np.ndarray) -> dict[str, np.ndarray]:
     if not d:
         return {}
     m = np.isin(d["group"], gids)
     return {k: v[m] for k, v in d.items()}
+
+
+TOP_KS = (1, 3, 5)
 
 
 def group_outcomes(p_rows: np.ndarray, p_other: np.ndarray, y: np.ndarray, groups: np.ndarray) -> pd.DataFrame:
@@ -144,13 +154,19 @@ def group_outcomes(p_rows: np.ndarray, p_other: np.ndarray, y: np.ndarray, group
         if yy.any():
             j = int(np.argmax(yy))
             pt = float(p[j])
-            rank = int((p > pt).sum() + 1)
+            # ties are broken uniformly at random (same convention as models.metrics): expected rank, and
+            # top-k hits are the probability that the true row lands within the top k
+            greater = int((p > pt).sum())
+            ties = int((p == pt).sum()) - 1
+            rank = 1.0 + greater + ties / 2.0
+            hits = {k: float(np.clip((k - greater) / (ties + 1.0), 0.0, 1.0)) for k in TOP_KS}
             brier = float(((p - yy) ** 2).sum() + po ** 2)
         else:
             pt, rank = po, None
+            hits = {k: 0.0 for k in TOP_KS}
             brier = float((p ** 2).sum() + (1 - po) ** 2)
         out.append({"group": int(groups[start]), "p_true": pt, "rank": rank, "brier": brier, "p_other": po,
-                    "p_top": float(p.max()) if len(p) else 0.0})
+                    "p_top": float(p.max()) if len(p) else 0.0, **{f"hit{k}": v for k, v in hits.items()}})
         start = end
     return pd.DataFrame(out)
 
@@ -159,9 +175,9 @@ def summarize(go: pd.DataFrame) -> dict[str, float]:
     if go.empty:
         return {}
     r = go["rank"]
+    tops = {f"top{k}": float(go[f"hit{k}"].mean()) if f"hit{k}" in go else float((r <= k).mean()) for k in TOP_KS}
     return {
-        "n_events": int(len(go)),
-        "top1": float((r <= 1).mean()), "top3": float((r <= 3).mean()), "top5": float((r <= 5).mean()),
+        "n_events": int(len(go)), **tops,
         "log_loss": float(-np.log(np.clip(go["p_true"], 1e-12, 1)).mean()),
         "brier": float(go["brier"].mean()), "mean_p_other": float(go["p_other"].mean()),
     }
@@ -221,8 +237,7 @@ def run_backtest(cfg: ModelConfig | None = None, progress: Callable[[float, str]
     fold_info = []
     for fi, Y in enumerate(test_years):
         progress(0.3 + 0.6 * fi / len(test_years), f"Backtest fold {Y}: training models")
-        b_train = (pd.Timestamp(f"{Y - 1}-01-01") - pd.Timedelta(days=cfg.embargo_days)).strftime("%Y-%m-%d")
-        b_cal = (pd.Timestamp(f"{Y}-01-01") - pd.Timedelta(days=cfg.embargo_days)).strftime("%Y-%m-%d")
+        b_train, b_cal = fold_bounds(Y, cfg)
         g_tr = G[G["event_date"] < b_train]["gid"].to_numpy()
         g_cal = G[(G["event_date"] >= b_train) & (G["event_date"] < b_cal)]["gid"].to_numpy()
         g_te = G[G["year"] == Y]["gid"].to_numpy()
@@ -384,15 +399,37 @@ def factor_analysis(store: ProblemStore) -> list[dict]:
         sx = math.sqrt(np.average((xw - mx) ** 2, weights=ww))
         sy = math.sqrt(np.average((yw - my) ** 2, weights=ww))
         corr = cov / (sx * sy) if sx > 0 and sy > 0 else 0.0
-        q_lo, q_hi = np.quantile(xw, [0.1, 0.9])
-        hi = xw >= q_hi
-        lo = xw <= q_lo
+        hi, lo = _decile_masks(xw, ww)
         out.append({"feature": c, "label": label(c), "correlation": float(corr),
                     "headliner_rate_top_decile": float(np.average(yw[hi], weights=ww[hi])) if hi.any() else None,
                     "headliner_rate_bottom_decile": float(np.average(yw[lo], weights=ww[lo])) if lo.any() else None,
-                    "coverage": float(m.mean())})
+                    "coverage": float(w[m].sum() / w.sum()) if w.sum() > 0 else float(m.mean())})
     out.sort(key=lambda r: -abs(r["correlation"]))
     return out
+
+
+def _weighted_quantile(x: np.ndarray, w: np.ndarray, q: float) -> float:
+    o = np.argsort(x, kind="mergesort")
+    cw = np.cumsum(w[o])
+    return float(x[o][min(np.searchsorted(cw, q * cw[-1], side="left"), len(x) - 1)])
+
+
+def _decile_masks(x: np.ndarray, w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Top / bottom 10% of the (weighted) fighter pool.
+
+    Quantiles are weighted, because the stage-A rows over-sample headliners (all positives, ~100 negatives with
+    weight N/k). With heavily tied values (binary flags, counts that are 0 for most fighters) ``x >= q90`` can
+    cover the whole pool, so the comparison group is shrunk to ``x > q90`` (resp. ``x < q10``) whenever the
+    inclusive one holds more than half of the pool weight and the strict one is not empty."""
+    tot = w.sum()
+    q_lo, q_hi = _weighted_quantile(x, w, 0.1), _weighted_quantile(x, w, 0.9)
+    hi = x >= q_hi
+    if w[hi].sum() > 0.5 * tot and (x > q_hi).any():
+        hi = x > q_hi
+    lo = x <= q_lo
+    if w[lo].sum() > 0.5 * tot and (x < q_lo).any():
+        lo = x < q_lo
+    return hi, lo
 
 
 ABLATION_GROUPS = {
@@ -418,8 +455,7 @@ def run_ablations(store: ProblemStore, cfg: ModelConfig, years: list[int]) -> li
     variants = {"full_model": ("All features", [])} | ABLATION_GROUPS
     results: dict[str, list[pd.DataFrame]] = {k: [] for k in variants}
     for Y in years:
-        b_train = (pd.Timestamp(f"{Y - 1}-01-01") - pd.Timedelta(days=cfg.embargo_days)).strftime("%Y-%m-%d")
-        b_cal = (pd.Timestamp(f"{Y}-01-01") - pd.Timedelta(days=cfg.embargo_days)).strftime("%Y-%m-%d")
+        b_train, b_cal = fold_bounds(Y, cfg)
         g_tr = G[G["event_date"] < b_train]["gid"].to_numpy()
         g_cal = G[(G["event_date"] >= b_train) & (G["event_date"] < b_cal)]["gid"].to_numpy()
         g_te = G[(G["year"] == Y) & (G["horizon"] == cfg.primary_horizon)]["gid"].to_numpy()

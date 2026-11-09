@@ -25,14 +25,15 @@ Latest measured accuracy: **[docs/RESULTS.md](docs/RESULTS.md)** (also on the *M
 ## Install and run on Windows 11 (PowerShell)
 
 **Requirements:** Windows 11, an internet connection, and **Python 3.12** (3.10–3.13 also work) from
-<https://www.python.org/downloads/> — during installation tick **"Add python.exe to PATH"**.
-Node.js is *not* needed (the web interface is pre-built).
+<https://www.python.org/downloads/windows/> — during installation tick **"Add python.exe to PATH"**.
+Python 3.14 is not supported yet: one dependency (`mwparserfromhell`) has no pre-built Windows wheel for it, so
+pip would need the Microsoft C++ Build Tools. Node.js is *not* needed (the web interface is pre-built).
 
-Open **PowerShell** in the project folder (in File Explorer: open the folder, then *File → Open Windows
-PowerShell*, or right-click → *Open in Terminal*) and run:
+Open **PowerShell** in the project folder (in File Explorer: open the folder, right-click an empty area →
+*Open in Terminal*; or type `powershell` in the address bar and press Enter) and run:
 
 ```powershell
-# 1) one-time setup
+# 1) one-time setup (installed 3.13/3.11/3.10 instead? use py -3.13 etc.; `py --list` shows what you have)
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
@@ -51,13 +52,16 @@ If `Activate.ps1` is blocked ("running scripts is disabled on this system"), run
 Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
 ```
 
-**Shortcut:** `run.ps1` does all of the above (creates the venv, installs packages, refreshes data on the first
-run, starts the server):
+(Or skip activation entirely and call the venv's Python directly, e.g. `.\.venv\Scripts\python.exe -m ufcpredictor serve`.)
+
+**Shortcut:** `run.ps1` does all of the above (creates the venv, installs packages when `requirements.txt`
+changed, refreshes data on the first run, starts the server). It works in Windows PowerShell 5.1 and PowerShell 7:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\run.ps1            # setup if needed + start
 powershell -ExecutionPolicy Bypass -File .\run.ps1 -Refresh   # update data + retrain, then start
 powershell -ExecutionPolicy Bypass -File .\run.ps1 -DebugMode # verbose logging + full tracebacks
+powershell -ExecutionPolicy Bypass -File .\run.ps1 -Port 8080   # use another port if 8000 is taken
 ```
 
 Next time you only need:
@@ -90,8 +94,10 @@ building a genuine out-of-sample track record (*Event Predictor → Prediction h
 | `python -m ufcpredictor status` | data-source and model status |
 | `python -m ufcpredictor diagnose` | network checks per source, environment, database counts |
 
-Add `--debug` before the command (e.g. `python -m ufcpredictor --debug update`) for debug logging and full
-tracebacks. Logs are written to `data\logs\ufcpredictor.log`. `--offline` uses cached data only.
+Add `--debug` **before** the command (e.g. `python -m ufcpredictor --debug update`) for debug logging and full
+tracebacks. Logs are written to `data\logs\ufcpredictor.log` (always at DEBUG level, rotated at 5 MB, 5 old
+files kept). `--offline` uses cached data only; `--data-dir D:\ufc-data` keeps the data somewhere else
+(or set `$env:UFCP_DATA_DIR`).
 
 ## Debugging / reliability
 
@@ -101,7 +107,9 @@ tracebacks. Logs are written to `data\logs\ufcpredictor.log`. `--offline` uses c
 * Before training, the dataset is validated (event/bout counts, identity resolution, main-event labels, dates,
   duplicates). Training refuses to run on an empty or corrupted dataset and explains exactly what is missing.
 * `python -m ufcpredictor diagnose` (or *Data Sources → Diagnostics*) checks DNS, HTTP status, latency and
-  anti-bot challenges for every source.
+  anti-bot challenges for every source. For a bug report, attach its output plus the log file:
+  `python -m ufcpredictor --debug diagnose > diagnose.txt` (redirected output never crashes on non-ASCII
+  fighter names; characters the console cannot show are replaced by `?`).
 * The app respects `robots.txt`, rate limits and `Retry-After`, identifies itself with a descriptive User-Agent,
   and never bypasses anti-bot challenges (UFCStats.com and Tapology currently use them, so the app uses other
   sources – see METHODOLOGY.md).
