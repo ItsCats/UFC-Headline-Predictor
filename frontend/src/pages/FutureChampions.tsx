@@ -336,25 +336,23 @@ function FighterTable({ rows, d, scale, q, division, empty }: {
             <IconChevron size={14} open={open === f.fighter_id} />
           </button>
           <span className="stack" style={{ gap: 0, minWidth: 0 }}>
-            <span className="strong nowrap"><FighterLink id={f.fighter_id} name={f.name} /></span>
-            <span className="tiny muted nowrap">{f.nationality ?? "nationality unknown"}</span>
+            <span className="strong"><FighterLink id={f.fighter_id} name={f.name} /></span>
+            <span className="tiny muted">
+              {f.nationality ?? "nationality unknown"}
+              {f.former_champion && f.rank !== 0 && <> · <span className="badge badge-gold" title="Former UFC champion">Ex-champ</span></>}
+            </span>
           </span>
         </span>
       ),
     },
     { key: "division", header: "Division", sortValue: (f) => f.division, render: (f) => <span className="small">{f.division ?? "—"}</span> },
     { key: "age", header: "Age", numeric: true, sortValue: (f) => f.age, render: (f) => (f.age === null ? "—" : Math.floor(f.age)) },
-    { key: "record", header: "UFC record", title: "UFC wins-losses(-draws)", sortValue: (f) => f.ufc_fights, render: (f) => <span className="tabular nowrap">{f.ufc_record}</span> },
+    { key: "record", header: "Record", title: "UFC record: wins-losses(-draws)", sortValue: (f) => f.ufc_fights, render: (f) => <span className="tabular nowrap">{f.ufc_record}</span> },
     {
       key: "rank",
       header: "Rank",
       sortValue: (f) => f.rank,
-      render: (f) => (
-        <span className="row nowrap" style={{ gap: 4, flexWrap: "nowrap" }}>
-          <RankBadge rank={f.rank} />
-          {f.former_champion && f.rank !== 0 && <Badge tone="gold" title="Former UFC champion">Ex-champ</Badge>}
-        </span>
-      ),
+      render: (f) => <RankBadge rank={f.rank} />,
     },
     { key: "origin", header: "Origin", title: "Dana White's Contender Series / The Ultimate Fighter", render: (f) => <OriginBadges origin={f.origin} /> },
     { key: "p3", header: "Within 3 yrs", numeric: true, title: "P(wins a UFC title within 3 years)", sortValue: (f) => pWithin(f, 3), render: (f) => <PCell p={pWithin(f, 3)} scale={scale} /> },
@@ -362,7 +360,7 @@ function FighterTable({ rows, d, scale, q, division, empty }: {
     { key: "p10", header: "Within 10 yrs", numeric: true, title: "P(wins a UFC title within 10 years)", sortValue: (f) => pWithin(f, 10), render: (f) => <PCell p={pWithin(f, 10)} scale={scale} color={LONG_BAR} /> },
     {
       key: "year",
-      header: "Likely year",
+      header: "Likely",
       numeric: true,
       title: "Most likely year of the title win (blank when the 10-year chance is small)",
       sortValue: (f) => f.most_likely_year,
