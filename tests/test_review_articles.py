@@ -172,3 +172,28 @@ def test_reparse_leaves_uncached_rows_alone(tmp_db):
             "mentioned_ids": "[]", "retrieved_at": "x"}], ["event_id", "horizon"])
     assert H.reparse({}) == {"rows": 1, "reparsed": 0, "missing": 1}
     assert H.load_states()[("e300", 60)]["main"] == ("f_zh", "f_ya")
+
+
+def test_pre_2012_bullet_card_is_parsed():
+    """Old articles list the card as bullets under "Main Card" sub-headings instead of {{MMAevent bout}}."""
+    from ufcpredictor.sources import wiki_event_history as H
+    from ufcpredictor.sources import wiki_parsers as P
+
+    text = """{{Infobox MMA event
+|name=UFC 117: Silva vs.  Sonnen
+}}
+'''UFC 117: Silva vs. Sonnen''' is an upcoming event.
+==Official fight card==
+===Main Card===
+*[[UFC Middleweight Championship|Middleweight Championship]] bout: {{flagicon|Brazil}} [[Anderson Silva]] (c) vs. {{flagicon|United States}} [[Chael Sonnen]]
+*Welterweight bout:  {{flagicon|USA}} [[Jon Fitch]] vs. {{flagicon|BRA}} [[Thiago Alves]]
+===Preliminary Card===
+*Heavyweight bout: {{flagicon|NED}} [[Stefan Struve]] vs. {{flagicon|USA}} [[Christian Morecraft]]
+"""
+    bouts = P.parse_event_card(text)
+    assert [(b["fighter1_name"], b["fighter2_name"]) for b in bouts] == [
+        ("Anderson Silva", "Chael Sonnen"), ("Jon Fitch", "Thiago Alves"), ("Stefan Struve", "Christian Morecraft")]
+    assert bouts[0]["is_main_event"] and not bouts[1]["is_main_event"]
+    st = H.parse_state(text)
+    assert st["main"] == ("Anderson Silva", "Chael Sonnen") and st["main_source"] == "title"
+    assert "Jon Fitch" in st["card"] and "Anderson Silva" not in st["card"]

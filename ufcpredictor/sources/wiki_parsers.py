@@ -1269,6 +1269,16 @@ def parse_event_card(wikitext: str) -> list[dict[str, Any]]:
         for sec in sections:
             if re.search(r"fight card|results", sec.title, re.I):
                 bouts.extend(_card_from_tables(sec.body))
+    if not bouts:
+        # pre-2012 articles list the card as bullets: "===Main Card===" / "*Welterweight bout: [[A]] vs. [[B]]"
+        for sec in sections:
+            path = " / ".join(sec.path)
+            if (re.search(r"fight card|results|main card|preliminary card|undercard", path, re.I)
+                    and not re.search(r"announced|scheduled bouts|cancel|scrapped|background", path, re.I)):
+                for b in _announced_bullets(sec.body, len(bouts)):
+                    b["section"] = "card"
+                    b.pop("_headline", None)
+                    bouts.append(b)
     if bouts:
         bouts[0]["is_main_event"] = True
     announced: list[dict[str, Any]] = []
