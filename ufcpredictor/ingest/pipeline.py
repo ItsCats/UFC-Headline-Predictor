@@ -28,6 +28,9 @@ log = get_logger("ingest")
 
 Progress = Callable[[float, str], None]
 
+STAT_FIELDS = ("kd", "sig_landed", "sig_attempted", "total_landed", "total_attempted", "td_landed", "td_attempted",
+               "sub_att", "rev", "ctrl_sec", "head_landed", "body_landed", "leg_landed", "distance_landed",
+               "clinch_landed", "ground_landed")
 STEP_ORDER = ["ufcstats_mirror", "espn", "wikipedia_events", "roster", "wikipedia_rankings", "official_rankings",
               "wikipedia_pageviews", "sherdog", "ufcstats_direct", "finalize"]
 
@@ -67,7 +70,10 @@ def step_ufcstats_mirror(progress: Progress = _noop, full: bool = False) -> dict
     fingerprint = hashlib.sha1(b"".join(hashlib.sha1(files[k].content).digest() for k in sorted(files))).hexdigest()
     unchanged = db.get_meta(MIRROR_FINGERPRINT_KEY) == fingerprint
     have = db.query("SELECT COUNT(*) AS n FROM bouts WHERE source='ufcstats_mirror'")[0]["n"]
-    if unchanged and have > 0 and not full:
+    # the per-round table was added later: fill it once from the unchanged files
+    rounds_missing = bool(db.query("SELECT (SELECT COUNT(*) FROM bout_stats) > 0 "
+                                   "AND (SELECT COUNT(*) FROM bout_round_stats) = 0 AS m")[0]["m"])
+    if unchanged and have > 0 and not rounds_missing and not full:
         newest = db.query("SELECT MAX(date) AS d FROM events WHERE status='completed'")[0]["d"]
         S.record_status(M.INFO.name, S.OK, records=have, data_as_of=newest,
                         notes="Files unchanged since last update (HTTP 304); nothing re-downloaded.")
@@ -162,6 +168,7 @@ def step_ufcstats_mirror(progress: Progress = _noop, full: bool = False) -> dict
     for b in bouts:
         bout_key[(N.normalize_name(b.pop("_ev_raw")), N.normalize_name(b.pop("_bout_txt")))] = b
     stat_rows = []
+    round_rows: list[dict] = []
     missing_stats = 0
     for (evn, bout_txt, fname), vals in stats.items():
         b = bout_key.get((N.normalize_name(evn), N.normalize_name(bout_txt)))
@@ -176,10 +183,10 @@ def step_ufcstats_mirror(progress: Progress = _noop, full: bool = False) -> dict
             fid = None
         if not fid:
             continue
-        stat_rows.append({"bout_id": b["bout_id"], "fighter_id": fid, **{k: vals.get(k) for k in (
-            "kd", "sig_landed", "sig_attempted", "total_landed", "total_attempted", "td_landed", "td_attempted",
-            "sub_att", "rev", "ctrl_sec", "head_landed", "body_landed", "leg_landed", "distance_landed",
-            "clinch_landed", "ground_landed")}})
+        stat_rows.append({"bout_id": b["bout_id"], "fighter_id": fid, **{k: vals.get(k) for k in STAT_FIELDS}})
+        for rnd, rv in (vals.get("rounds") or {}).items():
+            round_rows.append({"bout_id": b["bout_id"], "fighter_id": fid, "round": int(rnd),
+                               **{k: rv.get(k) for k in STAT_FIELDS}})
     if missing_stats:
         issues.append({"code": "stats_unmatched", "severity": "info",
                        "message": f"{missing_stats} fighter stat lines could not be matched to a bout (event naming differences)."})
@@ -217,6 +224,9 @@ def step_ufcstats_mirror(progress: Progress = _noop, full: bool = False) -> dict
         conn.execute("""DELETE FROM bout_stats WHERE EXISTS (SELECT 1 FROM bouts b WHERE b.bout_id = bout_stats.bout_id
                         AND bout_stats.fighter_id IS NOT b.fighter1_id AND bout_stats.fighter_id IS NOT b.fighter2_id)""")
         db.upsert_many(conn, "bout_stats", stat_rows, ["bout_id", "fighter_id"])
+        conn.execute("""DELETE FROM bout_round_stats WHERE EXISTS (SELECT 1 FROM bouts b WHERE b.bout_id = bout_round_stats.bout_id
+                        AND bout_round_stats.fighter_id IS NOT b.fighter1_id AND bout_round_stats.fighter_id IS NOT b.fighter2_id)""")
+        db.upsert_many(conn, "bout_round_stats", round_rows, ["bout_id", "fighter_id", "round"])
         for old, new in renames.items():
             if len(new) == 1:
                 _repoint_fighter(conn, old, next(iter(new)))

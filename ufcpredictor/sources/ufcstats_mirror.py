@@ -191,7 +191,9 @@ _STAT_LANDED = {"HEAD": "head_landed", "BODY": "body_landed", "LEG": "leg_landed
 
 
 def parse_stats(text: str) -> dict[tuple[str, str, str], dict[str, int | None]]:
-    """Aggregate per-round rows to bout totals keyed by (event_name, bout_text, fighter_name)."""
+    """Aggregate per-round rows to bout totals keyed by (event_name, bout_text, fighter_name).
+
+    Each value also carries ``"rounds"``: {round number: the same counts for that round}."""
     rows = _reader(text, "stats")
     agg: dict[tuple[str, str, str], dict[str, int | None]] = {}
     for r in rows:
@@ -199,8 +201,13 @@ def parse_stats(text: str) -> dict[tuple[str, str, str], dict[str, int | None]]:
         if not key[2]:
             continue
         a = agg.setdefault(key, {})
+        rnd_txt = _clean(r["ROUND"]).lower().replace("round", "").strip()
+        rnd = int(rnd_txt) if rnd_txt.isdigit() else None
+        per = a.setdefault("rounds", {}).setdefault(rnd, {}) if rnd is not None else None
 
         def add(field: str, v: int | None) -> None:
+            if per is not None:
+                per[field] = v if per.get(field) is None else (per[field] + (v or 0))
             if v is None:
                 a.setdefault(field, None)
                 return

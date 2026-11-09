@@ -256,6 +256,16 @@ CREATE TABLE IF NOT EXISTS roster_history (
     status_note TEXT,
     PRIMARY KEY (snapshot_date, fighter_id)
 );
+CREATE TABLE IF NOT EXISTS bout_round_stats (
+    bout_id TEXT NOT NULL,
+    fighter_id TEXT NOT NULL,
+    round INTEGER NOT NULL,
+    kd INTEGER, sig_landed INTEGER, sig_attempted INTEGER, total_landed INTEGER, total_attempted INTEGER,
+    td_landed INTEGER, td_attempted INTEGER, sub_att INTEGER, rev INTEGER, ctrl_sec INTEGER,
+    head_landed INTEGER, body_landed INTEGER, leg_landed INTEGER,
+    distance_landed INTEGER, clinch_landed INTEGER, ground_landed INTEGER,
+    PRIMARY KEY (bout_id, fighter_id, round)
+);
 CREATE TABLE IF NOT EXISTS event_article_state (
     event_id TEXT NOT NULL,
     horizon INTEGER NOT NULL,          -- days before the event (0 = current article, live)
