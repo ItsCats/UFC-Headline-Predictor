@@ -242,6 +242,15 @@ CREATE TABLE IF NOT EXISTS event_article_state (
     PRIMARY KEY (event_id, horizon)
 );
 
+-- How a fighter entered the UFC (Dana White's Contender Series appearances, TUF tournament finals), with dates.
+CREATE TABLE IF NOT EXISTS fighter_origins (
+    fighter_id TEXT NOT NULL,
+    origin TEXT NOT NULL,              -- dwcs | dwcs_winner | tuf_winner | tuf_finalist
+    detail TEXT,
+    date TEXT NOT NULL,
+    PRIMARY KEY (fighter_id, origin, date)
+);
+
 CREATE TABLE IF NOT EXISTS data_issues (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at TEXT,

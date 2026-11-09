@@ -1,0 +1,394 @@
+"""Future-champion forecast: who will win a UFC title, and when (5-10 year horizon).
+
+Method (learned from history, evaluated only on the future):
+
+* **Panel** - every 1 January since 2002, a snapshot of every active UFC fighter who is not a current
+  (undisputed or interim) champion, with point-in-time features: age, UFC record, Elo and Elo rank in the
+  division, official rank, streaks, finishing / striking / grappling rates, years in the UFC, main events,
+  previous title fights, former champion, division size, and *origin* (appeared on Dana White's Contender
+  Series, won / reached a TUF tournament final) known at that date.
+* **Labels** - won a UFC title (undisputed or interim) within k years of the snapshot, k in {1,2,3,5,7,10}.
+* **Models** - one L2 logistic regression per horizon (few positives per year: a simple, well-calibrated model
+  is the right tool), cumulative probabilities made monotone in k. The per-year probabilities are the
+  increments, giving the "most likely year".
+* **Evaluation** - rolling-origin: forecasts made at snapshot Y are scored with models trained only on snapshots
+  whose k-year outcome was already known at Y (Y' <= Y - k). AUC, Brier score, base rate, and the hit rate of the
+  ten highest-rated fighters per snapshot.
+
+Long-horizon forecasts are inherently uncertain; the page shows the measured reliability next to them.
+"""
+from __future__ import annotations
+
+import json
+import math
+from datetime import date, timedelta
+from typing import Any, Callable
+
+import numpy as np
+import pandas as pd
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import brier_score_loss, roc_auc_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+from . import db
+from .config import get_settings
+from .errors import InsufficientDataError, UFCPError
+from .ingest import normalize as N
+from .logging_setup import get_logger
+
+log = get_logger("champions_forecast")
+HORIZONS = (1, 2, 3, 5, 7, 10)
+FIRST_SNAPSHOT_YEAR = 2002
+FEATURES = [
+    "age", "n_fights", "win_rate", "win_streak", "loss_streak", "wins_last5", "elo_gap_top", "elo_rank_div",
+    "opp_elo_last5", "rank_eff", "ranked", "tenure_years", "fights_2y", "days_since_last", "main_events", "title_fights",
+    "former_champion", "finish_rate", "ko_rate", "sub_rate", "str_diff", "td_avg", "sig_acc", "sig_def", "td_def",
+    "last_won", "undefeated", "division_size", "division_age", "is_womens", "origin_dwcs", "origin_tuf_winner",
+    "origin_tuf",
+]
+# interactions with log(horizon) let one shared model bend with the horizon (young prospects rise over time)
+HORIZON_INTERACT = ["age", "n_fights", "tenure_years", "elo_rank_div", "rank_eff", "elo_gap_top", "division_age"]
+
+
+# ------------------------------------------------------------------------------------------ origins
+def collect_origins(progress: Callable[[float, str], None] | None = None) -> dict[str, int]:
+    """Record DWCS appearances (ESPN cards) and TUF tournament finals (UFCStats bouts) per fighter, with dates."""
+    from .ingest.pipeline import load_index
+    from .sources import espn
+
+    progress = progress or (lambda p, m: log.info("[%3.0f%%] %s", 100 * p, m))
+    index = load_index()
+    by_espn = {r["espn_id"]: r["fighter_id"] for r in db.query("SELECT fighter_id, espn_id FROM fighters WHERE espn_id IS NOT NULL")}
+    rows: list[dict] = []
+    years = list(range(2017, date.today().year + 1))
+    for i, y in enumerate(years):
+        progress(0.8 * i / len(years), f"Contender Series {y}")
+        try:
+            evs = [e for e in espn.list_events(y, include_excluded=True) if e.get("category") == "dwcs" and e.get("date")]
+        except UFCPError as exc:
+            log.warning("DWCS calendar %s failed: %s", y, exc)
+            continue
+        for e in evs:
+            if e["date"] >= date.today().isoformat():
+                continue
+            try:
+                card = espn.event_card(e["espn_id"], e["start_iso"], enrich=False)
+            except UFCPError as exc:
+                log.warning("DWCS card %s failed: %s", e["name"], exc)
+                continue
+            for b in card.get("bouts", []):
+                if b.get("is_tba"):
+                    continue
+                for side in ("1", "2"):
+                    nm = b[f"fighter{side}_name"]
+                    ref = b.get(f"fighter{side}_ref") or {}
+                    fid = by_espn.get(ref.get("espn_id"))
+                    if not fid:     # exact / name-variant matches only: most DWCS fighters never reach the UFC
+                        m = index.resolve(nm, on_date=e["date"])
+                        fid = m.fighter_id if m.method in ("exact", "exact+context", "variant") else None
+                    if fid:
+                        won = b.get("winner_name") == nm
+                        rows.append({"fighter_id": fid, "origin": "dwcs_winner" if won else "dwcs",
+                                     "detail": e["name"], "date": e["date"]})
+    progress(0.85, "TUF tournament finals")
+    for b in db.query("""SELECT b.fighter1_id, b.fighter2_id, b.winner_id, b.weight_class_raw, e.date, e.name
+                         FROM bouts b JOIN events e ON e.event_id=b.event_id
+                         WHERE b.weight_class_raw LIKE '%Ultimate Fighter%Tournament%'"""):
+        for fid in (b["fighter1_id"], b["fighter2_id"]):
+            if fid:
+                rows.append({"fighter_id": fid, "origin": "tuf_winner" if fid == b["winner_id"] else "tuf_finalist",
+                             "detail": b["weight_class_raw"], "date": b["date"]})
+    with db.session() as conn:
+        conn.execute("DELETE FROM fighter_origins")
+        db.upsert_many(conn, "fighter_origins", rows, ["fighter_id", "origin", "date"])
+    n = db.query("SELECT origin, COUNT(DISTINCT fighter_id) n FROM fighter_origins GROUP BY origin")
+    progress(1.0, f"Origins: {n}")
+    return {r["origin"]: r["n"] for r in n}
+
+
+def _origins() -> dict[str, list[tuple[str, str]]]:
+    out: dict[str, list[tuple[str, str]]] = {}
+    for r in db.query("SELECT fighter_id, origin, date FROM fighter_origins"):
+        out.setdefault(r["fighter_id"], []).append((r["origin"], r["date"]))
+    return out
+
+
+# ------------------------------------------------------------------------------------------ panel
+def _snapshot(ctx, snap: str, origins: dict) -> pd.DataFrame:
+    """Point-in-time features of every active non-champion fighter at ``snap`` (index = fighter_id)."""
+    from .features.builder import EventSpec
+
+    spec = EventSpec(None, "snapshot", snap, "numbered", None)
+    ff = ctx.fighter_frame(spec, snap, bookings={})        # bookings={} -> no look-ahead booking proxy
+    ff = ff[ff["days_since_last"] <= 730].copy()
+    ff["undefeated"] = (ff["n_fights"] > 0) & (ff["win_rate"].fillna(0) >= 1.0)
+    ff["undefeated"] = ff["undefeated"].astype(float)
+    ff["division_size"] = ff.groupby("division")["n_fights"].transform("size").astype(float)
+    # Elo relative to the division's best (raw Elo drifts upward over the decades)
+    ff["elo_gap_top"] = ff.groupby("division")["elo"].transform("max") - ff["elo"]
+    # years since the division's first UFC title fight (new divisions crown first champions from a small pool)
+    first_title = {}
+    for e in ctx.champs.events:
+        if e.date < snap:
+            first_title.setdefault(e.division, e.date)
+    ff["division_age"] = [((pd.Timestamp(snap) - pd.Timestamp(first_title[d])).days / 365.25) if d in first_title else 0.0
+                          for d in ff["division"]]
+    for col, kinds in (("origin_dwcs", ("dwcs", "dwcs_winner")), ("origin_tuf_winner", ("tuf_winner",)),
+                       ("origin_tuf", ("tuf_winner", "tuf_finalist"))):
+        ff[col] = [1.0 if any(o in kinds and d < snap for o, d in origins.get(f, [])) else 0.0 for f in ff.index]
+    ff["snapshot"] = snap
+    return ff
+
+
+def _title_wins(ctx) -> dict[str, list[str]]:
+    """fighter -> sorted dates of UFC title-bout wins (undisputed or interim)."""
+    out: dict[str, list[str]] = {}
+    for e in ctx.champs.events:
+        if e.fighter_id and e.kind in ("undisputed", "interim"):
+            out.setdefault(e.fighter_id, []).append(e.date)
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def build_panel(ctx=None, progress=None) -> pd.DataFrame:
+    from .features.builder import FeatureContext
+
+    progress = progress or (lambda p, m: log.info("[%3.0f%%] %s", 100 * p, m))
+    ctx = ctx or FeatureContext()
+    origins = _origins()
+    wins = _title_wins(ctx)
+    parts = []
+    years = list(range(FIRST_SNAPSHOT_YEAR, date.today().year + 1))
+    for i, y in enumerate(years):
+        progress(0.8 * i / len(years), f"Champion-forecast snapshot {y}")
+        snap = f"{y}-01-01"
+        ff = _snapshot(ctx, snap, origins)
+        ff = ff[(ff["is_champion"] == 0) & (ff["is_interim"] == 0)]
+        first = []
+        for fid in ff.index:
+            nxt = next((d for d in wins.get(fid, []) if d >= snap), None)
+            first.append(nxt)
+        ff["next_title_date"] = first
+        parts.append(ff)
+    panel = pd.concat(parts)
+    panel["fighter_id"] = panel.index
+    return panel.reset_index(drop=True)
+
+
+def _labels(panel: pd.DataFrame, k: int) -> tuple[np.ndarray, np.ndarray]:
+    """(y, observed) - y: title within k years; observed: the k-year window has fully elapsed."""
+    snap = pd.to_datetime(panel["snapshot"])
+    end = snap + pd.DateOffset(years=k)
+    nxt = pd.to_datetime(panel["next_title_date"])
+    y = (nxt.notna() & (nxt < end)).to_numpy().astype(int)
+    observed = (end <= pd.Timestamp(date.today())).to_numpy() | (y == 1)
+    return y, observed
+
+
+def _model():
+    return make_pipeline(SimpleImputer(strategy="median", add_indicator=True, keep_empty_features=True),
+                         StandardScaler(), LogisticRegression(C=0.3, max_iter=5000))
+
+
+def _design(X: pd.DataFrame, k: int) -> pd.DataFrame:
+    D = X[FEATURES].astype(float).copy()
+    lk = math.log(k)
+    D["log_horizon"] = lk
+    for c in HORIZON_INTERACT:
+        D[f"{c}_x_logk"] = D[c] * lk
+    return D
+
+
+def _stack(panel: pd.DataFrame, rows_for_k) -> tuple[pd.DataFrame, np.ndarray]:
+    """Stack (snapshot, fighter, horizon) rows: one shared model for every horizon."""
+    Xs, ys = [], []
+    for k in HORIZONS:
+        y, obs = _labels(panel, k)
+        m = rows_for_k(k) & obs
+        if m.sum():
+            Xs.append(_design(panel[m], k))
+            ys.append(y[m])
+    if not Xs:
+        return pd.DataFrame(columns=list(_design(panel.head(1), 1).columns)), np.zeros(0, dtype=int)
+    return pd.concat(Xs, ignore_index=True), np.concatenate(ys)
+
+
+# ------------------------------------------------------------------------------------------ evaluation
+def evaluate(panel: pd.DataFrame, return_arrays: bool = False):
+    """Rolling-origin: forecasts from snapshot Y use a model trained only on outcomes known at Y."""
+    years = sorted(pd.to_datetime(panel["snapshot"]).dt.year.unique())
+    syear = pd.to_datetime(panel["snapshot"]).dt.year.to_numpy()
+    res: dict[int, dict[str, list]] = {k: {"p": [], "y": [], "hits": []} for k in HORIZONS}
+    for Y in years:
+        Xtr, ytr = _stack(panel, lambda k: syear <= Y - k)
+        if len(ytr) < 1000 or ytr.sum() < 30:
+            continue
+        m = _model().fit(Xtr, ytr)
+        for k in HORIZONS:
+            y, obs = _labels(panel, k)
+            test = (syear == Y) & obs
+            if test.sum() < 50 or Y + k > date.today().year:
+                continue
+            p = m.predict_proba(_design(panel[test], k))[:, 1]
+            res[k]["p"].append(p)
+            res[k]["y"].append(y[test])
+            res[k]["hits"].append(y[test][np.argsort(-p)[:10]].mean())
+    out = []
+    for k in HORIZONS:
+        if not res[k]["p"]:
+            continue
+        p, yy = np.concatenate(res[k]["p"]), np.concatenate(res[k]["y"])
+        out.append({"horizon_years": k, "n_forecasts": int(len(p)), "n_snapshots": len(res[k]["p"]),
+                    "base_rate": float(yy.mean()), "auc": float(roc_auc_score(yy, p)) if 0 < yy.sum() < len(yy) else None,
+                    "brier": float(brier_score_loss(yy, p)), "mean_predicted": float(p.mean()),
+                    "top10_hit_rate": float(np.mean(res[k]["hits"])), "calibration": _bins(p, yy)})
+    if return_arrays:
+        return out, {k: (np.concatenate(v["p"]), np.concatenate(v["y"])) for k, v in res.items() if v["p"]}
+    return out
+
+
+def _fit_calibrators(arrays) -> dict[int, LogisticRegression]:
+    """Per-horizon Platt scaling fitted on the model's own historical out-of-sample forecasts."""
+    cal = {}
+    for k, (p, y) in arrays.items():
+        if y.sum() >= 10 and len(y) > 200:
+            z = np.log(np.clip(p, 1e-5, 1 - 1e-5) / (1 - np.clip(p, 1e-5, 1 - 1e-5))).reshape(-1, 1)
+            cal[k] = LogisticRegression(C=10.0, max_iter=2000).fit(z, y)
+    return cal
+
+
+def _apply_cal(cal, k, p):
+    if k not in cal:
+        return p
+    z = np.log(np.clip(p, 1e-5, 1 - 1e-5) / (1 - np.clip(p, 1e-5, 1 - 1e-5))).reshape(-1, 1)
+    return cal[k].predict_proba(z)[:, 1]
+
+
+def _expected_new_champions(panel: pd.DataFrame) -> dict[tuple[str, int], float]:
+    """Historical average number of (non-champion) fighters per division who won a title within k years."""
+    out = {}
+    for k in HORIZONS:
+        y, obs = _labels(panel, k)
+        d = panel.loc[obs, ["division", "snapshot"]].assign(y=y[obs])
+        per = d.groupby(["division", "snapshot"])["y"].sum().groupby("division").mean()
+        for div, v in per.items():
+            out[(div, k)] = float(v)
+    return out
+
+
+def _bins(p, y):
+    edges = [0, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 1.0001]
+    out = []
+    idx = np.digitize(p, edges) - 1
+    for b in range(len(edges) - 1):
+        m = idx == b
+        if m.sum():
+            out.append({"p_mean": float(p[m].mean()), "freq": float(y[m].mean()), "count": int(m.sum())})
+    return out
+
+
+# ------------------------------------------------------------------------------------------ forecast
+def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, Any]:
+    from .features.builder import FeatureContext
+
+    progress = progress or (lambda p, m: log.info("[%3.0f%%] %s", 100 * p, m))
+    ctx = FeatureContext()
+    panel = build_panel(ctx, lambda p, m: progress(0.6 * p, m))
+    if len(panel) < 2000:
+        raise InsufficientDataError("Not enough history for the champion forecast.")
+    progress(0.62, "Evaluating historical forecasts")
+    evaluation, oos = evaluate(panel, return_arrays=True)
+    calibrators = _fit_calibrators(oos)
+    expected = _expected_new_champions(panel)
+    progress(0.8, "Fitting final models")
+    Xall, yall = _stack(panel, lambda k: np.ones(len(panel), dtype=bool))
+    model = _model().fit(Xall, yall)
+    today = (date.today() + timedelta(days=1)).isoformat()
+    cur = _snapshot(ctx, today, _origins())
+    champs_now = cur[(cur["is_champion"] > 0) | (cur["is_interim"] > 0)]
+    cand = cur[(cur["is_champion"] == 0) & (cur["is_interim"] == 0)].copy()
+    cum = np.zeros((len(cand), len(HORIZONS)))
+    divs = cand["division"].to_numpy(dtype=object)
+    for j, k in enumerate(HORIZONS):
+        pk = _apply_cal(calibrators, k, model.predict_proba(_design(cand, k))[:, 1])
+        # a division can only crown so many new champions: cap each division's total at its historical average
+        for d in pd.unique(divs):
+            m = divs == d
+            cap = expected.get((d, k))
+            tot = pk[m].sum()
+            if cap is not None and tot > cap > 0:
+                pk[m] = pk[m] * (cap / tot)
+        cum[:, j] = pk
+    cum = np.maximum.accumulate(np.nan_to_num(cum, nan=0.0), axis=1)   # monotone in the horizon
+    # yearly probabilities: interpolate the cumulative curve to every year 1..10, then take increments
+    yrs = np.arange(1, 11)
+    cum_y = np.vstack([np.interp(yrs, HORIZONS, row) for row in cum])
+    inc = np.diff(np.hstack([np.zeros((len(cand), 1)), cum_y]), axis=1)
+    this_year = date.today().year
+    origins = _origins()
+    fighters = []
+    names = ctx.names
+    for i, fid in enumerate(cand.index):
+        r = cand.loc[fid]
+        orig = sorted({o for o, d in origins.get(fid, []) if d < today})
+        n = int(r["n_fights"])
+        group = "prospect" if (n <= 5 and r["tenure_years"] <= 3) else ("ranked" if r["rank_eff"] <= 15 else "other")
+        best = int(np.argmax(inc[i]))
+        fighters.append({
+            "fighter_id": fid, "name": names.get(fid, fid), "division": r["division"] if isinstance(r["division"], str) else None,
+            "nationality": ctx.nat.get(fid), "age": None if pd.isna(r["age"]) else round(float(r["age"]), 1),
+            "ufc_record": f"{int(round(r['win_rate'] * (n - 0))) if not pd.isna(r['win_rate']) else 0}-?",
+            "ufc_fights": n, "rank": None if pd.isna(r["rank_official"]) else int(r["rank_official"]),
+            "elo": round(float(r["elo"]), 1), "win_streak": int(r["win_streak"]), "group": group,
+            "origin": orig, "former_champion": bool(r["former_champion"]),
+            "p_within": {str(k): float(cum[i, j]) for j, k in enumerate(HORIZONS)},
+            "p_by_year": {str(this_year + 1 + t): float(inc[i, t]) for t in range(10)},
+            "most_likely_year": this_year + 1 + best if cum_y[i, -1] >= 0.02 else None,
+        })
+    # record = W-L from state (precise)
+    st = ctx.history.state_at(today, [f["fighter_id"] for f in fighters])
+    for f in fighters:
+        if f["fighter_id"] in st.index:
+            s = st.loc[f["fighter_id"]]
+            f["ufc_record"] = f"{int(s['wins'])}-{int(s['losses'])}" + (f"-{int(s['draws'])}" if s["draws"] else "")
+    fighters.sort(key=lambda f: -f["p_within"]["10"])
+    by_div: dict[str, list] = {}
+    for f in fighters:
+        if f["division"]:
+            by_div.setdefault(f["division"], []).append(f)
+    division_races = [{"division": d, "current_champion": next((names.get(c) for c in champs_now.index
+                                                                if champs_now.loc[c, "division"] == d), None),
+                       "contenders": [{k: f[k] for k in ("fighter_id", "name", "p_within", "most_likely_year", "group")}
+                                      for f in lst[:6]]}
+                      for d, lst in sorted(by_div.items(), key=lambda kv: N.DIVISIONS.index(kv[0]) if kv[0] in N.DIVISIONS else 99)]
+    result = {
+        "generated_at": db.utcnow_iso(), "as_of": today, "horizons": list(HORIZONS), "years": [this_year + 1 + t for t in range(10)],
+        "fighters": fighters[:400], "prospects": [f for f in fighters if f["group"] == "prospect"][:60],
+        "ranked": [f for f in fighters if f["group"] == "ranked"][:80], "division_races": division_races,
+        "current_champions": [{"fighter_id": c, "name": names.get(c), "division": champs_now.loc[c, "division"]}
+                              for c in champs_now.index],
+        "evaluation": evaluation,
+        "adjustments": ("Probabilities are recalibrated per horizon on the model's own historical out-of-sample forecasts, "
+                        "and each division's total is capped at the historical average number of new title winners per "
+                        "division over that horizon (only one belt per division)."),
+        "method": ("Logistic regression per horizon trained on yearly snapshots of every active UFC fighter since "
+                   f"{FIRST_SNAPSHOT_YEAR} (who was not champion at the time), labelled by whether they won a UFC title "
+                   "(undisputed or interim) within 1-10 years. Features are point-in-time (record, Elo, rank, age, "
+                   "activity, finishing/striking/grappling, headlining and title history, division size, Contender "
+                   "Series / TUF origin). Evaluation: forecasts made in past years scored only with models trained "
+                   "on outcomes known at that time."),
+        "caveat": ("Long-range forecasts are uncertain: injuries, weight changes, retirements and matchmaking are not "
+                   "predictable from public data. Use the ranking and the measured reliability, not single numbers."),
+    }
+    path = get_settings().artifacts_dir / "champion_forecast.json"
+    from .backtest import sanitize
+
+    path.write_text(json.dumps(sanitize(result), default=str), encoding="utf-8")
+    progress(1.0, f"Champion forecast: {len(fighters)} fighters")
+    return result
+
+
+def load_forecast() -> dict[str, Any] | None:
+    path = get_settings().artifacts_dir / "champion_forecast.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None

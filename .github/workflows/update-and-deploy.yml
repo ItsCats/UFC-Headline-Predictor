@@ -59,8 +59,10 @@ jobs:
              || [ -n "$(find data/models/production_bundle.joblib -mtime +6 2>/dev/null)" ]; then
             python -m ufcpredictor backtest
             python -m ufcpredictor train
+            python -m ufcpredictor forecast
           else
             echo "Model is less than 7 days old - skipping retrain"
+            [ -f data/artifacts/champion_forecast.json ] || python -m ufcpredictor forecast
           fi
 
       - name: Score announced main events + predict unannounced events

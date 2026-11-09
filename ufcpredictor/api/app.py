@@ -140,6 +140,17 @@ def create_app() -> FastAPI:
 
         return services._clean(run_tracking())
 
+    @app.get("/api/forecast/champions")
+    def champion_forecast():
+        """Who will win a UFC title in the next 1-10 years (and when)."""
+        from ..champions_forecast import load_forecast
+
+        f = load_forecast()
+        if f is None:
+            return {"available": False, "message": "No champion forecast yet - run `python -m ufcpredictor forecast` "
+                                                   "(or 'Full refresh')."}
+        return services._clean({"available": True, **f})
+
     @app.get("/api/predictions/history")
     def prediction_history():
         rows = db.query("SELECT id, created_at, event_name, event_date, top_pair, top_prob, main_event_announced, "

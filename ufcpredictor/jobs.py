@@ -63,6 +63,14 @@ def _work(kind: str, progress: Callable[[float, str], None]) -> dict[str, Any]:
         out["backtest"] = {"selected_model": bt["selected_model"]}
         out["train"] = train_production(lambda p, m: progress(0.85 + 0.15 * p, m), quick=quick)
         out["tracking"] = run_tracking()
+        try:
+            from .champions_forecast import collect_origins, forecast
+
+            collect_origins()
+            fc = forecast()
+            out["forecast"] = {"fighters": len(fc["fighters"])}
+        except Exception as exc:   # the headliner model must not fail because of the long-range forecast
+            out["forecast"] = {"error": str(exc)}
         return out
     raise ValueError(f"unknown job kind {kind}")
 

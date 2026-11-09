@@ -97,6 +97,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8000)
     s.add_argument("--no-browser", action="store_true")
+    sub.add_parser("forecast", help="future-champion forecast (who wins a UFC title in the next 1-10 years, and when)")
     sub.add_parser("track", help="score announced main events against earlier predictions + predict unannounced events")
     ex = sub.add_parser("export", help="write a static snapshot of the site (for Netlify) to a folder")
     ex.add_argument("--out", default="site")
@@ -151,6 +152,10 @@ def main(argv: list[str] | None = None) -> int:
             from .tracking import run_tracking
 
             run_tracking()        # score announced main events + log predictions for unannounced events
+            from .champions_forecast import collect_origins, forecast
+
+            collect_origins(_progress)
+            forecast(_progress)
         elif args.cmd == "predict":
             from .predict import predict_event
 
@@ -172,6 +177,17 @@ def main(argv: list[str] | None = None) -> int:
             if not args.no_browser:
                 _open_browser_when_ready(args.host, args.port, url)
             uvicorn.run(app, host=args.host, port=args.port, log_level="debug" if args.debug else "info")
+        elif args.cmd == "forecast":
+            from .champions_forecast import collect_origins, forecast
+
+            collect_origins(_progress)
+            res = forecast(_progress)
+            for e in res["evaluation"]:
+                print(f"historical reliability, {e['horizon_years']:>2}-year forecasts: AUC {e['auc']:.2f}, "
+                      f"top-10 hit rate {e['top10_hit_rate']:.0%} (base rate {e['base_rate']:.1%})")
+            for f in res["fighters"][:20]:
+                print(f"  {f['name']:<26} {str(f['division']):<22} 5y {f['p_within']['5']:6.1%}  10y {f['p_within']['10']:6.1%}"
+                      f"  most likely {f['most_likely_year'] or '-'}")
         elif args.cmd == "track":
             from .tracking import live_accuracy, run_tracking
 

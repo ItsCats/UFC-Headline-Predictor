@@ -74,6 +74,11 @@ def export_site(out: Path, progress: Callable[[float, str], None] | None = None,
         log.info("feature importance unavailable for export: %s", exc)
     _write(d / "model_performance.json", perf)
     _write(d / "accuracy.json", live_accuracy())
+    from .champions_forecast import load_forecast
+
+    fc = load_forecast()
+    _write(d / "forecast_champions.json", {"available": True, **fc} if fc else
+           {"available": False, "message": "No champion forecast in this snapshot yet."})
     # predictions: every upcoming event + the next two not-yet-scheduled numbered events
     progress(0.15, "Predictions")
     preds_index = []
