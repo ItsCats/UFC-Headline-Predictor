@@ -28,7 +28,7 @@ export function ImpactBar({ impact, max, direction }: { impact: number; max: num
   const pctW = Math.max(4, Math.min(100, (Math.abs(impact) / (max || 1)) * 100));
   return (
     <div className="impact" title={`impact ${impact.toFixed(2)}`} aria-hidden="true">
-      <div style={{ width: `${pctW}%`, background: direction === "up" ? "var(--series-3)" : "var(--series-2)" }} />
+      <div style={{ width: `${pctW}%`, background: direction === "up" ? "var(--up)" : "var(--down)" }} />
     </div>
   );
 }

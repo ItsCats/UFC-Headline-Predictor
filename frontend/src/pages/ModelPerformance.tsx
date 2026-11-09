@@ -2,9 +2,10 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Scatter, ScatterChart, Tooltip, XAxis, YAxis, ZAxis } from "recharts";
-import { api } from "../api/client";
+import { api, isStaticMode } from "../api/client";
 import { useApi } from "../api/hooks";
 import type { CalibrationSeries, ModelPerformanceResponse } from "../api/types";
+import { AccuracySection } from "../components/Accuracy";
 import { Badge } from "../components/Badges";
 import { ChartLegend, ThemedTooltip, useAxisProps, type SeriesSpec } from "../components/charts";
 import { Card, PageHeader, Segmented } from "../components/Common";
@@ -191,9 +192,9 @@ function Correlation({ v }: { v: number }) {
   return (
     <span className="row" style={{ flexWrap: "nowrap", gap: 8 }}>
       <span className="tabular" style={{ width: 46, textAlign: "right" }}>{signed(v, 2)}</span>
-      <span style={{ position: "relative", width: 80, height: 8, background: "var(--surface-3)", borderRadius: 4, flex: "none" }} aria-hidden="true">
+      <span style={{ position: "relative", width: 80, height: 8, background: "var(--surface-3)", flex: "none" }} aria-hidden="true">
         <span style={{ position: "absolute", left: "50%", top: -2, bottom: -2, width: 1, background: "var(--text-muted)" }} />
-        <span style={{ position: "absolute", top: 0, bottom: 0, borderRadius: 4, background: v >= 0 ? "var(--series-1)" : "var(--series-8)", left: v >= 0 ? "50%" : `${50 - w}%`, width: `${w}%` }} />
+        <span style={{ position: "absolute", top: 0, bottom: 0, background: v >= 0 ? "var(--accent)" : "var(--text-muted)", left: v >= 0 ? "50%" : `${50 - w}%`, width: `${w}%` }} />
       </span>
     </span>
   );
@@ -208,11 +209,12 @@ export function ModelPerformance() {
 
   const allModels = useMemo(() => {
     if (!d) return [];
-    const ms = d.comparison.map((r) => r.model);
-    for (const r of [...d.by_horizon, ...d.by_year, ...d.calibration]) if (!ms.includes(r.model)) ms.push(r.model);
+    // the selected model comes first so it always gets the accent colour ("our pick")
+    const ms = d.selected_model ? [d.selected_model] : [];
+    for (const r of [...d.comparison, ...d.by_horizon, ...d.by_year, ...d.calibration]) if (!ms.includes(r.model)) ms.push(r.model);
     return ms;
   }, [d]);
-  // Colour follows the model (its index in the comparison list), never its rank in a filtered view.
+  // Colour follows the model (selected model first, then the comparison order), never its rank in a filtered view.
   const colorOf = (m: string) => c.series[Math.max(0, allModels.indexOf(m)) % c.series.length];
   const shown = picked ?? (d ? [d.selected_model, ...allModels.filter((m) => m !== d.selected_model)].filter((m): m is string => !!m).slice(0, 3) : []);
   const toggle = (m: string) => setPicked((p) => {
@@ -227,12 +229,16 @@ export function ModelPerformance() {
         Walk-forward backtest: each past event is predicted using only data available before it. Compare models, horizons and eras, and check
         whether the probabilities are calibrated.
       </PageHeader>
+      <div style={{ marginBottom: 20 }}>
+        <AccuracySection />
+      </div>
+      <h2 style={{ fontSize: 20, margin: "8px 0 14px" }}>Historical backtest</h2>
       {st.error && <ErrorPanel error={st.error} onRetry={st.reload} title="Could not load model performance" />}
       {!d && !st.error && <div className="stack"><SkeletonCard height={200} /><div className="grid grid-2"><SkeletonCard height={240} /><SkeletonCard height={240} /></div></div>}
       {d && !d.available && (
         <div className="card">
           <EmptyState title="No backtest results yet" icon={<IconGauge size={28} />}>
-            {d.message ?? "The model has not been trained / backtested."} Start a Train or Backtest job on the <Link to="/data">Data Sources</Link> page.
+            {d.message ?? "The model has not been trained / backtested."} {isStaticMode() ? "" : <>Start a Train or Backtest job on the <Link to="/sources">Data Sources</Link> page.</>}
           </EmptyState>
         </div>
       )}

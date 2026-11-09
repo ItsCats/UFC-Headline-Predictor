@@ -243,6 +243,76 @@ export interface PredictionHistoryResponse {
   summary: { n_scored: number; top1: number | null; top3: number | null };
 }
 
+// ------------------------------------------------------------------------------------------------ live accuracy
+
+/** One accuracy metric: live hits + Bayesian estimate (backtest prior updated with live results). */
+export interface AccuracyMetric {
+  live_hits: number;
+  live_rate: number | null;
+  backtest_rate: number | null;
+  /** Posterior mean (0..1). */
+  estimate: number | null;
+  /** 90% credible interval (0..1). */
+  low: number | null;
+  high: number | null;
+}
+
+export type AccuracyMetricKey = "top1" | "top3" | "top5" | "fighter_top5";
+
+export interface AccuracyEvent {
+  event_name: string;
+  event_date: string;
+  predicted_at: string;
+  days_ahead: number | null;
+  top_pick: string;
+  top_pick_probability: number | null;
+  actual: string | null;
+  /** Rank the model gave the actual pairing; null = not in the logged top 50. */
+  actual_rank: number | null;
+  actual_probability: number | null;
+  fighter_top5_hit: boolean | null;
+  /** "announced" (scheduled card) or "actual" (event took place). */
+  outcome_kind: string | null;
+}
+
+/** GET /api/accuracy (static: data/accuracy.json) - ufcpredictor/tracking.py live_accuracy(). */
+export interface AccuracyResponse {
+  n_scored_events: number;
+  pending_events: number;
+  metrics: Partial<Record<AccuracyMetricKey, AccuracyMetric>>;
+  live_log_loss: number | null;
+  events: AccuracyEvent[];
+  backtest_model: string | null;
+  backtest_generated_at: string | null;
+  method: string;
+  updated_at: string | null;
+}
+
+// ------------------------------------------------------------------------------------------------ static snapshot
+
+/** data/manifest.json written by ufcpredictor/export.py; its presence switches the UI to static mode. */
+export interface StaticManifest {
+  mode: "static";
+  generated_at: string;
+  predictions?: number;
+  fighters?: number;
+  warnings?: string[];
+  note?: string | null;
+}
+
+export interface PredictionIndexEntry {
+  key: string;
+  file: string;
+  name: string;
+  date: string | null;
+  hypothetical: boolean;
+}
+
+/** data/predictions/index.json */
+export interface PredictionIndex {
+  events: PredictionIndexEntry[];
+}
+
 // ------------------------------------------------------------------------------------------------ fighters
 
 export interface FightersResponse {

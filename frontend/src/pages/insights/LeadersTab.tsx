@@ -1,7 +1,7 @@
 /** Leaders: all-time / since-year leaderboards per category. */
 import { useState } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { api } from "../../api/client";
+import { api, isStaticMode } from "../../api/client";
 import { useApi } from "../../api/hooks";
 import { normalizeLeaders } from "../../api/insights";
 import { LEADER_CATEGORIES } from "../../api/types";
@@ -11,7 +11,7 @@ import { DataTable } from "../../components/DataTable";
 import { Async, EmptyState, SkeletonCard } from "../../components/States";
 import { humanize, num, pct } from "../../lib/format";
 import { useChartColors } from "../../lib/theme";
-import { NumberSelect, ResponseMeta, SinceYear } from "./shared";
+import { NumberSelect, ResponseMeta, SinceYear, StaticFilterNote } from "./shared";
 
 const CATEGORY_LABEL: Record<string, string> = {
   wins: "Most wins",
@@ -52,7 +52,8 @@ export function LeadersTab() {
           </select>
         </label>
         <SinceYear value={since} onChange={setSince} />
-        <NumberSelect label="Show" value={limit} options={[10, 20, 50]} onChange={setLimit} width={90} />
+        {!isStaticMode() && <NumberSelect label="Show" value={limit} options={[10, 20, 50]} onChange={setLimit} width={90} />}
+        <StaticFilterNote />
       </div>
       {st.data?.category_descriptions[category] && <div className="small secondary">{st.data.category_descriptions[category]}</div>}
       <Async state={st} skeleton={<SkeletonCard height={360} />} errorTitle="Leaderboard unavailable">

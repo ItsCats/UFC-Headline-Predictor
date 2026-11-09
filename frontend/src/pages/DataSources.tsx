@@ -3,7 +3,7 @@
  * data-quality issues, diagnostics and the debug log.
  */
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { api, toApiError, type ApiError } from "../api/client";
+import { api, DESKTOP_ONLY, getManifest, isStaticMode, toApiError, type ApiError } from "../api/client";
 import { useApi, useInterval } from "../api/hooks";
 import type { DataIssue, Job, JobKind, SourceStatus } from "../api/types";
 import { Badge, SeverityBadge, StatusPill } from "../components/Badges";
@@ -69,7 +69,8 @@ function SourcesTable({ sources }: { sources: SourceStatus[] }) {
                         <div className="small muted">
                           Last attempt {dateTime(s.last_attempt_at)} · last success {dateTime(s.last_success_at)} · data as of {s.data_as_of ?? "unknown"}
                         </div>
-                        {s.last_error && <pre className="code" style={{ whiteSpace: "pre-wrap" }}>{s.last_error}</pre>}
+                        {s.last_error && !isStaticMode() && <pre className="code" style={{ whiteSpace: "pre-wrap" }}>{s.last_error}</pre>}
+                        {s.last_error && isStaticMode() && <div className="small" style={{ color: "var(--critical-text)" }}>Last error: {s.last_error.split("\n")[0]}</div>}
                       </div>
                     </td>
                   </tr>
@@ -228,6 +229,29 @@ function Jobs({ onFinished }: { onFinished: () => void }) {
   );
 }
 
+/** Static snapshot: jobs are run by the scheduled pipeline, not from the browser. */
+function SnapshotJobs() {
+  const m = getManifest();
+  return (
+    <Card title="Jobs" sub="Data updates, training and backtests">
+      <div className="stack" style={{ gap: 10 }}>
+        <div className="small secondary">
+          This online snapshot is rebuilt by a scheduled pipeline{m ? <> - the current one was generated <strong>{dateTime(m.generated_at)}</strong></> : null}. Starting
+          updates, training or backtests yourself is {DESKTOP_ONLY.charAt(0).toLowerCase() + DESKTOP_ONLY.slice(1)}
+        </div>
+        {m?.warnings && m.warnings.length > 0 && (
+          <details className="disclosure">
+            <summary>Snapshot warnings ({m.warnings.length})</summary>
+            <ul className="small secondary" style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+              {m.warnings.map((w, i) => <li key={i}>{w}</li>)}
+            </ul>
+          </details>
+        )}
+      </div>
+    </Card>
+  );
+}
+
 // ------------------------------------------------------------------------------------------------ issues
 
 function Issues() {
@@ -238,7 +262,7 @@ function Issues() {
     <div className="stack">
       <div className="spread">
         <Segmented label="Severity" value={severity} onChange={setSeverity} options={[{ key: "", label: "All" }, { key: "error", label: "Errors" }, { key: "warning", label: "Warnings" }, { key: "info", label: "Info" }]} />
-        <button type="button" className="btn btn-sm" onClick={st.reload}><IconRefresh size={14} /> Refresh</button>
+        {!isStaticMode() && <button type="button" className="btn btn-sm" onClick={st.reload}><IconRefresh size={14} /> Refresh</button>}
       </div>
       <Async state={st} errorTitle="Data issues unavailable">
         {(d) => (
@@ -416,16 +440,19 @@ type Tab = "issues" | "diagnostics" | "logs";
 export function DataSources() {
   const sources = useApi((s) => api.sources(s), []);
   const [tab, setTab] = useState<Tab>("issues");
+  const staticMode = isStaticMode();
   return (
     <>
       <PageHeader
         title="Data Sources"
-        actions={<button type="button" className="btn btn-sm" onClick={sources.reload}><IconRefresh size={14} /> Refresh status</button>}
+        actions={staticMode ? undefined : <button type="button" className="btn btn-sm" onClick={sources.reload}><IconRefresh size={14} /> Refresh status</button>}
       >
-        Where the data comes from, how fresh it is, and the tools to refresh it, retrain the model and debug problems.
+        {staticMode
+          ? "Where the data comes from and how fresh it was when this snapshot was generated."
+          : "Where the data comes from, how fresh it is, and the tools to refresh it, retrain the model and debug problems."}
       </PageHeader>
       <div className="stack">
-        <Jobs onFinished={sources.reload} />
+        {staticMode ? <SnapshotJobs /> : <Jobs onFinished={sources.reload} />}
         <Card title="Source status" sub="Click a row for details and the last error · stale sources are highlighted" flush>
           {sources.error ? (
             <div style={{ padding: 16 }}><ErrorPanel error={sources.error} onRetry={sources.reload} title="Source status unavailable" /></div>
@@ -436,10 +463,20 @@ export function DataSources() {
           )}
         </Card>
         <div>
-          <Tabs label="Debugging tools" value={tab} onChange={setTab} tabs={[{ key: "issues", label: "Data issues" }, { key: "diagnostics", label: "Diagnostics" }, { key: "logs", label: "Debug log" }]} />
-          {tab === "issues" && <Issues />}
-          {tab === "diagnostics" && <Diagnostics />}
-          {tab === "logs" && <Logs />}
+          {staticMode ? (
+            <>
+              <Tabs label="Debugging tools" value="issues" onChange={() => undefined} tabs={[{ key: "issues", label: "Data issues" }]} />
+              <div className="small muted" style={{ margin: "-8px 0 14px" }}>Diagnostics and the debug log: {DESKTOP_ONLY.charAt(0).toLowerCase() + DESKTOP_ONLY.slice(1)}</div>
+              <Issues />
+            </>
+          ) : (
+            <>
+              <Tabs label="Debugging tools" value={tab} onChange={setTab} tabs={[{ key: "issues", label: "Data issues" }, { key: "diagnostics", label: "Diagnostics" }, { key: "logs", label: "Debug log" }]} />
+              {tab === "issues" && <Issues />}
+              {tab === "diagnostics" && <Diagnostics />}
+              {tab === "logs" && <Logs />}
+            </>
+          )}
         </div>
       </div>
     </>

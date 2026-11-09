@@ -11,7 +11,7 @@ import { DataTable } from "../../components/DataTable";
 import { Async, EmptyState, SkeletonCard } from "../../components/States";
 import { num, pct } from "../../lib/format";
 import { useChartColors } from "../../lib/theme";
-import { DivisionSelect, ResponseMeta } from "./shared";
+import { DivisionSelect, ResponseMeta, StaticFilterNote } from "./shared";
 
 function Lines({ rows, series, fmt, domain, height = 240 }: {
   rows: TrendRow[]; series: SeriesSpec[]; fmt: (v: number) => string; domain?: [number, number]; height?: number;
@@ -72,6 +72,7 @@ export function TrendsTab() {
     <div className="stack">
       <div className="toolbar" style={{ marginBottom: 0 }}>
         <DivisionSelect value={division} onChange={setDivision} />
+        <StaticFilterNote />
       </div>
       <Async state={st} skeleton={<SkeletonCard height={360} />} errorTitle="Trend data unavailable">
         {(d) => (

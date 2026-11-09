@@ -10,7 +10,7 @@ import { Card, Segmented } from "../../components/Common";
 import { Async, EmptyState, SkeletonCard } from "../../components/States";
 import { num, pct } from "../../lib/format";
 import { useChartColors } from "../../lib/theme";
-import { DivisionSelect, ResponseMeta, SinceYear } from "./shared";
+import { DivisionSelect, ResponseMeta, SinceYear, StaticFilterNote } from "./shared";
 
 type Mode = "count" | "row" | "all";
 
@@ -76,6 +76,7 @@ export function MethodsTab() {
       <div className="toolbar" style={{ marginBottom: 0 }}>
         <DivisionSelect value={division} onChange={setDivision} />
         <SinceYear value={since} onChange={setSince} />
+        <StaticFilterNote />
       </div>
       <Async state={st} skeleton={<SkeletonCard height={260} />} errorTitle="Method data unavailable">
         {(d) => {

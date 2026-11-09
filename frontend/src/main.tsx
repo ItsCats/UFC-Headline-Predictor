@@ -8,6 +8,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { initDataMode } from "./api/client";
 import "./styles/global.css";
 
 async function bootstrap(): Promise<void> {
@@ -15,6 +16,8 @@ async function bootstrap(): Promise<void> {
     const { installMockApi } = await import("./mocks/install");
     installMockApi();
   }
+  // Static "online snapshot" (Netlify) vs live API: decided once, before the first render, from /data/manifest.json.
+  await initDataMode();
   const el = document.getElementById("root");
   if (!el) throw new Error("UFC Headline Predictor UI: #root element missing from index.html");
   createRoot(el).render(

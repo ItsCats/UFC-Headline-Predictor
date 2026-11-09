@@ -104,7 +104,7 @@ export function DefinitionsBlock({ defs, title = "Definitions" }: { defs: Defini
 
 export function FighterLink({ id, name }: { id: string | null | undefined; name: string }) {
   if (!id) return <span>{name}</span>;
-  return <Link to={`/fighters/${encodeURIComponent(id)}`} onClick={(e) => e.stopPropagation()}>{name}</Link>;
+  return <Link className="flink" to={`/fighters/${encodeURIComponent(id)}`} onClick={(e) => e.stopPropagation()}>{name}</Link>;
 }
 
 export function initials(name: string): string {
@@ -112,3 +112,4 @@ export function initials(name: string): string {
   if (parts.length === 0) return "?";
   return (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase();
 }
+

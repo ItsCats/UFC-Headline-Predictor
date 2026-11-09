@@ -229,8 +229,9 @@ export function FighterProfile() {
   const h = d.headlining;
   return (
     <>
-      <p className="small" style={{ margin: "0 0 10px" }}><Link to="/fighters">← Fighters</Link></p>
       <header className="page-header">
+        <div style={{ minWidth: 0 }}>
+        <p className="crumb"><Link to="/fighters">← Fighters</Link></p>
         <div className="profile-head">
           <div className="avatar" aria-hidden="true">{initials(f.name)}</div>
           <div>
@@ -246,6 +247,7 @@ export function FighterProfile() {
             </div>
             {f.rank_source && <div className="tiny muted">Rank source: {f.rank_source}</div>}
           </div>
+        </div>
         </div>
       </header>
 

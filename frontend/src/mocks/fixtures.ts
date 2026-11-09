@@ -7,6 +7,7 @@
  * Values come from a seeded PRNG so screenshots are reproducible.
  */
 import type {
+  AccuracyResponse,
   DashboardResponse,
   DataIssuesResponse,
   DiagnosticsResponse,
@@ -578,3 +579,40 @@ export function insightsUpsets(limit: number) {
     definitions: { winner_prob: "Placeholder: winner's pre-fight Elo win probability." },
   };
 }
+
+// ------------------------------------------------------------------------------------------------ live accuracy
+
+const ACC_EVENTS = Array.from({ length: 5 }, (_, i) => {
+  const rank = [1, 4, null, 2, 9][i];
+  return {
+    event_name: `Placeholder Event ${20 + i}`,
+    event_date: day(-(i + 1) * 14),
+    predicted_at: iso(new Date(TODAY.getTime() - ((i + 1) * 14 + 30) * 86400000)),
+    days_ahead: 30 + i,
+    top_pick: `${FIGHTERS[i].name} vs ${FIGHTERS[i + 12].name}`,
+    top_pick_probability: round(r(0.15, 0.45)),
+    actual: rank === 1 ? `${FIGHTERS[i].name} vs ${FIGHTERS[i + 12].name}` : `${FIGHTERS[i + 30].name} vs ${FIGHTERS[i + 40].name}`,
+    actual_rank: rank,
+    actual_probability: rank === null ? null : round(r(0.01, 0.3)),
+    fighter_top5_hit: i !== 2,
+    outcome_kind: i % 2 === 0 ? "actual" : "announced",
+  };
+});
+
+/** Placeholder live track record (shape of tracking.live_accuracy()). */
+export const ACCURACY: AccuracyResponse = {
+  n_scored_events: ACC_EVENTS.length,
+  pending_events: 3,
+  metrics: {
+    top1: { live_hits: 1, live_rate: 0.2, backtest_rate: 0.3, estimate: 0.28, low: 0.15, high: 0.43 },
+    top3: { live_hits: 2, live_rate: 0.4, backtest_rate: 0.5, estimate: 0.48, low: 0.32, high: 0.64 },
+    top5: { live_hits: 3, live_rate: 0.6, backtest_rate: 0.6, estimate: 0.6, low: 0.44, high: 0.75 },
+    fighter_top5: { live_hits: 4, live_rate: 0.8, backtest_rate: 0.7, estimate: 0.72, low: 0.57, high: 0.85 },
+  },
+  live_log_loss: 2.4,
+  events: ACC_EVENTS,
+  backtest_model: "placeholder_model",
+  backtest_generated_at: iso(new Date(TODAY.getTime() - 5 * 86400000)),
+  method: "Placeholder method text from the mock API.",
+  updated_at: iso(TODAY),
+};

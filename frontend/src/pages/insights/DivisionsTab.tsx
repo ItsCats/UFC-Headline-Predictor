@@ -11,7 +11,7 @@ import { DataTable } from "../../components/DataTable";
 import { Async, EmptyState, SkeletonCard } from "../../components/States";
 import { num, pct } from "../../lib/format";
 import { useChartColors } from "../../lib/theme";
-import { Highlights, ResponseMeta, SinceYear } from "./shared";
+import { Highlights, ResponseMeta, SinceYear, StaticFilterNote } from "./shared";
 
 const short = (d: string) => d.replace("Women's ", "W ").replace("Light Heavyweight", "Light Heavy");
 
@@ -76,6 +76,7 @@ export function DivisionsTab() {
     <div className="stack">
       <div className="toolbar" style={{ marginBottom: 0 }}>
         <SinceYear value={since} onChange={setSince} />
+        <StaticFilterNote />
       </div>
       <Async state={st} skeleton={<SkeletonCard height={360} />} errorTitle="Division stats unavailable">
         {(d) => (

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import { useApi } from "../api/hooks";
 import type { ChampionEntry, DashboardResponse, FighterSummary, UpcomingEvent } from "../api/types";
+import { AccuracyCard } from "../components/Accuracy";
 import { ConfidenceBadge, EventTypeBadge, StatusPill } from "../components/Badges";
 import { Card, FighterLink, PageHeader, StatTile } from "../components/Common";
 import { IconBelt, IconRefresh, IconTarget } from "../components/Icons";
@@ -56,12 +57,12 @@ function EventRow({ e }: { e: UpcomingEvent }) {
         </div>
       </div>
       <div className="event-pick">
+        <span className="pick-label">Model top pick</span>
         {e.top_prediction ? (
           <>
-            <span className="tiny muted">MODEL TOP PICK</span>
-            <span className="strong">{e.top_prediction.label}</span>
+            <span className="pick-pair">{e.top_prediction.label}</span>
             <span className="row" style={{ gap: 6 }}>
-              <span className="badge badge-blue tabular">{prob(e.top_prediction.probability)}</span>
+              <span className="badge badge-accent tabular" title="P(this exact pairing headlines)">{prob(e.top_prediction.probability)}</span>
               <ConfidenceBadge confidence={e.confidence} />
             </span>
           </>
@@ -121,7 +122,7 @@ function ModelCard({ m }: { m: DashboardResponse["model"] }) {
   if (!m.trained) {
     return (
       <EmptyState title="Model not trained" icon={<IconTarget size={28} />}>
-        No trained model is available, so predictions cannot be made yet. Start a <Link to="/data">Train</Link> job after the data update has finished.
+        No trained model is available, so predictions cannot be made yet. Start a <Link to="/sources">Train</Link> job after the data update has finished.
       </EmptyState>
     );
   }
@@ -167,7 +168,6 @@ function Freshness({ rows }: { rows: DashboardResponse["freshness"] }) {
             padding: "9px 10px",
             flexWrap: "nowrap",
             alignItems: "flex-start",
-            borderRadius: 8,
             background: f.stale ? "var(--warning-soft)" : undefined,
             borderBottom: "1px solid var(--border)",
           }}
@@ -202,6 +202,10 @@ export function Dashboard() {
       >
         Upcoming UFC events, the model's most likely headliners, current champions and the health of the data behind them.
       </PageHeader>
+
+      <div style={{ marginBottom: 20 }}>
+        <AccuracyCard />
+      </div>
 
       {st.error && <ErrorPanel error={st.error} onRetry={st.reload} title="Could not load the dashboard" />}
 
@@ -238,7 +242,7 @@ export function Dashboard() {
                     {dateTime(d.last_update.finished_at)} <StatusPill status={d.last_update.status} />
                   </span>
                 ) : (
-                  <Link to="/data">Run a data update</Link>
+                  <Link to="/sources">Run a data update</Link>
                 )
               }
             />
@@ -249,7 +253,7 @@ export function Dashboard() {
               <Card title="Upcoming events" sub="Announced main events and the model's top pick" flush>
                 {d.upcoming_events.length === 0 ? (
                   <EmptyState title="No upcoming events">
-                    No scheduled events are in the database. Run "Update data" on the <Link to="/data">Data Sources</Link> page, or predict a
+                    No scheduled events are in the database. Run "Update data" on the <Link to="/sources">Data Sources</Link> page, or predict a
                     hypothetical event in the <Link to="/predict">Event Predictor</Link>.
                   </EmptyState>
                 ) : (

@@ -11,7 +11,7 @@ import { DataTable } from "../../components/DataTable";
 import { Async, EmptyState, SkeletonCard } from "../../components/States";
 import { num, pct } from "../../lib/format";
 import { useChartColors } from "../../lib/theme";
-import { NumberSelect, ResponseMeta, SinceYear } from "./shared";
+import { NumberSelect, ResponseMeta, SinceYear, StaticFilterNote } from "./shared";
 
 type Metric = "score" | "win_rate" | "champions_ever" | "finish_rate" | "active_fighters";
 const METRICS: { key: Metric; label: string }[] = [
@@ -121,6 +121,7 @@ export function CountriesTab() {
         <SinceYear value={since} onChange={setSince} />
         <NumberSelect label="Min. fighters" value={minFighters} options={[1, 3, 5, 10, 20]} onChange={setMinFighters} />
         <NumberSelect label="Min. UFC fights" value={minFights} options={[0, 5, 10, 25, 50, 100]} onChange={setMinFights} />
+        <StaticFilterNote />
       </div>
       <Async state={st} skeleton={<SkeletonCard height={360} />} errorTitle="Country stats unavailable">
         {(d) => (

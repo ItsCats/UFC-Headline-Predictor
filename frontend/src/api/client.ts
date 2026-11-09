@@ -4,8 +4,16 @@
  * Every call resolves to the typed payload or rejects with an {@link ApiError} that carries the backend's
  * `{error: {type, component, message, hint, details, traceback}}` body - or a synthesised one describing the
  * client-side failure (network down, non-JSON response, ...), so the UI can always show component + message + hint.
+ *
+ * Two data modes:
+ *  - live (default): requests go to the FastAPI backend under /api.
+ *  - static ("online snapshot"): when /data/manifest.json exists with `mode: "static"` (written by
+ *    ufcpredictor/export.py for Netlify hosting), every request is answered from the exported JSON files under
+ *    /data instead. The URL -> file mapping lives in {@link staticRequest} and mirrors export.py, so pages call the
+ *    same `api.*` functions in both modes.
  */
 import type {
+  AccuracyResponse,
   ApiErrorBody,
   DashboardResponse,
   DataIssuesResponse,
@@ -20,14 +28,17 @@ import type {
   LogsResponse,
   ModelPerformanceResponse,
   PredictionHistoryResponse,
+  PredictionIndex,
+  PredictionIndexEntry,
   PredictionResult,
   PredictRequest,
   ResolveResponse,
   SourcesResponse,
+  StaticManifest,
   UpcomingEventsResponse,
 } from "./types";
 
-import { guardDashboard, guardFighter, guardPerformance, guardPrediction } from "./guards";
+import { guardAccuracy, guardDashboard, guardFighter, guardPerformance, guardPrediction } from "./guards";
 
 const API_BASE = "/api";
 
@@ -107,6 +118,8 @@ export async function request<T>(
   path: string,
   opts: { query?: Query; body?: unknown; signal?: AbortSignal } = {},
 ): Promise<T> {
+  await initDataMode();
+  if (manifest) return staticRequest<T>(method, path, opts);
   const url = buildUrl(path, opts.query);
   let resp: Response;
   try {
@@ -187,6 +200,351 @@ export async function request<T>(
   return data as T;
 }
 
+// ================================================================================================ static mode
+
+/** Shown wherever a feature needs the local backend. */
+export const DESKTOP_ONLY = "Available in the desktop app (python -m ufcpredictor serve).";
+const STATIC_COMPONENT = "frontend/static-snapshot";
+
+let manifest: StaticManifest | null = null;
+let modePromise: Promise<StaticManifest | null> | null = null;
+
+async function detectStaticMode(): Promise<StaticManifest | null> {
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), 6000);
+  try {
+    const resp = await fetch("/data/manifest.json", { headers: { Accept: "application/json" }, cache: "no-cache", signal: ctrl.signal });
+    if (resp.status !== 200) return null;
+    const text = await resp.text();
+    // the FastAPI backend and SPA fallbacks answer unknown paths with index.html - that means "live mode"
+    if (/^\s*</.test(text)) return null;
+    const data: unknown = JSON.parse(text);
+    if (typeof data === "object" && data !== null && (data as { mode?: unknown }).mode === "static") {
+      manifest = data as StaticManifest;
+      return manifest;
+    }
+  } catch {
+    /* no manifest (or unreadable): live API mode */
+  } finally {
+    window.clearTimeout(timer);
+  }
+  return null;
+}
+
+/**
+ * Decide the data mode once per page load: fetch /data/manifest.json and switch to static mode when it is a
+ * static-export manifest. Safe to call repeatedly; every request awaits it.
+ */
+export function initDataMode(): Promise<StaticManifest | null> {
+  if (!modePromise) modePromise = detectStaticMode();
+  return modePromise;
+}
+
+/** True once the static manifest has been detected (always resolved before the app renders). */
+export const isStaticMode = (): boolean => manifest !== null;
+export const getManifest = (): StaticManifest | null => manifest;
+
+/** File-system/URL-safe key - mirrors `safe_name` in ufcpredictor/export.py. */
+export function safeName(s: string): string {
+  return s.replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 120) || "x";
+}
+
+/** Lower-case, accent-free, punctuation-collapsed text for forgiving name matching. */
+export function foldText(s: string): string {
+  return s
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+const staticCache = new Map<string, Promise<unknown>>();
+
+function notInSnapshot(url: string, what: string): ApiError {
+  return new ApiError({
+    status: 404,
+    type: "NotInSnapshot",
+    component: STATIC_COMPONENT,
+    message: `${what} is not included in this online snapshot.`,
+    hint: `The snapshot holds the current roster, upcoming events and precomputed predictions. Everything else is ${DESKTOP_ONLY.charAt(0).toLowerCase()}${DESKTOP_ONLY.slice(1)}`,
+    path: url,
+  });
+}
+
+async function fetchStaticFile(file: string, what: string): Promise<unknown> {
+  const url = `/data/${file}`;
+  let resp: Response;
+  try {
+    resp = await fetch(url, { headers: { Accept: "application/json" } });
+  } catch (err) {
+    throw new ApiError({
+      status: 0,
+      type: "NetworkError",
+      component: STATIC_COMPONENT,
+      message: `Could not download ${url}: ${err instanceof Error ? err.message : String(err)}`,
+      hint: "Check your internet connection and reload the page.",
+      path: url,
+    });
+  }
+  const text = await resp.text();
+  // a missing file is a 404 - or, behind an SPA rewrite rule, index.html served with 200
+  if (resp.status === 404 || (resp.ok && /^\s*</.test(text))) throw notInSnapshot(url, what);
+  if (!resp.ok) {
+    throw new ApiError({
+      status: resp.status,
+      type: `HTTP ${resp.status}`,
+      component: STATIC_COMPONENT,
+      message: `GET ${url} failed with HTTP ${resp.status} ${resp.statusText}`.trim(),
+      hint: "The static host could not serve this file. Reload the page in a minute.",
+      path: url,
+    });
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new ApiError({
+      status: resp.status,
+      type: "InvalidResponse",
+      component: STATIC_COMPONENT,
+      message: `${url} is not valid JSON.`,
+      hint: "The snapshot may be mid-deploy. Reload the page in a minute.",
+      details: text.slice(0, 300),
+      path: url,
+    });
+  }
+}
+
+/** Load (and cache) one exported JSON file; returns a private copy so callers may mutate it. */
+async function loadStatic<T>(file: string, what: string, signal?: AbortSignal): Promise<T> {
+  let p = staticCache.get(file);
+  if (!p) {
+    p = fetchStaticFile(file, what);
+    staticCache.set(file, p);
+    p.catch(() => staticCache.delete(file));
+  }
+  const data = await abortable(p, signal);
+  return structuredClone(data) as T;
+}
+
+function abortable<T>(p: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return p;
+  if (signal.aborted) return Promise.reject(new DOMException("Aborted", "AbortError"));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
+function desktopOnly(what: string, path: string): ApiError {
+  return new ApiError({
+    status: 501,
+    type: "UnavailableInSnapshot",
+    component: STATIC_COMPONENT,
+    message: `${what} ${what.endsWith("s") ? "are" : "is"} not available in the online snapshot.`,
+    hint: DESKTOP_ONLY,
+    path,
+  });
+}
+
+const loadPredictionIndex = (signal?: AbortSignal) =>
+  loadStatic<PredictionIndex>("predictions/index.json", "The prediction index", signal).then((ix) => ({
+    events: Array.isArray(ix?.events) ? ix.events : [],
+  }));
+
+/** Event number in "UFC 330", "ufc330: X vs Y" (not "UFC Fight Night 250"). */
+const ufcNumber = (s: string): string | null => /^ufc (\d{2,4})\b/.exec(foldText(s))?.[1] ?? null;
+
+/** Find a precomputed prediction: exact key, then case/accent-insensitive name, then "UFC <number>". */
+export function findPrecomputed(events: PredictionIndexEntry[], query: string): PredictionIndexEntry | null {
+  const q = query.trim();
+  if (!q) return null;
+  const exact = events.find((e) => e.key === q);
+  if (exact) return exact;
+  const fq = foldText(q);
+  const byName = events.find((e) => foldText(e.name) === fq || foldText(e.key) === fq);
+  if (byName) return byName;
+  const n = ufcNumber(q);
+  if (n) return events.find((e) => ufcNumber(e.name) === n || ufcNumber(e.key) === n) ?? null;
+  return null;
+}
+
+/**
+ * The exported dashboard only carries top picks from *logged* predictions; the snapshot also holds a precomputed
+ * prediction for every upcoming event, so fill missing picks from those files (label and confidence thresholds as in
+ * services.upcoming()). Nothing is invented: events without a precomputed file keep `top_prediction: null`.
+ */
+async function withPrecomputedPicks(d: DashboardResponse, signal?: AbortSignal): Promise<DashboardResponse> {
+  const events = Array.isArray(d?.upcoming_events) ? d.upcoming_events : [];
+  if (!events.some((e) => !e.top_prediction)) return d;
+  let ix: PredictionIndex;
+  try {
+    ix = await loadPredictionIndex(signal);
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") throw e;
+    return d;
+  }
+  await Promise.all(
+    events.map(async (e) => {
+      if (e.top_prediction) return;
+      const entry = ix.events.find((x) => x.key === e.event_id) ?? ix.events.find((x) => foldText(x.name) === foldText(e.name));
+      if (!entry) return;
+      try {
+        const p = await loadStatic<PredictionResult>(entry.file.replace(/^\/+/, ""), `The prediction for ${entry.name}`, signal);
+        const top = Array.isArray(p?.matchups) ? p.matchups[0] : undefined;
+        if (!top || typeof top.probability !== "number") return;
+        e.top_prediction = { label: `${top.fighter1.name} vs ${top.fighter2.name}`, probability: top.probability };
+        e.confidence = top.probability >= 0.35 ? "high" : top.probability >= 0.15 ? "medium" : "low";
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") throw err;
+      }
+    }),
+  );
+  return d;
+}
+
+type HistoryRow = PredictionHistoryResponse["predictions"][number];
+
+/** Same scoring rule as GET /api/predictions/history (genuine forecasts only), for exports without `summary`. */
+function historySummary(rows: HistoryRow[]): PredictionHistoryResponse["summary"] {
+  const scored = rows.filter((r) => r.outcome_pair && !r.main_event_announced && r.event_date && (r.created_at ?? "").slice(0, 10) < r.event_date);
+  const n = scored.length;
+  return {
+    n_scored: n,
+    top1: n ? scored.filter((r) => r.outcome_rank === 1).length / n : null,
+    top3: n ? scored.filter((r) => r.outcome_rank !== null && r.outcome_rank <= 3).length / n : null,
+  };
+}
+
+/** Answer an API request from the exported files (mirrors ufcpredictor/export.py). */
+async function staticRequest<T>(
+  method: "GET" | "POST",
+  rawPath: string,
+  opts: { query?: Query; body?: unknown; signal?: AbortSignal },
+): Promise<T> {
+  const path = rawPath.replace(/\/+$/, "");
+  const q = opts.query ?? {};
+  const signal = opts.signal;
+  const str = (k: string) => (q[k] === undefined || q[k] === null ? "" : String(q[k]));
+  const out = <R,>(p: Promise<R>) => p as unknown as Promise<T>;
+
+  if (method === "GET") {
+    switch (path) {
+      case "/dashboard":
+        return out(loadStatic<DashboardResponse>("dashboard.json", "The dashboard", signal).then((d) => withPrecomputedPicks(d, signal)));
+      case "/events/upcoming":
+        return out(
+          loadStatic<DashboardResponse>("dashboard.json", "The dashboard", signal).then((d) => ({
+            events: Array.isArray(d?.upcoming_events) ? d.upcoming_events : [],
+            warnings: [],
+          })),
+        );
+      case "/events/resolve":
+        return out(
+          loadPredictionIndex(signal).then((ix) => {
+            const fq = foldText(str("q"));
+            const hit = findPrecomputed(ix.events, str("q"));
+            const list = fq ? ix.events.filter((e) => e === hit || foldText(e.name).includes(fq) || foldText(e.key).includes(fq)) : [];
+            return {
+              matches: list.map((e) => ({
+                event_id: e.hypothetical ? null : e.key,
+                name: e.name,
+                date: e.date,
+                hypothetical: e.hypothetical,
+                note: "Precomputed prediction in this online snapshot.",
+              })),
+            };
+          }),
+        );
+      case "/predictions/history":
+        return out(
+          loadStatic<Partial<PredictionHistoryResponse>>("predictions_history.json", "The prediction history", signal).then((h) => {
+            const predictions = (Array.isArray(h?.predictions) ? h.predictions : []).map((r) => ({ ...r, main_event_announced: !!r.main_event_announced }));
+            return { predictions, summary: h?.summary ?? historySummary(predictions) };
+          }),
+        );
+      case "/fighters":
+        return out(
+          loadStatic<FightersResponse>("fighters/index.json", "The fighter list", signal).then((r) => {
+            const all = Array.isArray(r?.fighters) ? r.fighters : [];
+            const tokens = foldText(str("q")).split(" ").filter(Boolean);
+            const division = str("division");
+            const limit = Number(str("limit")) || 50;
+            const fighters = all
+              .filter((f) => !division || f.division === division)
+              .filter((f) => {
+                if (tokens.length === 0) return true;
+                const name = foldText(f.name);
+                return tokens.every((t) => name.includes(t));
+              })
+              .slice(0, limit);
+            return { fighters, warnings: r?.warnings };
+          }),
+        );
+      case "/divisions":
+        return out(loadStatic<DivisionsResponse>("divisions.json", "Division rankings", signal));
+      case "/model/performance":
+        return out(loadStatic<ModelPerformanceResponse>("model_performance.json", "Model performance", signal));
+      case "/accuracy":
+        return out(loadStatic<AccuracyResponse>("accuracy.json", "The live accuracy record", signal));
+      case "/sources":
+        return out(loadStatic<SourcesResponse>("sources.json", "Source status", signal));
+      case "/data/issues":
+        return out(
+          loadStatic<DataIssuesResponse>("issues.json", "The data-issue list", signal).then((r) => {
+            const sev = str("severity").toLowerCase();
+            const issues = Array.isArray(r?.issues) ? r.issues : [];
+            return { issues: sev ? issues.filter((i) => (i.severity ?? "").toLowerCase() === sev) : issues };
+          }),
+        );
+      case "/health":
+        throw desktopOnly("Backend health", rawPath);
+      case "/diagnostics":
+        throw desktopOnly("Diagnostics", rawPath);
+      case "/logs":
+        throw desktopOnly("The debug log", rawPath);
+      case "/jobs":
+        throw desktopOnly("Background jobs", rawPath);
+    }
+    const fighter = /^\/fighters\/(.+)$/.exec(path);
+    if (fighter) {
+      const id = decodeURIComponent(fighter[1]);
+      return out(loadStatic<FighterDetail>(`fighters/${safeName(id)}.json`, `The profile of fighter "${id}"`, signal));
+    }
+    const insight = /^\/insights\/([a-z_]+)$/.exec(path);
+    if (insight) {
+      const kind = insight[1];
+      const file = kind === "leaders" ? `insights/leaders_${safeName(str("category") || "wins")}.json` : `insights/${kind}.json`;
+      return out(loadStatic<unknown>(file, kind === "leaders" ? `The "${str("category") || "wins"}" leaderboard` : `The ${kind} insights`, signal));
+    }
+    if (/^\/jobs\/\d+$/.test(path)) throw desktopOnly("Background jobs", rawPath);
+  } else {
+    if (path === "/predict") {
+      const req = (opts.body ?? {}) as Partial<PredictRequest>;
+      const ix = await loadPredictionIndex(signal);
+      const entry = findPrecomputed(ix.events, String(req.event ?? ""));
+      if (!entry) {
+        const names = ix.events.map((e) => e.name);
+        throw new ApiError({
+          status: 404,
+          type: "NotPrecomputed",
+          component: STATIC_COMPONENT,
+          message: `There is no precomputed prediction for "${String(req.event ?? "").trim()}" in this online snapshot.`,
+          hint: `${names.length ? `Available: ${names.join(", ")}. ` : ""}Custom events, dates and countries need the desktop app (python -m ufcpredictor serve).`,
+          details: { available: ix.events },
+          path: rawPath,
+        });
+      }
+      return out(loadStatic<PredictionResult>(entry.file.replace(/^\/+/, ""), `The prediction for ${entry.name}`, signal));
+    }
+    if (/^\/jobs\/[a-z]+$/.test(path)) throw desktopOnly("Background jobs", rawPath);
+  }
+  throw desktopOnly(`${method} ${rawPath}`, rawPath);
+}
+
+// ================================================================================================ typed endpoints
+
 const get = <T,>(path: string, query?: Query, signal?: AbortSignal) => request<T>("GET", path, { query, signal });
 const post = <T,>(path: string, body?: unknown, signal?: AbortSignal) => request<T>("POST", path, { body, signal });
 
@@ -205,6 +563,15 @@ export const api = {
   divisions: (signal?: AbortSignal) => get<DivisionsResponse>("/divisions", undefined, signal),
 
   modelPerformance: (signal?: AbortSignal) => get<ModelPerformanceResponse>("/model/performance", undefined, signal).then(guardPerformance),
+  /** Live track record + Bayesian accuracy estimate (static: data/accuracy.json). */
+  accuracy: (signal?: AbortSignal) => get<AccuracyResponse>("/accuracy", undefined, signal).then(guardAccuracy),
+
+  /** Static mode only: the events with a precomputed prediction (data/predictions/index.json). */
+  predictionIndex: async (signal?: AbortSignal): Promise<PredictionIndex> => {
+    await initDataMode();
+    if (!manifest) return { events: [] };
+    return loadPredictionIndex(signal);
+  },
 
   sources: (signal?: AbortSignal) => get<SourcesResponse>("/sources", undefined, signal),
   dataIssues: (severity?: string, signal?: AbortSignal) => get<DataIssuesResponse>("/data/issues", { severity }, signal),

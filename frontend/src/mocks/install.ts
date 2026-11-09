@@ -103,6 +103,7 @@ const routes: [RegExp, "GET" | "POST", Handler][] = [
   ],
   [/^\/api\/divisions$/, "GET", () => F.DIVISIONS_RESP],
   [/^\/api\/model\/performance$/, "GET", () => F.PERFORMANCE],
+  [/^\/api\/accuracy$/, "GET", () => F.ACCURACY],
   [/^\/api\/sources$/, "GET", () => F.SOURCES],
   [
     /^\/api\/data\/issues$/,

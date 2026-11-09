@@ -1,18 +1,19 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark light" />
+    <meta name="color-scheme" content="light dark" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>UFC Headline Predictor</title>
+    <title>Headliner Predictor</title>
+    <meta name="description" content="Headliner Predictor - model estimates of who will headline upcoming MMA events. Independent project, not affiliated with the UFC." />
     <script>
-      // Apply the persisted theme before first paint (no flash). Dark is the default.
+      // Apply the persisted theme before first paint (no flash). Light is the default.
       (function () {
         try {
           var t = localStorage.getItem("ufcp-theme");
-          document.documentElement.setAttribute("data-theme", t === "light" ? "light" : "dark");
-        } catch (e) { /* storage unavailable: keep dark */ }
+          document.documentElement.setAttribute("data-theme", t === "dark" ? "dark" : "light");
+        } catch (e) { /* storage unavailable: keep light */ }
       })();
     </script>
   </head>

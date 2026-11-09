@@ -1,5 +1,6 @@
 /** Shared filter controls and helpers for the Insights tabs. */
 import type { ReactNode } from "react";
+import { isStaticMode } from "../../api/client";
 import { DIVISIONS } from "../../lib/constants";
 import { Note, Warnings } from "../../components/States";
 import { DefinitionsBlock } from "../../components/Common";
@@ -13,7 +14,7 @@ export function SinceYear({ value, onChange }: { value: number | null; onChange:
   return (
     <label className="field" style={{ width: 130 }}>
       <span>Since year</span>
-      <select className="select" value={value ?? ""} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}>
+      <select className="select" disabled={isStaticMode()} value={value ?? ""} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}>
         <option value="">All time</option>
         {YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
       </select>
@@ -25,7 +26,7 @@ export function DivisionSelect({ value, onChange }: { value: string; onChange: (
   return (
     <label className="field" style={{ width: 210 }}>
       <span>Division</span>
-      <select className="select" value={value} onChange={(e) => onChange(e.target.value)}>
+      <select className="select" disabled={isStaticMode()} value={value} onChange={(e) => onChange(e.target.value)}>
         <option value="">All divisions</option>
         {DIVISIONS.map((d) => <option key={d} value={d}>{d}</option>)}
       </select>
@@ -39,11 +40,17 @@ export function NumberSelect({ label, value, options, onChange, width = 120 }: {
   return (
     <label className="field" style={{ width }}>
       <span>{label}</span>
-      <select className="select" value={value} onChange={(e) => onChange(Number(e.target.value))}>
+      <select className="select" disabled={isStaticMode()} value={value} onChange={(e) => onChange(Number(e.target.value))}>
         {options.map((o) => <option key={o} value={o}>{o}</option>)}
       </select>
     </label>
   );
+}
+
+/** Static snapshot: the filter controls above are disabled (insights are exported with default filters). */
+export function StaticFilterNote() {
+  if (!isStaticMode()) return null;
+  return <span className="small muted" style={{ alignSelf: "center", paddingBottom: 8 }}>Filters are available in the desktop app.</span>;
 }
 
 /** Notes, warnings and definitions that accompany every insights response. */

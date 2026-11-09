@@ -1,7 +1,7 @@
 /** Fighter search: debounced name search, division filter, active-only toggle. */
 import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { api } from "../api/client";
+import { api, isStaticMode } from "../api/client";
 import { useApi, useDebounced } from "../api/hooks";
 import type { FighterSummary } from "../api/types";
 import { RankBadge, ResultBadge } from "../components/Badges";
@@ -20,6 +20,7 @@ export function Fighters() {
   const [activeOnly, setActiveOnly] = useState(params.get("active") !== "0");
   const dq = useDebounced(q.trim(), 300);
   const navigate = useNavigate();
+  const staticMode = isStaticMode();
 
   // keep the filters in the URL so searches can be bookmarked / shared
   useEffect(() => {
@@ -45,7 +46,7 @@ export function Fighters() {
             <label className="field" style={{ flex: "1 1 240px" }}>
               <span>Search</span>
               <span style={{ position: "relative", display: "flex" }}>
-                <IconSearch size={15} style={{ position: "absolute", left: 10, top: 10, color: "var(--text-muted)" }} />
+                <IconSearch size={15} style={{ position: "absolute", left: 10, top: 11, color: "var(--text-muted)" }} />
                 <input className="input" style={{ paddingLeft: 32, width: "100%" }} placeholder="Fighter name" value={q} onChange={(e) => setQ(e.target.value)} autoFocus />
               </span>
             </label>
@@ -56,9 +57,10 @@ export function Fighters() {
                 {DIVISIONS.map((d) => <option key={d} value={d}>{d}</option>)}
               </select>
             </label>
-            <label className="checkbox" style={{ height: 34 }}>
-              <input type="checkbox" checked={activeOnly} onChange={(e) => setActiveOnly(e.target.checked)} /> Active only
+            <label className="checkbox" style={{ height: 36 }} title={staticMode ? "The online snapshot contains active fighters only" : undefined}>
+              <input type="checkbox" checked={staticMode || activeOnly} disabled={staticMode} onChange={(e) => setActiveOnly(e.target.checked)} /> Active only
             </label>
+            {staticMode && <span className="small muted" style={{ alignSelf: "center" }}>Snapshot: active roster only</span>}
             <span className="small muted" style={{ marginLeft: "auto", alignSelf: "center" }}>
               {st.loading ? "Searching…" : st.data ? `${rows.length} fighter${rows.length === 1 ? "" : "s"}${rows.length >= 100 ? " (first 100)" : ""}` : ""}
             </span>
@@ -72,7 +74,11 @@ export function Fighters() {
             rows={rows}
             rowKey={(f) => f.fighter_id}
             onRowClick={(f) => navigate(`/fighters/${encodeURIComponent(f.fighter_id)}`)}
-            empty={<EmptyState title="No fighters found">Try a different spelling, another division, or include inactive fighters.</EmptyState>}
+            empty={
+              <EmptyState title="No fighters found">
+                {staticMode ? "Try a different spelling or another division. The online snapshot lists active fighters only." : "Try a different spelling, another division, or include inactive fighters."}
+              </EmptyState>
+            }
             columns={[
               {
                 key: "name",

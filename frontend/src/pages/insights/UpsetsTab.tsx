@@ -1,6 +1,6 @@
 /** Biggest upsets: wins where the winner's pre-fight Elo win probability was lowest. */
 import { useState } from "react";
-import { api } from "../../api/client";
+import { api, isStaticMode } from "../../api/client";
 import { useApi } from "../../api/hooks";
 import { normalizeUpsets } from "../../api/insights";
 import { Badge } from "../../components/Badges";
@@ -9,7 +9,7 @@ import { DataTable } from "../../components/DataTable";
 import { ProbBar } from "../../components/ProbBar";
 import { Async, EmptyState, SkeletonCard } from "../../components/States";
 import { date, num, pct, prob } from "../../lib/format";
-import { NumberSelect, ResponseMeta, SinceYear } from "./shared";
+import { NumberSelect, ResponseMeta, SinceYear, StaticFilterNote } from "./shared";
 
 export function UpsetsTab() {
   const [since, setSince] = useState<number | null>(null);
@@ -19,7 +19,8 @@ export function UpsetsTab() {
     <div className="stack">
       <div className="toolbar" style={{ marginBottom: 0 }}>
         <SinceYear value={since} onChange={setSince} />
-        <NumberSelect label="Show" value={limit} options={[10, 20, 50]} onChange={setLimit} width={90} />
+        {!isStaticMode() && <NumberSelect label="Show" value={limit} options={[10, 20, 50]} onChange={setLimit} width={90} />}
+        <StaticFilterNote />
       </div>
       <Async state={st} skeleton={<SkeletonCard height={360} />} errorTitle="Upset data unavailable">
         {(d) => (

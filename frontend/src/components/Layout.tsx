@@ -1,8 +1,12 @@
-/** App shell: left sidebar navigation (drawer on small screens), top bar on mobile, theme toggle, backend health. */
+/**
+ * App shell: black left sidebar navigation (drawer on small screens), black top bar on mobile, theme toggle,
+ * backend health (live mode) or snapshot info (static mode), mode strips and the site footer.
+ */
 import { useEffect, useState, type ReactNode } from "react";
 import { NavLink, useLocation } from "react-router-dom";
-import { api } from "../api/client";
+import { api, getManifest, isStaticMode } from "../api/client";
 import { useApi } from "../api/hooks";
+import { dateTime, relative } from "../lib/format";
 import { useTheme } from "../lib/theme";
 import { IconChart, IconDashboard, IconDatabase, IconGauge, IconMenu, IconMoon, IconSun, IconTarget, IconUsers } from "./Icons";
 
@@ -12,16 +16,16 @@ const NAV = [
   { to: "/fighters", label: "Fighters", icon: IconUsers },
   { to: "/insights", label: "Insights", icon: IconChart },
   { to: "/model", label: "Model Performance", icon: IconGauge },
-  { to: "/data", label: "Data Sources", icon: IconDatabase },
+  { to: "/sources", label: "Data Sources", icon: IconDatabase },
 ];
 
 function Brand() {
   return (
-    <NavLink to="/" className="brand" aria-label="UFC Headline Predictor home">
-      <span className="brand-mark" aria-hidden="true">ME</span>
+    <NavLink to="/" className="brand" aria-label="Headliner Predictor home">
+      <span className="brand-mark" aria-hidden="true">HP</span>
       <span className="brand-text">
-        <strong>Headline Predictor</strong>
-        <span>UFC main-event model</span>
+        <strong>Headliner Predictor</strong>
+        <span>Main-event forecasts</span>
       </span>
     </NavLink>
   );
@@ -34,6 +38,18 @@ function ThemeToggle() {
       {theme === "dark" ? <IconSun size={15} /> : <IconMoon size={15} />}
       {theme === "dark" ? "Light theme" : "Dark theme"}
     </button>
+  );
+}
+
+function SnapshotStatus() {
+  const m = getManifest();
+  return (
+    <span className="stack" style={{ gap: 2 }}>
+      <span className="row" style={{ gap: 6, color: "#fff", fontWeight: 700 }}>
+        <span className="dot" style={{ color: "var(--accent)" }} /> Online snapshot
+      </span>
+      <span title={m ? dateTime(m.generated_at) : undefined}>Updated {m ? relative(m.generated_at) : "—"}</span>
+    </span>
   );
 }
 
@@ -51,7 +67,7 @@ function BackendStatus() {
   return (
     <span className="stack" style={{ gap: 2 }}>
       <span className="row" style={{ gap: 6 }}>
-        <span className="dot" style={{ color: "var(--good)" }} /> Backend v{h.version}
+        <span className="dot" style={{ color: "#2fbf2f" }} /> <span style={{ color: "#fff", fontWeight: 700 }}>Backend v{h.version}</span>
         {h.debug && <span className="badge badge-warning">debug</span>}
       </span>
       <span>{h.model_trained ? "Model trained" : "Model not trained yet"}</span>
@@ -69,12 +85,14 @@ export function Layout({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  const staticMode = isStaticMode();
+  const manifest = getManifest();
   return (
     <div className="app">
       <a href="#main" className="sr-only">Skip to content</a>
       <aside className={`sidebar${open ? " open" : ""}`} aria-label="Main navigation">
         <Brand />
-        <nav className="stack" style={{ gap: 2 }}>
+        <nav className="stack" style={{ gap: 0 }}>
           {NAV.map((n) => (
             <NavLink key={n.to} to={n.to} end={n.end} className={({ isActive }) => `nav-link${isActive ? " active" : ""}`}>
               <n.icon /> {n.label}
@@ -82,28 +100,40 @@ export function Layout({ children }: { children: ReactNode }) {
           ))}
         </nav>
         <div className="sidebar-footer">
-          <BackendStatus />
+          {staticMode ? <SnapshotStatus /> : <BackendStatus />}
           <ThemeToggle />
         </div>
       </aside>
       <div className={`backdrop${open ? " open" : ""}`} onClick={() => setOpen(false)} aria-hidden="true" />
-      <div style={{ minWidth: 0 }}>
+      <div className="content">
         <div className="topbar">
           <button type="button" className="btn btn-ghost icon-btn" aria-label="Open navigation" aria-expanded={open} onClick={() => setOpen(true)}>
             <IconMenu />
           </button>
           <Brand />
         </div>
+        {staticMode && manifest && (
+          <div className="mode-bar" role="status">
+            <span className="dot" aria-hidden="true" />
+            <span>Online snapshot - updated {dateTime(manifest.generated_at)}</span>
+            <span className="mode-sub">Read-only. Custom predictions, filters and data jobs need the desktop app.</span>
+          </div>
+        )}
+        {import.meta.env.DEV && import.meta.env.VITE_USE_MOCKS === "1" && (
+          <div className="mode-bar warn" role="status">
+            <span>Development mock API</span>
+            <span className="mode-sub">Every number on this page is a placeholder from src/mocks - not real data.</span>
+          </div>
+        )}
         <main id="main" className="main">
-          {import.meta.env.DEV && import.meta.env.VITE_USE_MOCKS === "1" && (
-            <div className="alert alert-warning small" role="status" style={{ marginBottom: 16, padding: "8px 12px" }}>
-              <div className="alert-body">
-                <strong>Development mock API.</strong> Every number on this page is a placeholder from src/mocks - not real data.
-              </div>
-            </div>
-          )}
           {children}
         </main>
+        <footer className="site-footer">
+          <span>
+            <strong>Headliner Predictor</strong> · Independent project - not affiliated with the UFC. Model estimates, not guarantees.
+          </span>
+          {staticMode && manifest && <span>Snapshot generated {dateTime(manifest.generated_at)}</span>}
+        </footer>
       </div>
     </div>
   );

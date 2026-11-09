@@ -6,15 +6,15 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { api, toApiError, type ApiError } from "../api/client";
+import { api, DESKTOP_ONLY, isStaticMode, toApiError, type ApiError } from "../api/client";
 import { useApi, useDebounced } from "../api/hooks";
-import type { FighterProbability, FighterSummary, Matchup, PredictionResult, PredictRequest } from "../api/types";
+import type { FighterProbability, FighterSummary, Matchup, PredictionIndexEntry, PredictionResult, PredictRequest } from "../api/types";
 import { Badge, EventTypeBadge, RankBadge } from "../components/Badges";
 import { useAxisProps } from "../components/charts";
 import { Card, FighterLink, PageHeader } from "../components/Common";
 import { DataTable } from "../components/DataTable";
 import { ErrorPanel } from "../components/ErrorPanel";
-import { IconAlert, IconChevron, IconTarget } from "../components/Icons";
+import { IconAlert, IconChevron, IconInfo, IconTarget } from "../components/Icons";
 import { ImpactBar, ProbBar } from "../components/ProbBar";
 import { EmptyState, SkeletonCard, Warnings } from "../components/States";
 import { date, dateTime, daysUntil, num, pct, prob, probRange, rankLabel } from "../lib/format";
@@ -30,8 +30,33 @@ const EVENT_TYPES = [
 
 // ------------------------------------------------------------------------------------------------ form
 
-function PredictForm({ onSubmit, busy, initialEvent }: { onSubmit: (r: PredictRequest) => void; busy: boolean; initialEvent: string }) {
-  const upcoming = useApi((s) => api.upcomingEvents(s), []);
+/** Static snapshot: one-click buttons for every precomputed prediction. */
+function PrecomputedPicker({ events, onPick, busy, current }: { events: PredictionIndexEntry[]; onPick: (name: string) => void; busy: boolean; current?: string }) {
+  if (events.length === 0) return <span className="small muted">This snapshot contains no precomputed predictions.</span>;
+  return (
+    <div className="row chips" style={{ gap: 6 }}>
+      {events.map((e) => (
+        <button
+          key={e.key}
+          type="button"
+          className={`btn btn-sm${current === e.name ? " btn-primary" : ""}`}
+          onClick={() => onPick(e.name)}
+          disabled={busy}
+          title={e.hypothetical ? "Not on the official schedule yet - predicted as a hypothetical event" : undefined}
+        >
+          {e.name}
+          <span className="muted tiny">{e.date ? date(e.date) : "date TBD"}</span>
+          {e.hypothetical && <Badge tone="violet">hypothetical</Badge>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function PredictForm({ onSubmit, busy, initialEvent, currentName }: { onSubmit: (r: PredictRequest) => void; busy: boolean; initialEvent: string; currentName?: string }) {
+  const staticMode = isStaticMode();
+  const upcoming = useApi((s) => api.upcomingEvents(s), [], !staticMode);
+  const index = useApi((s) => api.predictionIndex(s), [], staticMode);
   const [event, setEvent] = useState(initialEvent);
   const [showOverrides, setShowOverrides] = useState(false);
   const [dateOv, setDateOv] = useState("");
@@ -43,7 +68,7 @@ function PredictForm({ onSubmit, busy, initialEvent }: { onSubmit: (r: PredictRe
 
   const q = useDebounced(event.trim(), 350);
   const knownNames = useMemo(() => new Set((upcoming.data?.events ?? []).map((e) => e.name)), [upcoming.data]);
-  const resolve = useApi((s) => api.resolveEvent(q, s), [q], q.length >= 3 && !knownNames.has(q));
+  const resolve = useApi((s) => api.resolveEvent(q, s), [q], !staticMode && q.length >= 3 && !knownNames.has(q));
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -56,6 +81,35 @@ function PredictForm({ onSubmit, busy, initialEvent }: { onSubmit: (r: PredictRe
   };
 
   const events = upcoming.data?.events ?? [];
+  if (staticMode) {
+    const pre = index.data?.events ?? [];
+    return (
+      <Card title="Choose an event" sub="Predictions in this online snapshot are precomputed for the events below">
+        <form onSubmit={submit} className="stack" style={{ gap: 14 }}>
+          {index.error ? (
+            <ErrorPanel error={index.error} onRetry={index.reload} title="Precomputed predictions unavailable" />
+          ) : !index.data ? (
+            <SkeletonCard height={30} />
+          ) : (
+            <PrecomputedPicker events={pre} busy={busy} current={currentName ?? initialEvent} onPick={(name) => { setEvent(name); onSubmit({ event: name, top_n: 15 }); }} />
+          )}
+          <div className="toolbar" style={{ marginBottom: 0 }}>
+            <label className="field" style={{ flex: "1 1 280px" }}>
+              <span>Or type an event</span>
+              <input className="input" list="precomputed-events" placeholder="e.g. UFC 330" value={event} onChange={(e) => setEvent(e.target.value)} />
+              <datalist id="precomputed-events">
+                {pre.map((e) => <option key={e.key} value={e.name}>{e.date ? date(e.date) : "date TBD"}</option>)}
+              </datalist>
+            </label>
+            <button type="submit" className="btn btn-primary" disabled={busy || !event.trim()}>
+              <IconTarget size={15} /> {busy ? "Loading…" : "Show prediction"}
+            </button>
+          </div>
+          <div className="small muted">Custom events, dates, countries and event types: {DESKTOP_ONLY.charAt(0).toLowerCase() + DESKTOP_ONLY.slice(1)}</div>
+        </form>
+      </Card>
+    );
+  }
   return (
     <Card title="Choose an event" sub="Pick an upcoming event or type any event name, e.g. “UFC 337” (future events can be hypothetical)">
       <form onSubmit={submit} className="stack" style={{ gap: 12 }}>
@@ -116,7 +170,7 @@ function PredictForm({ onSubmit, busy, initialEvent }: { onSubmit: (r: PredictRe
 
         <div id="resolve-hint" className="small">
           {resolve.data && resolve.data.matches.length > 0 && (
-            <div className="row" style={{ gap: 6 }}>
+            <div className="row chips" style={{ gap: 6 }}>
               <span className="muted">Matches:</span>
               {resolve.data.matches.slice(0, 5).map((m) => (
                 <button
@@ -137,7 +191,7 @@ function PredictForm({ onSubmit, busy, initialEvent }: { onSubmit: (r: PredictRe
         </div>
 
         {events.length > 0 && (
-          <div className="row" style={{ gap: 6 }}>
+          <div className="row chips" style={{ gap: 6 }}>
             <span className="small muted">Upcoming:</span>
             {events.slice(0, 6).map((e) => (
               <button key={e.event_id} type="button" className="btn btn-sm" onClick={() => onSubmit({ event: e.name, top_n: topN })} disabled={busy}>
@@ -177,7 +231,7 @@ function EventHeader({ r }: { r: PredictionResult }) {
       <div className="spread" style={{ alignItems: "flex-start" }}>
         <div className="stack" style={{ gap: 6, minWidth: 0 }}>
           <div className="row">
-            <h2 style={{ fontSize: 20 }}>{ev.name}</h2>
+            <h2 style={{ fontSize: 26, fontWeight: 900, letterSpacing: "0.02em" }}>{ev.name}</h2>
             <EventTypeBadge type={ev.event_type} />
             {ev.hypothetical && <Badge tone="violet" title="Not (yet) on the official schedule">hypothetical</Badge>}
             {ev.date_estimated && <Badge tone="warning" title="Date not announced; estimated by the backend">date estimated</Badge>}
@@ -302,7 +356,7 @@ function Factors({ title, items, direction }: { title: string; items: Matchup["e
   return (
     <div>
       <h3 className="row" style={{ gap: 6, marginBottom: 6 }}>
-        <span aria-hidden="true" style={{ color: direction === "up" ? "var(--series-3)" : "var(--series-2)" }}>
+        <span aria-hidden="true" style={{ color: direction === "up" ? "var(--up)" : "var(--down)" }}>
           {direction === "up" ? "▲" : "▼"}
         </span>
         {title}
@@ -567,6 +621,31 @@ function History() {
   );
 }
 
+/** Static snapshot: the requested event has no precomputed prediction - list the ones that do. */
+function NotPrecomputed({ error, onPick }: { error: ApiError; onPick: (name: string) => void }) {
+  const available = ((error.details as { available?: PredictionIndexEntry[] } | null)?.available ?? []).filter((e) => e && e.name);
+  return (
+    <div className="alert alert-info" role="status">
+      <IconInfo />
+      <div className="alert-body stack" style={{ gap: 10 }}>
+        <div>
+          <div className="alert-title">{error.message}</div>
+          <div className="small secondary">
+            The online snapshot only holds predictions computed by the scheduled pipeline. Custom events, dates and countries need the desktop app
+            (python -m ufcpredictor serve).
+          </div>
+        </div>
+        {available.length > 0 && (
+          <div className="stack" style={{ gap: 6 }}>
+            <span className="eyebrow">Available precomputed events</span>
+            <PrecomputedPicker events={available} busy={false} onPick={onPick} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // ------------------------------------------------------------------------------------------------ page
 
 export function Predictor() {
@@ -617,9 +696,13 @@ export function Predictor() {
         Who will headline? Ranked candidate main events with calibrated probabilities and the reasons behind them.
       </PageHeader>
       <div className="stack">
-        <PredictForm onSubmit={run} busy={busy} initialEvent={initialEvent} />
+        <PredictForm onSubmit={run} busy={busy} initialEvent={initialEvent} currentName={result?.event.name} />
 
-        {error && <ErrorPanel error={error} title="Prediction failed" onRetry={lastReq ? () => run(lastReq) : undefined} />}
+        {error && error.type === "NotPrecomputed" ? (
+          <NotPrecomputed error={error} onPick={(name) => run({ event: name, top_n: 15 })} />
+        ) : (
+          error && <ErrorPanel error={error} title="Prediction failed" onRetry={lastReq ? () => run(lastReq) : undefined} />
+        )}
 
         {busy && !result && (
           <div className="stack">
@@ -631,7 +714,11 @@ export function Predictor() {
         {!busy && !result && !error && (
           <div className="card">
             <EmptyState title="No prediction yet" icon={<IconTarget size={28} />}>
-              Choose an event above. Predictions need a trained model - see <Link to="/model">Model Performance</Link>.
+              {isStaticMode() ? (
+                "Choose one of the precomputed events above."
+              ) : (
+                <>Choose an event above. Predictions need a trained model - see <Link to="/model">Model Performance</Link>.</>
+              )}
             </EmptyState>
           </div>
         )}

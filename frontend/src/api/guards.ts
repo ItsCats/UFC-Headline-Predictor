@@ -3,7 +3,7 @@
  * (or a partially trained model) may omit some; replacing a missing list with [] keeps the page rendering and lets
  * the UI show its empty state instead of crashing. Values are never invented - only absent lists become empty.
  */
-import type { DashboardResponse, FighterDetail, ModelPerformanceResponse, PredictionResult } from "./types";
+import type { AccuracyResponse, DashboardResponse, FighterDetail, ModelPerformanceResponse, PredictionResult } from "./types";
 
 type Obj = Record<string, unknown>;
 
@@ -46,4 +46,12 @@ export function guardPerformance(m: ModelPerformanceResponse): ModelPerformanceR
   for (const c of [...m.calibration, ...m.fighter_calibration]) lists(c, ["bins"]);
   if (typeof m.config !== "object" || m.config === null) (m as unknown as Obj).config = {};
   return m;
+}
+
+export function guardAccuracy(a: AccuracyResponse): AccuracyResponse {
+  lists(a, ["events"]);
+  if (typeof a.metrics !== "object" || a.metrics === null) (a as unknown as Obj).metrics = {};
+  if (typeof a.n_scored_events !== "number") (a as unknown as Obj).n_scored_events = a.events.length;
+  if (typeof a.pending_events !== "number") (a as unknown as Obj).pending_events = 0;
+  return a;
 }

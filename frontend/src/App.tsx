@@ -1,6 +1,6 @@
 /** Route table. BrowserRouter is used because FastAPI serves index.html for unknown non-/api paths. */
 import type { ReactNode } from "react";
-import { BrowserRouter, Route, Routes, useLocation } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Layout } from "./components/Layout";
 import { ThemeProvider } from "./lib/theme";
@@ -32,7 +32,9 @@ export function App() {
             <Route path="/fighters/:id" element={<FighterProfile />} />
             <Route path="/insights" element={<Insights />} />
             <Route path="/model" element={<ModelPerformance />} />
-            <Route path="/data" element={<DataSources />} />
+            <Route path="/sources" element={<DataSources />} />
+            {/* old path; /data/ is the static snapshot's file directory on static hosts, so the page lives at /sources */}
+            <Route path="/data" element={<Navigate to="/sources" replace />} />
             <Route path="*" element={<NotFound />} />
           </Routes>
           </Guarded>
