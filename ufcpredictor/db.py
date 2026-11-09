@@ -332,7 +332,10 @@ def session(path: Path | None = None) -> Iterator[sqlite3.Connection]:
     """Connection whose statements run in one transaction (rolled back on error)."""
     conn = connect(path)
     try:
-        conn.execute("BEGIN")
+        # IMMEDIATE takes the write lock up front (waiting up to busy_timeout). With a deferred BEGIN, a transaction
+        # that reads first and writes later fails at once with "database is locked" (SQLITE_BUSY_SNAPSHOT) if another
+        # connection (API thread, background job) committed in between - busy_timeout does not apply to that case.
+        conn.execute("BEGIN IMMEDIATE")
         yield conn
         conn.execute("COMMIT")
     except BaseException:

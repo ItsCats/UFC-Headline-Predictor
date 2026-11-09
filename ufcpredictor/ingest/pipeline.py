@@ -557,6 +557,13 @@ def step_espn(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
     linked = 0
     # one cross-check result per event (re-checking an event on a full refresh replaces, never double counts)
     label_checks: dict[str, str] = json.loads(db.get_meta("espn_label_checks_by_event") or "{}")
+    # totals counted by older versions (no per-event record) are kept as a baseline until a full refresh re-checks all
+    baseline = json.loads(db.get_meta("espn_label_checks_baseline") or "null")
+    if baseline is None:
+        baseline = ({"agree": 0, "disagree": 0} if db.get_meta("espn_label_checks_by_event") is not None
+                    else json.loads(db.get_meta("espn_label_checks") or '{"agree":0,"disagree":0}'))
+    if full:
+        baseline = {"agree": 0, "disagree": 0}
     todo = []
     for ev in cal:
         if ev.get("date") and ev["date"] < today.isoformat():
@@ -618,7 +625,8 @@ def step_espn(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
     else:
         _replace_issue("espn", None, "upcoming_failed", None)
     db.set_meta("espn_label_checks_by_event", label_checks)
-    totals = {k: sum(1 for v in label_checks.values() if v == k) for k in ("agree", "disagree")}
+    db.set_meta("espn_label_checks_baseline", baseline)
+    totals = {k: baseline.get(k, 0) + sum(1 for v in label_checks.values() if v == k) for k in ("agree", "disagree")}
     db.set_meta("espn_label_checks", totals)
     _replace_issue("espn", None, "main_event_label_disagreement", None)
     if totals["disagree"]:

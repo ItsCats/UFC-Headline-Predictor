@@ -338,7 +338,13 @@ class HttpClient:
             raise SourceUnavailableError(f"Offline mode and no cached copy of {full}", component=self.source)
 
         if self.respect_robots:
-            ok, note = _Robots.allowed(self, full)
+            try:
+                ok, note = _Robots.allowed(self, full)
+            except SourceUnavailableError as exc:
+                # host unreachable (robots.txt could not even be fetched): same as any network failure -> the
+                # cached copy is served (flagged stale) instead of failing, e.g. after a restart while offline
+                self._log(full, started, None, 0, "conn_error", str(exc))
+                return self._stale_or_raise(entry, full, exc, allow_stale_on_error)
             if not ok:
                 self._log(full, started, None, 0, "robots_disallowed", note)
                 raise BlockedError(f"robots.txt disallows {full} ({note})", component=self.source,
@@ -360,7 +366,7 @@ class HttpClient:
             except (httpx.TimeoutException,) as exc:
                 last_exc = NetworkError(f"Timeout fetching {full}: {exc}", component=self.source)
                 outcome = "timeout"
-            except (httpx.TransportError, OSError) as exc:
+            except (httpx.RequestError, OSError) as exc:   # transport errors, bad gzip, redirect loops, ...
                 last_exc = NetworkError(f"Connection error fetching {full}: {exc}", component=self.source)
                 outcome = "conn_error"
             else:

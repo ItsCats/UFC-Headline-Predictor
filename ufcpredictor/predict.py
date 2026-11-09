@@ -20,7 +20,7 @@ import pandas as pd
 from . import db
 from .backtest import label, load_report
 from .config import get_settings
-from .errors import EventResolutionError, NotTrainedError
+from .errors import DataValidationError, EventResolutionError, ModelError, NotTrainedError
 from .features.builder import EventSpec, FeatureContext, stage_a_matrix
 from .features.candidates import generate_pairs
 from .features.dataset import fingerprint
@@ -112,32 +112,79 @@ def _numbered_cadence() -> tuple[int | None, str | None, float]:
     return last["event_number"], last["date"], float(np.median(gaps)) if gaps else 28.0
 
 
+_VS_RE = re.compile(r"(.+?)\s+vs\.?\s+(.+?)(?:\s+\d+)?\s*$", re.I)
+
+
+def _headliner_key(text: str | None) -> frozenset[str] | None:
+    """{'prochazka', 'stirling'} for 'UFC Fight Night: Procházka vs. Stirling' or 'Procházka vs Stirling'."""
+    if not text:
+        return None
+    tail = text.split(":", 1)[1] if ":" in text else text
+    m = _VS_RE.match(tail.strip())
+    if not m:
+        return None
+    a, b = N.normalize_name(m.group(1)), N.normalize_name(m.group(2))
+    return frozenset((a, b)) if a and b and a != b else None
+
+
+def _validate_date(value: str | None) -> str | None:
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        return date.fromisoformat(str(value).strip()[:10]).isoformat()
+    except ValueError:
+        raise DataValidationError(f"Invalid date {value!r}; use YYYY-MM-DD (e.g. 2027-03-07).",
+                                  hint="Give the event date as YYYY-MM-DD or leave it empty.") from None
+
+
+def _find_event(q: str, rows: list[dict]) -> tuple[dict | None, str | None]:
+    """Tiered lookup (rows sorted newest first). Generic brand names ('UFC Fight Night', 'Noche UFC') never match
+    an arbitrary card of that brand: a query with headliners must match the full name or the headliners."""
+    qn_full = N.normalize_name(q)
+    qn = N.normalize_name(N.strip_headliners(q))
+    num = N.event_number(q)
+    fn_num = N.fight_night_number(q)
+    q_heads = _headliner_key(q)
+    tiers = [
+        lambda e: e["event_id"] == q,
+        lambda e: N.normalize_name(e["name"]) == qn_full,
+        lambda e: num is not None and e.get("event_number") == num,
+        lambda e: fn_num is not None and N.fight_night_number(e["name"]) == fn_num,
+        # distinctive base names only ('UFC Freedom 250', 'UFC on FOX 30'): a base without digits is just a brand
+        lambda e: (num is None and fn_num is None and any(ch.isdigit() for ch in qn)
+                   and N.normalize_name(N.strip_headliners(e["name"])) == qn),
+        lambda e: (num is None and fn_num is None and q_heads is not None
+                   and _headliner_key(e["name"]) == q_heads),
+    ]
+    for t in tiers:
+        for e in rows:
+            if t(e):
+                return e, None
+    if q_heads is None and num is None and fn_num is None and qn:
+        # brand only ('UFC Fight Night'): the next upcoming card of that brand
+        today = date.today().isoformat()
+        nxt = [e for e in rows if e["status"] == "scheduled" and (e.get("date") or "") >= today
+               and N.normalize_name(N.strip_headliners(e["name"])) == qn]
+        if nxt:
+            e = min(nxt, key=lambda r: r["date"])
+            return e, f"'{q}' matched the next upcoming event of that name: {e['name']} ({e['date']})."
+    return None, None
+
+
 def resolve_event(query: str, date_override: str | None = None, country: str | None = None,
                   event_type: str | None = None) -> dict[str, Any]:
     """Find a scheduled event matching the query, or build a clearly-labelled hypothetical one."""
     q = (query or "").strip()
     if not q:
         raise EventResolutionError("No event given.")
+    date_override = _validate_date(date_override)
     notes: list[str] = []
     rows = db.query("SELECT * FROM events WHERE status IN ('scheduled','completed') ORDER BY date DESC")
-    qn = N.normalize_name(N.strip_headliners(q))
     num = N.event_number(q)
     fn_num = N.fight_night_number(q)
-    match = None
-    for e in rows:
-        if e["event_id"] == q:
-            match = e
-            break
-        base = N.normalize_name(N.strip_headliners(e["name"]))
-        if base == qn or N.normalize_name(e["name"]) == N.normalize_name(q):
-            match = e
-            break
-        if num is not None and e.get("event_number") == num:
-            match = e
-            break
-        if fn_num is not None and N.fight_night_number(e["name"]) == fn_num:
-            match = e
-            break
+    match, match_note = _find_event(q, rows)
+    if match_note:
+        notes.append(match_note)
     if match:
         if match["status"] == "completed" and not date_override:
             notes.append("This event has already taken place - the prediction is computed as of today and is shown for "
@@ -271,15 +318,20 @@ NEUTRAL_THRESHOLD = 0.05
 
 
 def _fmt_rank(fs: dict) -> str:
+    div = fs.get("division") or ""
+    sp = f" {div}" if div else ""
     if fs["is_champion"]:
-        return f"{fs['division']} champion"
+        return f"{div} champion".strip()
     if fs["is_interim_champion"]:
-        return f"interim {fs['division']} champion"
-    if fs["rank"] is not None:
-        return f"#{fs['rank']} {fs['division']}"
+        return f"interim{sp} champion"
+    if fs["rank"] is not None and fs["rank"] > 0:
+        return f"#{fs['rank']}{sp}"
+    if fs["rank"] == 0:
+        # champion slot of the rankings snapshot but not the current champion per title-fight results
+        return f"listed as{sp} champion in the rankings"
     if fs["elo_rank_division"]:
-        return f"unranked {fs['division'] or ''} (Elo #{fs['elo_rank_division']} in division)".strip()
-    return f"unranked {fs['division'] or ''}".strip()
+        return f"unranked{sp} (Elo #{fs['elo_rank_division']} in division)"
+    return f"unranked{sp}"
 
 
 def explain(row: pd.Series, contrib: pd.Series | None, fs1: dict, fs2: dict, event: dict) -> dict[str, Any]:
@@ -295,15 +347,22 @@ def explain(row: pd.Series, contrib: pd.Series | None, fs1: dict, fs2: dict, eve
         downs = sorted(downs, key=lambda x: x["impact"])[:6]
     title = bool(row.get("is_title_fight", 0) > 0)
     champ = [f for f in (fs1, fs2) if f["is_champion"] or f["is_interim_champion"]]
-    if title and champ:
+    if title and champ and len(champ) == 2 and row.get("champ_superfight", 0) > 0:
+        championship = (f"Champion-vs-champion superfight: {fs1['name']} ({_fmt_rank(fs1)}) vs "
+                        f"{fs2['name']} ({_fmt_rank(fs2)}).")
+    elif title and champ:
         ch = champ[0]
         other = fs2 if ch is fs1 else fs1
-        championship = (f"{'Interim ' if ch['is_interim_champion'] else ''}{ch['division']} title fight: {ch['name']} "
-                        f"(champion, {ch['title_defenses']} career defenses) vs {other['name']} ({_fmt_rank(other)}).")
-    elif len(champ) == 2:
-        championship = "Champion-vs-champion superfight."
+        interim = ch["is_interim_champion"] and not ch["is_champion"]
+        championship = (f"{'Interim ' if interim else ''}{ch['division']} title fight: {ch['name']} "
+                        f"({'interim champion' if interim else 'champion'}, {ch['title_defenses']} career defenses) "
+                        f"vs {other['name']} ({_fmt_rank(other)}).")
+    elif champ:
+        ch = champ[0]
+        championship = (f"Non-title bout: {ch['name']} ({_fmt_rank(ch)}) would be fighting outside the title "
+                        "division, so no belt is expected to be on the line.")
     else:
-        best = min((f["rank"] for f in (fs1, fs2) if f["rank"] is not None), default=None)
+        best = min((f["rank"] for f in (fs1, fs2) if f["rank"] is not None and f["rank"] > 0), default=None)
         championship = ("Non-title bout" + (f" between ranked contenders (best rank #{best}); the winner could move "
                                             "into title contention." if best is not None and best <= 5 else "."))
     avail = []
@@ -374,6 +433,9 @@ def predict_event(query: str, *, date_override: str | None = None, country: str 
     X = P.reindex(columns=meta["columns"]).astype(float)
     groups = np.zeros(len(P), dtype=int)
     probs = score_all(bundle, X, groups)
+    if not probs:
+        raise ModelError("Every model in the trained bundle failed to score this event's candidates.",
+                         hint="Retrain the model (Data Sources -> 'Train') and check data/logs/ufcpredictor.log.")
     sel = meta["selected_model"] if meta["selected_model"] in probs else next(iter(probs))
     p, po = probs[sel]
     p_other = float(po[0])
