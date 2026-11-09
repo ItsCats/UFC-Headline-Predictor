@@ -64,7 +64,7 @@ def mock_client(source: str, handler) -> HttpClient:
 
 # ===================================================================================== Octagon
 def test_octagon_parse_rankings():
-    snap = octagon.build_snapshot(load("octagon/rankings.json"), "2026-11-09T03:00:00.5+00:00")
+    snap = octagon.build_snapshot(load("octagon/rankings.json"), "2026-11-09T03:00:00.500000+00:00")
     assert snap["source"] == "octagon" and snap["as_of_label"] is None and snap["system"] is None
     assert snap["published_at"] == "2026-11-09T03:00:00Z"
     e = snap["entries"]
