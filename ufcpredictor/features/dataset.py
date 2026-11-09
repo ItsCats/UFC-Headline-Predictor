@@ -31,7 +31,7 @@ from .builder import EventSpec, FeatureContext, article_for_features, pair_featu
 from .candidates import FighterScorer, generate_pairs
 
 log = get_logger("features.dataset")
-FEATURE_VERSION = "f7"   # f6: as-of nationality/popularity availability, champion overrides
+FEATURE_VERSION = "f8"   # f6: as-of nationality/popularity availability, champion overrides
 HARD_NEGATIVES = 30
 STAGE_A_NEGATIVES = 100
 STAGE_A_START = "2005-01-01"

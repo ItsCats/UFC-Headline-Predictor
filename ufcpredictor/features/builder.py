@@ -44,7 +44,7 @@ FIGHTER_FEATURES = [
     "rank_official", "ranked", "rank_change", "p4p_rank", "rank_eff", "rank_next_fight_listed", "rank_unavailable_note",
     "pv_3m", "pv_12m_max", "pv_trend",
     "host_match", "region_match", "cis_at_gulf_event", "booked", "booked_gap_days", "is_womens",
-    "last_win_vs_ranked", "last_win_vs_top5", "last_main_win", "art_mentioned",
+    "last_win_vs_ranked", "last_win_vs_top5", "last_main_win", "art_mentioned", "art_on_card",
 ]
 
 PAIR_SYMMETRIC = [
@@ -138,10 +138,10 @@ class FeatureContext:
         the booking proxy (next real bout on another card within the window) is used.
         """
         pool = pool if pool is not None else self.pool(cutoff)
-        if article:
-            # fighters already placed in another bout of this card (per the article at the cutoff) cannot headline
-            # it - the same rule the live predictor applies to announced cards
-            exclude = set(exclude or ()) | set(article.get("card") or ())
+        # fighters placed in another bout of this card by the article at the cutoff are NOT excluded: articles list
+        # reported bouts, and late changes promote them (UFC 200: Tate-Nunes became the main event after
+        # Cormier-Jones fell through). ``art_on_card`` lets the model learn how rarely that happens. Officially
+        # announced cards (live predictor) are still excluded through ``exclude``.
         if exclude:
             pool = [f for f in pool if f not in exclude]
         h = self.history
@@ -300,6 +300,11 @@ class FeatureContext:
         else:
             men = article.get("mentioned") or set()
             f["art_mentioned"] = [1.0 if x in men else 0.0 for x in pool]
+        if not article or not article.get("article", True):
+            f["art_on_card"] = math.nan
+        else:
+            on_card = article.get("card") or set()
+            f["art_on_card"] = [1.0 if x in on_card else 0.0 for x in pool]
         return f
 
     def booking_proxy(self, event: EventSpec, cutoff: str) -> dict[str, dict]:
@@ -413,7 +418,7 @@ class FeatureContext:
         P["booked_both"] = bk_a * bk_b
         P["booked_gap_min"] = np.fmin(A["booked_gap_days"].to_numpy(dtype=float), B["booked_gap_days"].to_numpy(dtype=float))
         P["both_won_last"] = A["last_won"].to_numpy(dtype=float) * B["last_won"].to_numpy(dtype=float)
-        for c in ("last_win_vs_ranked", "last_win_vs_top5", "last_main_win", "art_mentioned"):
+        for c in ("last_win_vs_ranked", "last_win_vs_top5", "last_main_win", "art_mentioned", "art_on_card"):
             xa, xb = A[c].to_numpy(dtype=float), B[c].to_numpy(dtype=float)
             P[f"{c}_count"] = np.where(np.isnan(xa) & np.isnan(xb), np.nan, np.nansum(np.vstack([xa, xb]), axis=0))
         P["challenger_earned"] = np.where(P["is_title_fight"] > 0,

@@ -100,8 +100,9 @@ def test_article_and_last_win_features_identical_after_truncation(tmp_db):
     ctx = FeatureContext()
     full, art, announced = _frame(ctx)
     assert not announced and art["article"]
-    assert not set(card_then) & set(full.index)                          # undercard at the cutoff excluded
-    assert set(full.index[full["art_mentioned"] == 1]) == set(rumoured)
+    assert set(card_then) <= set(full.index)                             # reported undercard kept, flagged
+    assert set(full.index[full["art_on_card"] == 1]) == set(card_then)
+    assert set(full.index[full["art_mentioned"] == 1]) == set(rumoured) | set(card_then)
     assert set(main) <= set(full.index) and full.loc[list(main), "art_mentioned"].eq(0).all()
     assert full["last_win_vs_ranked"].eq(1).any() and full["last_main_win"].eq(1).any()
 
@@ -119,7 +120,7 @@ def test_article_and_last_win_features_identical_after_truncation(tmp_db):
     p2 = ctx2.pair_frame(trunc, pairs, _spec(), CUTOFF, H, retrieval_scores=sc)
     pd.testing.assert_frame_equal(p1, p2, check_dtype=False)
     for c in ("last_win_vs_ranked_count", "last_win_vs_top5_count", "last_main_win_count", "art_mentioned_count",
-              "challenger_earned", "art_mention_x_numbered"):
+              "art_on_card_count", "challenger_earned", "art_mention_x_numbered"):
         assert c in p1.columns
 
 
@@ -240,7 +241,8 @@ def test_article_signal_semantics_and_group_constant_missingness(tmp_db):
     ann, art, announced = _frame(ctx)
     assert announced and art["mentioned"] is None
     assert ann["art_mentioned"].isna().all()
-    assert not set(card) & set(ann.index) and set(main) <= set(ann.index)
+    assert set(card) <= set(ann.index) and set(main) <= set(ann.index)
+    assert set(ann.index[ann["art_on_card"] == 1]) == set(card)
     none_yet, art90, ann90 = _frame(ctx, horizon=90, cutoff="2016-01-10")
     assert not ann90 and not art90["article"] and none_yet["art_mentioned"].eq(0).all()
     no_row, art_none, _ = _frame(ctx, horizon=30, cutoff="2016-03-10")
@@ -272,7 +274,8 @@ def test_article_state_collected_for_a_later_cutoff_is_withheld(tmp_db):
     ff, art, _ = _frame(ctx)
     assert art is None and ff["art_mentioned"].isna().all() and set(pool[:4]) <= set(ff.index)
     ff90, _, _ = _frame(ctx, horizon=90, cutoff="2016-01-10")
-    assert ff90.loc[pool[12], "art_mentioned"] == 1.0 and not set(pool[10:12]) & set(ff90.index)
+    assert ff90.loc[pool[12], "art_mentioned"] == 1.0 and ff90.loc[pool[10:12], "art_on_card"].eq(1).all()
+    assert ff["art_on_card"].isna().all()
     # a stored revision timestamped on/after the cutoff is withheld too, whatever the stored cutoff says
     _add_article(TARGET, H, CUTOFF, rev_ts=f"{CUTOFF}T00:30:00Z", card=pool[:4], mentioned=pool[:6])
     assert (TARGET, H) not in FeatureContext().articles

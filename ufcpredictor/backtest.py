@@ -107,7 +107,17 @@ FEATURE_LABELS = {
     "pv_trend": "Popularity trend", "host_match": "From the host country", "region_match": "From the host region",
     "cis_at_gulf_event": "Russia/Caucasus/Central Asia fighter at a Gulf event", "booked": "Booked elsewhere",
     "booked_gap_days": "Days between other booking and event", "is_womens": "Women's division",
-    "region_match_count": "Fighters from the host region", "cis_at_gulf_count": "Russia/Caucasus/Central Asia fighters at a Gulf event",
+    "region_match_count": "Fighters from the host region",
+    "last_win_vs_ranked": "Last win over a ranked fighter", "last_win_vs_top5": "Last win over a top-5 fighter",
+    "last_main_win": "Won their last main event", "art_mentioned": "Named in the event's Wikipedia article",
+    "art_on_card": "Already in another bout of this card (article)",
+    "last_win_vs_ranked_count": "Fighters coming off a win over a ranked opponent",
+    "last_win_vs_top5_count": "Fighters coming off a win over a top-5 opponent",
+    "last_main_win_count": "Fighters who won their last main event",
+    "art_mentioned_count": "Fighters named in the event article (reports/rumours)",
+    "art_on_card_count": "Fighters already in another bout of this card",
+    "challenger_earned": "Challenger earned the shot (last win over a top-5)",
+    "art_mention_x_numbered": "Named in the article of a numbered event", "cis_at_gulf_count": "Russia/Caucasus/Central Asia fighters at a Gulf event",
 }
 
 
