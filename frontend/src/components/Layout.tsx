@@ -8,11 +8,12 @@ import { api, getManifest, isStaticMode } from "../api/client";
 import { useApi } from "../api/hooks";
 import { dateTime, relative } from "../lib/format";
 import { useTheme } from "../lib/theme";
-import { IconChart, IconDashboard, IconDatabase, IconGauge, IconMenu, IconMoon, IconSun, IconTarget, IconUsers } from "./Icons";
+import { IconChart, IconCrown, IconDashboard, IconDatabase, IconGauge, IconMenu, IconMoon, IconSun, IconTarget, IconUsers } from "./Icons";
 
 const NAV = [
   { to: "/", label: "Dashboard", icon: IconDashboard, end: true },
   { to: "/predict", label: "Event Predictor", icon: IconTarget },
+  { to: "/champions", label: "Future Champions", icon: IconCrown },
   { to: "/fighters", label: "Fighters", icon: IconUsers },
   { to: "/insights", label: "Insights", icon: IconChart },
   { to: "/model", label: "Model Performance", icon: IconGauge },

@@ -1,5 +1,5 @@
 /** Generic, sortable, accessible data table. */
-import { useMemo, useState, type ReactNode } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 
 export interface Column<T> {
   key: string;
@@ -25,9 +25,13 @@ interface Props<T> {
   caption?: string;
   maxHeight?: number;
   empty?: ReactNode;
+  /** Show only the first `limit` rows after sorting. */
+  limit?: number;
+  /** Detail content rendered in a full-width row under a row (return null for none). */
+  expandedRow?: (row: T) => ReactNode | null;
 }
 
-export function DataTable<T>({ columns, rows, rowKey, initialSort, rowClassName, onRowClick, compact, caption, maxHeight, empty }: Props<T>) {
+export function DataTable<T>({ columns, rows, rowKey, initialSort, rowClassName, onRowClick, compact, caption, maxHeight, empty, limit, expandedRow }: Props<T>) {
   const [sort, setSort] = useState(initialSort ?? null);
 
   const sorted = useMemo(() => {
@@ -90,20 +94,30 @@ export function DataTable<T>({ columns, rows, rowKey, initialSort, rowClassName,
               <td colSpan={columns.length}>{empty ?? <span className="muted">No rows.</span>}</td>
             </tr>
           ) : (
-            sorted.map((r, i) => (
-              <tr
-                key={rowKey(r, i)}
-                className={rowClassName?.(r)}
-                onClick={onRowClick ? () => onRowClick(r) : undefined}
-                style={onRowClick ? { cursor: "pointer" } : undefined}
-              >
-                {columns.map((c) => (
-                  <td key={c.key} className={`${c.numeric ? "num " : ""}${c.className ?? ""}`}>
-                    {c.render ? c.render(r, i) : String((r as Record<string, unknown>)[c.key] ?? "—")}
-                  </td>
-                ))}
-              </tr>
-            ))
+            (limit !== undefined ? sorted.slice(0, limit) : sorted).map((r, i) => {
+              const detail = expandedRow?.(r) ?? null;
+              const key = rowKey(r, i);
+              return (
+                <Fragment key={key}>
+                  <tr
+                    className={rowClassName?.(r)}
+                    onClick={onRowClick ? () => onRowClick(r) : undefined}
+                    style={onRowClick ? { cursor: "pointer" } : undefined}
+                  >
+                    {columns.map((c) => (
+                      <td key={c.key} className={`${c.numeric ? "num " : ""}${c.className ?? ""}`}>
+                        {c.render ? c.render(r, i) : String((r as Record<string, unknown>)[c.key] ?? "—")}
+                      </td>
+                    ))}
+                  </tr>
+                  {detail !== null && (
+                    <tr className="row-detail">
+                      <td colSpan={columns.length}>{detail}</td>
+                    </tr>
+                  )}
+                </Fragment>
+              );
+            })
           )}
         </tbody>
       </table>

@@ -88,12 +88,36 @@ class FeatureContext:
         self.main_pair = {r.event_id: (r.fighter1_id, r.fighter2_id) for r in main.itertuples(index=False)}
         from ..sources.wiki_event_history import load_states
 
-        self.articles = load_states()       # (event_id, horizon) -> point-in-time article state
+        self.articles = self._point_in_time_articles(load_states())   # (event_id, horizon) -> article state
         # division rotation: dates of main events / title fights per division (sorted) for as-of counts
         mb = self.history.bouts[self.history.bouts["bout_order"] == 0]
         self.div_main_dates = {d: sorted(g["date"].tolist()) for d, g in mb.groupby("weight_class")}
         tb = self.history.bouts[self.history.bouts["is_title_bout"] == 1]
         self.div_title_dates = {d: sorted(g["date"].tolist()) for d, g in tb.groupby("weight_class")}
+
+    @staticmethod
+    def _point_in_time_articles(states: dict) -> dict:
+        """Drop stored article states that are not point-in-time for the cutoff the dataset will use them with.
+
+        A state is keyed by (event_id, horizon) only, while its revision was chosen for the cutoff
+        ``events.date - horizon`` *at collection time*. If the event's date was corrected afterwards (postponed /
+        moved card, local vs. UTC date), the stored revision can postdate the group's cutoff (event date - horizon
+        now). Such states are withheld (no article signal, no undercard exclusion) until they are re-collected.
+        Horizon 0 (live, current article) is not checked."""
+        if not states:
+            return states
+        rows = db.query("SELECT s.event_id, s.horizon, s.cutoff, s.rev_timestamp, e.date AS event_date "
+                        "FROM event_article_state s LEFT JOIN events e ON e.event_id = s.event_id")
+        out = dict(states)
+        for r in rows:
+            key = (r["event_id"], int(r["horizon"]))
+            if key[1] <= 0 or key not in out or not r["event_date"]:
+                continue
+            cut = (pd.Timestamp(r["event_date"]) - pd.Timedelta(days=key[1])).strftime("%Y-%m-%d")
+            # ISO timestamps compare correctly against a YYYY-MM-DD cutoff ("2024-02-08T..." >= "2024-02-08")
+            if (r["cutoff"] or "9999") > cut or (r["rev_timestamp"] and r["rev_timestamp"] >= cut):
+                out.pop(key)
+        return out
 
     # ================================================================ fighter frame
     def pool(self, cutoff: str) -> list[str]:

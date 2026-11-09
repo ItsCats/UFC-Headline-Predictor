@@ -6,6 +6,7 @@ import { Layout } from "./components/Layout";
 import { ThemeProvider } from "./lib/theme";
 import { Dashboard } from "./pages/Dashboard";
 import { Predictor } from "./pages/Predictor";
+import { FutureChampions } from "./pages/FutureChampions";
 import { Fighters } from "./pages/Fighters";
 import { FighterProfile } from "./pages/FighterProfile";
 import { Insights } from "./pages/Insights";
@@ -28,6 +29,7 @@ export function App() {
           <Routes>
             <Route path="/" element={<Dashboard />} />
             <Route path="/predict" element={<Predictor />} />
+            <Route path="/champions" element={<FutureChampions />} />
             <Route path="/fighters" element={<Fighters />} />
             <Route path="/fighters/:id" element={<FighterProfile />} />
             <Route path="/insights" element={<Insights />} />

@@ -288,6 +288,81 @@ export interface AccuracyResponse {
   updated_at: string | null;
 }
 
+// ------------------------------------------------------------------------------------------------ future champions
+
+/** Horizon in years as a string key of `p_within` ("1", "2", "3", "5", "7", "10"). */
+export type ForecastHorizonKey = string;
+export type ForecastGroup = "prospect" | "ranked" | "other";
+export type ForecastOrigin = "dwcs" | "dwcs_winner" | "tuf_winner" | "tuf_finalist";
+
+export interface ForecastFighter {
+  fighter_id: string;
+  name: string;
+  division: string | null;
+  nationality: string | null;
+  age: number | null;
+  ufc_record: string;
+  ufc_fights: number;
+  /** 0 = champion, null = unranked. */
+  rank: number | null;
+  elo: number | null;
+  win_streak: number;
+  group: ForecastGroup;
+  origin: ForecastOrigin[];
+  former_champion: boolean;
+  /** P(wins a UFC title within N years), keyed by horizon. */
+  p_within: Record<ForecastHorizonKey, number>;
+  /** P(the title win happens in that calendar year), keyed by year. */
+  p_by_year: Record<string, number>;
+  most_likely_year: number | null;
+}
+
+export interface ForecastContender {
+  fighter_id: string;
+  name: string;
+  p_within: Record<ForecastHorizonKey, number>;
+  most_likely_year: number | null;
+  group: ForecastGroup;
+}
+
+export interface DivisionRace {
+  division: string;
+  current_champion: string | null;
+  contenders: ForecastContender[];
+}
+
+export interface ForecastEvaluation {
+  horizon_years: number;
+  n_forecasts: number;
+  n_snapshots: number;
+  base_rate: number | null;
+  auc: number | null;
+  brier: number | null;
+  mean_predicted: number | null;
+  /** Share of the model's ten highest-rated fighters per snapshot year who won a title within the horizon. */
+  top10_hit_rate: number | null;
+  calibration: CalibrationBin[];
+}
+
+/** GET /api/forecast/champions (static: data/forecast_champions.json). */
+export interface ChampionForecastResponse {
+  available: boolean;
+  message?: string | null;
+  generated_at?: string | null;
+  as_of?: string | null;
+  horizons: number[];
+  years: number[];
+  fighters: ForecastFighter[];
+  prospects: ForecastFighter[];
+  ranked: ForecastFighter[];
+  division_races: DivisionRace[];
+  current_champions: { fighter_id: string; name: string; division: string }[];
+  evaluation: ForecastEvaluation[];
+  adjustments?: string | null;
+  method?: string | null;
+  caveat?: string | null;
+}
+
 // ------------------------------------------------------------------------------------------------ static snapshot
 
 /** data/manifest.json written by ufcpredictor/export.py; its presence switches the UI to static mode. */

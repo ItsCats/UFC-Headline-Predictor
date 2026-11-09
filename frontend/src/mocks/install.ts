@@ -104,6 +104,8 @@ const routes: [RegExp, "GET" | "POST", Handler][] = [
   [/^\/api\/divisions$/, "GET", () => F.DIVISIONS_RESP],
   [/^\/api\/model\/performance$/, "GET", () => F.PERFORMANCE],
   [/^\/api\/accuracy$/, "GET", () => F.ACCURACY],
+  // no placeholder forecast numbers: the page shows its "not available" state in mock mode
+  [/^\/api\/forecast\/champions$/, "GET", () => ({ available: false, message: "Placeholder: the mock API has no champion forecast - run the real backend (python -m ufcpredictor forecast)." })],
   [/^\/api\/sources$/, "GET", () => F.SOURCES],
   [
     /^\/api\/data\/issues$/,

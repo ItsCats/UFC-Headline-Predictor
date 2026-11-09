@@ -15,6 +15,7 @@
 import type {
   AccuracyResponse,
   ApiErrorBody,
+  ChampionForecastResponse,
   DashboardResponse,
   DataIssuesResponse,
   DiagnosticsResponse,
@@ -38,7 +39,7 @@ import type {
   UpcomingEventsResponse,
 } from "./types";
 
-import { guardAccuracy, guardDashboard, guardFighter, guardPerformance, guardPrediction } from "./guards";
+import { guardAccuracy, guardChampionForecast, guardDashboard, guardFighter, guardPerformance, guardPrediction } from "./guards";
 
 const API_BASE = "/api";
 
@@ -488,6 +489,16 @@ async function staticRequest<T>(
         return out(loadStatic<ModelPerformanceResponse>("model_performance.json", "Model performance", signal));
       case "/accuracy":
         return out(loadStatic<AccuracyResponse>("accuracy.json", "The live accuracy record", signal));
+      case "/forecast/champions":
+        return out(
+          loadStatic<ChampionForecastResponse>("forecast_champions.json", "The future-champions forecast", signal).catch((e: unknown) => {
+            // snapshots exported before the forecast existed simply have no file: same as the API's "not available yet"
+            if (e instanceof ApiError && e.type === "NotInSnapshot") {
+              return { available: false, message: "This online snapshot does not include the future-champions forecast yet." } as ChampionForecastResponse;
+            }
+            throw e;
+          }),
+        );
       case "/sources":
         return out(loadStatic<SourcesResponse>("sources.json", "Source status", signal));
       case "/data/issues":
@@ -565,6 +576,9 @@ export const api = {
   modelPerformance: (signal?: AbortSignal) => get<ModelPerformanceResponse>("/model/performance", undefined, signal).then(guardPerformance),
   /** Live track record + Bayesian accuracy estimate (static: data/accuracy.json). */
   accuracy: (signal?: AbortSignal) => get<AccuracyResponse>("/accuracy", undefined, signal).then(guardAccuracy),
+  /** Who will win a UFC title in the next 1-10 years, and when (static: data/forecast_champions.json). */
+  championForecast: (signal?: AbortSignal) =>
+    get<ChampionForecastResponse>("/forecast/champions", undefined, signal).then(guardChampionForecast),
 
   /** Static mode only: the events with a precomputed prediction (data/predictions/index.json). */
   predictionIndex: async (signal?: AbortSignal): Promise<PredictionIndex> => {

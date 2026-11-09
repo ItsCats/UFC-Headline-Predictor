@@ -35,3 +35,4 @@ export const IconBelt = (p: P) => (<Svg {...p}><rect x="2" y="9" width="20" heig
 export const IconPlay = (p: P) => (<Svg {...p}><path d="M7 4.5v15l12-7.5-12-7.5z" /></Svg>);
 export const IconEmpty = (p: P) => (<Svg {...p}><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 14h5l1.5 2.5h5L16 14h5" /></Svg>);
 export const IconGlobe = (p: P) => (<Svg {...p}><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.6 2.8 3.8 5.8 3.8 9s-1.2 6.2-3.8 9c-2.6-2.8-3.8-5.8-3.8-9S9.4 5.8 12 3z" /></Svg>);
+export const IconCrown = (p: P) => (<Svg {...p}><path d="M3 8l4.5 4L12 5l4.5 7L21 8l-1.8 10H4.8L3 8z" /><path d="M5 21h14" /></Svg>);

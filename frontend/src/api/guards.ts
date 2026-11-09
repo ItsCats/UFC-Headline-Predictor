@@ -3,7 +3,7 @@
  * (or a partially trained model) may omit some; replacing a missing list with [] keeps the page rendering and lets
  * the UI show its empty state instead of crashing. Values are never invented - only absent lists become empty.
  */
-import type { AccuracyResponse, DashboardResponse, FighterDetail, ModelPerformanceResponse, PredictionResult } from "./types";
+import type { AccuracyResponse, ChampionForecastResponse, DashboardResponse, FighterDetail, ModelPerformanceResponse, PredictionResult } from "./types";
 
 type Obj = Record<string, unknown>;
 
@@ -54,4 +54,19 @@ export function guardAccuracy(a: AccuracyResponse): AccuracyResponse {
   if (typeof a.n_scored_events !== "number") (a as unknown as Obj).n_scored_events = a.events.length;
   if (typeof a.pending_events !== "number") (a as unknown as Obj).pending_events = 0;
   return a;
+}
+
+export function guardChampionForecast(f: ChampionForecastResponse): ChampionForecastResponse {
+  if (typeof f !== "object" || f === null) return { available: false, message: "The champion forecast response was empty." } as ChampionForecastResponse;
+  lists(f, ["horizons", "years", "fighters", "prospects", "ranked", "division_races", "current_champions", "evaluation"]);
+  for (const r of f.division_races) lists(r, ["contenders"]);
+  for (const e of f.evaluation) lists(e, ["calibration"]);
+  for (const x of [...f.fighters, ...f.prospects, ...f.ranked]) {
+    lists(x, ["origin"]);
+    if (typeof x.p_within !== "object" || x.p_within === null) (x as unknown as Obj).p_within = {};
+    if (typeof x.p_by_year !== "object" || x.p_by_year === null) (x as unknown as Obj).p_by_year = {};
+  }
+  for (const r of f.division_races) for (const c of r.contenders) if (typeof c.p_within !== "object" || c.p_within === null) (c as unknown as Obj).p_within = {};
+  f.available = f.available === true;
+  return f;
 }
