@@ -207,8 +207,13 @@ def parse_stats(text: str) -> dict[tuple[str, str, str], dict[str, int | None]]:
             a[field] = (a.get(field) or 0) + v
 
         def as_int(x: str) -> int | None:
+            # counts are published as "1", "1.0" or "" (missing)
             x = _clean(x)
-            return int(x) if x.isdigit() else None
+            try:
+                v = float(x)
+            except ValueError:
+                return None
+            return int(v) if v == v and v >= 0 and v == int(v) else None
 
         add("kd", as_int(r["KD"]))
         for col, pre in _STAT_PAIRS.items():

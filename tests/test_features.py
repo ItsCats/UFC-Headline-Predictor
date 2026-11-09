@@ -133,3 +133,6 @@ def test_mirror_parsers_on_real_fixture():
     st = M.parse_stats((d / "ufc_fight_stats.csv").read_text(encoding="utf-8"))
     k = next(k for k in st if k[2] == "Waldo Cortes Acosta")
     assert st[k]["sig_landed"] > 0 and st[k]["sig_attempted"] >= st[k]["sig_landed"]
+    # knockdowns / sub attempts are published as "1.0"-style floats: they must be parsed, not dropped
+    assert st[k]["kd"] is not None and st[k]["sub_att"] is not None
+    assert sum(1 for v in st.values() if v.get("kd") is None) < 0.05 * len(st)
