@@ -319,7 +319,8 @@ def fighter_summary(fid: str, ff: pd.DataFrame, ctx: FeatureContext, bookings: d
         rank = 0
     return {
         "fighter_id": fid, "name": name, "nationality": ctx.nat.get(fid),
-        "division": None if r is None or not isinstance(r["division"], str) else r["division"],
+        "division": (r["division"] if r is not None and isinstance(r["division"], str)
+                     else (s["division"] if s is not None and isinstance(s.get("division"), str) else None)),
         "rank": rank, "rank_source": None if r is None else r.get("rank_source"),
         "is_champion": bool(r is not None and r["is_champion"] > 0), "is_interim_champion": bool(r is not None and r["is_interim"] > 0),
         "ufc_record": rec,
@@ -336,14 +337,21 @@ def fighter_summary(fid: str, ff: pd.DataFrame, ctx: FeatureContext, bookings: d
         "booked": None if not booking else {"event": booking.get("event"), "date": booking.get("date"),
                                             "opponent": booking.get("opponent"), "source": booking.get("source")},
         "pageviews_monthly": None if r is None or pd.isna(r["pv_3m"]) else int(round(math.expm1(float(r["pv_3m"])))),
-        "roster_status": _roster_status(fid),
+        "roster_status": _roster_status(fid, None if s is None else s["date"]),
     }
 
 
-def _roster_status(fid: str) -> dict[str, Any] | None:
+INACTIVE_DAYS = 3 * 365
+
+
+def _roster_status(fid: str, last_fight: str | None = None) -> dict[str, Any] | None:
+    """Roster status; fighters the roster check does not cover (no UFC bout in the last 3 years) are 'inactive'."""
     from .sources import roster
 
-    return roster.describe(roster.statuses().get(fid))
+    st = roster.describe(roster.statuses().get(fid))
+    if st is None and last_fight and (date.today() - date.fromisoformat(str(last_fight)[:10])).days > INACTIVE_DAYS:
+        return {"code": "inactive", "label": f"Inactive - no UFC fight since {str(last_fight)[:4]}", "date": str(last_fight)[:10]}
+    return st
 
 
 # ===================================================================== explanations

@@ -193,6 +193,18 @@ def search_fighters(q: str | None, division: str | None, active_only: bool, limi
     return _clean([fighter_summary(f, ff, ctx, bookings) for f in ids])
 
 
+def all_fighters() -> list[dict[str, Any]]:
+    """Summary of every fighter with a UFC bout (active, retired, released, inactive), highest Elo first."""
+    from .predict import current_frame, fighter_summary, known_bookings, live_context
+
+    ctx = live_context()
+    ff = current_frame()
+    bookings = known_bookings(None, ctx)
+    out = [fighter_summary(f, ff, ctx, bookings) for f in ctx.history._code]
+    out.sort(key=lambda f: -(f.get("elo") or 0))
+    return _clean(out)
+
+
 def fighter_profile(fid: str) -> dict[str, Any] | None:
     from .predict import current_frame, fighter_summary, known_bookings, live_context
 

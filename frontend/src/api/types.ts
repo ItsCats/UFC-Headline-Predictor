@@ -68,7 +68,7 @@ export interface FighterSummary {
   roster_status?: RosterStatus | null;
 }
 
-export type RosterStatusCode = "active" | "retired" | "released" | "not_on_roster" | "suspended";
+export type RosterStatusCode = "active" | "retired" | "released" | "not_on_roster" | "suspended" | "inactive";
 
 export interface RosterStatus {
   code: RosterStatusCode;

@@ -90,8 +90,9 @@ export function ResultBadge({ result }: { result: string }) {
 export function RosterBadge({ status }: { status?: RosterStatus | null }) {
   if (!status || status.code === "active") return null;
   const label = status.code === "retired" ? "Retired" : status.code === "released" ? "Released"
-    : status.code === "suspended" ? "Suspended" : "Not on roster";
+    : status.code === "suspended" ? "Suspended" : status.code === "inactive" ? "Inactive" : "Not on roster";
   const tone = status.code === "suspended" ? "warning" : "outline";
   const when = status.date ? ` (${status.date})` : "";
-  return <Badge tone={tone} title={`${status.label}${when}. Source: Wikipedia, List of current UFC fighters.`}>{label}</Badge>;
+  const source = status.code === "inactive" ? "Based on the fighter's last UFC bout." : "Source: Wikipedia, List of current UFC fighters.";
+  return <Badge tone={tone} title={`${status.label}${status.code === "inactive" ? "" : when}. ${source}`}>{label}</Badge>;
 }

@@ -107,6 +107,10 @@ def export_site(out: Path, progress: Callable[[float, str], None] | None = None,
     active = services.search_fighters(None, None, True, max_fighters)
     _write(d / "fighters" / "index.json", {"fighters": active})
     fighter_ids |= {f["fighter_id"] for f in active}
+    # every fighter with a UFC bout (retired, released, inactive too): searchable list + a profile each
+    everyone = services.all_fighters()
+    _write(d / "fighters" / "all.json", {"fighters": everyone})
+    fighter_ids |= {f["fighter_id"] for f in everyone}
     try:   # every fighter the Future Champions page links to (incl. retired / released ones it lists as left out)
         from .champions_forecast import load_forecast
 

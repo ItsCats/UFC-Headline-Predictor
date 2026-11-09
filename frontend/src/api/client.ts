@@ -465,15 +465,20 @@ async function staticRequest<T>(
             return { predictions, summary: h?.summary ?? historySummary(predictions) };
           }),
         );
-      case "/fighters":
+      case "/fighters": {
+        // active roster (small, default list) or every fighter with a UFC bout (searches / other statuses)
+        const activeOnly = str("active_only") !== "false";
+        const file = activeOnly ? "fighters/index.json" : "fighters/all.json";
         return out(
-          loadStatic<FightersResponse>("fighters/index.json", "The fighter list", signal).then((r) => {
+          loadStatic<FightersResponse>(file, "The fighter list", signal).then((r) => {
             const all = Array.isArray(r?.fighters) ? r.fighters : [];
             const tokens = foldText(str("q")).split(" ").filter(Boolean);
             const division = str("division");
+            const status = str("status");
             const limit = Number(str("limit")) || 50;
             const fighters = all
               .filter((f) => !division || f.division === division)
+              .filter((f) => !status || statusGroup(f) === status)
               .filter((f) => {
                 if (tokens.length === 0) return true;
                 const name = foldText(f.name);
@@ -483,6 +488,7 @@ async function staticRequest<T>(
             return { fighters, warnings: r?.warnings };
           }),
         );
+      }
       case "/divisions":
         return out(loadStatic<DivisionsResponse>("divisions.json", "Division rankings", signal));
       case "/model/performance":
@@ -568,8 +574,9 @@ export const api = {
   predict: (body: PredictRequest, signal?: AbortSignal) => post<PredictionResult>("/predict", body, signal).then(guardPrediction),
   predictionHistory: (signal?: AbortSignal) => get<PredictionHistoryResponse>("/predictions/history", undefined, signal),
 
-  fighters: (q: { q?: string; division?: string; active_only?: boolean; limit?: number }, signal?: AbortSignal) =>
-    get<FightersResponse>("/fighters", q, signal),
+  fighters: (q: { q?: string; division?: string; active_only?: boolean; status?: FighterStatusGroup; limit?: number }, signal?: AbortSignal) =>
+    get<FightersResponse>("/fighters", q, signal).then((r) =>
+      q.status && !isStaticMode() ? { ...r, fighters: (r.fighters ?? []).filter((f) => statusGroup(f) === q.status) } : r),
   fighter: (id: string, signal?: AbortSignal) => get<FighterDetail>(`/fighters/${encodeURIComponent(id)}`, undefined, signal).then(guardFighter),
   divisions: (signal?: AbortSignal) => get<DivisionsResponse>("/divisions", undefined, signal),
 
@@ -604,3 +611,14 @@ export const api = {
     signal?: AbortSignal,
   ) => get<unknown>(`/insights/${kind}`, query, signal),
 };
+
+
+/** Status groups of the Fighters page filter. */
+export type FighterStatusGroup = "active" | "departed" | "inactive";
+
+export function statusGroup(f: { roster_status?: { code: string } | null }): FighterStatusGroup {
+  const c = f.roster_status?.code;
+  if (c === "retired" || c === "released" || c === "not_on_roster") return "departed";
+  if (c === "inactive") return "inactive";
+  return "active";
+}

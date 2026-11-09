@@ -1,7 +1,7 @@
-/** Fighter search: debounced name search, division filter, active-only toggle. */
+/** Fighter search: debounced name search over every UFC fighter, division and status filters. */
 import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { api, isStaticMode } from "../api/client";
+import { api, type FighterStatusGroup } from "../api/client";
 import { useApi, useDebounced } from "../api/hooks";
 import type { FighterSummary } from "../api/types";
 import { RankBadge, ResultBadge, RosterBadge } from "../components/Badges";
@@ -13,33 +13,39 @@ import { EmptyState, SkeletonLines, Warnings } from "../components/States";
 import { DIVISIONS } from "../lib/constants";
 import { date, num } from "../lib/format";
 
+type StatusChoice = "" | "active" | "any" | "departed" | "inactive";
+
 export function Fighters() {
   const [params, setParams] = useSearchParams();
   const [q, setQ] = useState(params.get("q") ?? "");
   const [division, setDivision] = useState(params.get("division") ?? "");
-  const [activeOnly, setActiveOnly] = useState(params.get("active") !== "0");
+  // "" = automatic: the active roster when browsing, every fighter when searching by name
+  const [statusSel, setStatusSel] = useState<StatusChoice>((params.get("status") as StatusChoice) ?? "");
   const dq = useDebounced(q.trim(), 300);
   const navigate = useNavigate();
-  const staticMode = isStaticMode();
+  const status: Exclude<StatusChoice, ""> = statusSel || (dq ? "any" : "active");
 
   // keep the filters in the URL so searches can be bookmarked / shared
   useEffect(() => {
     const next: Record<string, string> = {};
     if (dq) next.q = dq;
     if (division) next.division = division;
-    if (!activeOnly) next.active = "0";
+    if (statusSel) next.status = statusSel;
     setParams(next, { replace: true });
-  }, [dq, division, activeOnly, setParams]);
+  }, [dq, division, statusSel, setParams]);
 
   const st = useApi(
-    (s) => api.fighters({ q: dq, division: division || undefined, active_only: activeOnly, limit: 100 }, s),
-    [dq, division, activeOnly],
+    (s) => api.fighters({
+      q: dq, division: division || undefined, active_only: status === "active",
+      status: status === "departed" || status === "inactive" ? (status as FighterStatusGroup) : undefined, limit: 100,
+    }, s),
+    [dq, division, status],
   );
 
   const rows = st.data?.fighters ?? [];
   return (
     <>
-      <PageHeader title="Fighters">Search the roster. Click a fighter for Elo history, fight log, headlining record and more.</PageHeader>
+      <PageHeader title="Fighters">Search every UFC fighter - active, retired, released or inactive. Click a fighter for Elo history, fight log, headlining record and more.</PageHeader>
       <Card flush>
         <div style={{ padding: "14px 16px 0" }}>
           <div className="toolbar">
@@ -57,10 +63,16 @@ export function Fighters() {
                 {DIVISIONS.map((d) => <option key={d} value={d}>{d}</option>)}
               </select>
             </label>
-            <label className="checkbox" style={{ height: 36 }} title={staticMode ? "The online snapshot contains active fighters only" : undefined}>
-              <input type="checkbox" checked={staticMode || activeOnly} disabled={staticMode} onChange={(e) => setActiveOnly(e.target.checked)} /> Active only
+            <label className="field" style={{ width: 230 }}>
+              <span>Status</span>
+              <select className="select" value={statusSel} onChange={(e) => setStatusSel(e.target.value as StatusChoice)}>
+                <option value="">{dq ? "Any status" : "Active roster"}</option>
+                <option value="active">Active roster</option>
+                <option value="any">Any status (all UFC fighters)</option>
+                <option value="departed">Retired / released</option>
+                <option value="inactive">Inactive (no UFC fight in 3+ years)</option>
+              </select>
             </label>
-            {staticMode && <span className="small muted" style={{ alignSelf: "center" }}>Snapshot: active roster only</span>}
             <span className="small muted" style={{ marginLeft: "auto", alignSelf: "center" }}>
               {st.loading ? "Searching…" : st.data ? `${rows.length} fighter${rows.length === 1 ? "" : "s"}${rows.length >= 100 ? " (first 100)" : ""}` : ""}
             </span>
@@ -76,7 +88,7 @@ export function Fighters() {
             onRowClick={(f) => navigate(`/fighters/${encodeURIComponent(f.fighter_id)}`)}
             empty={
               <EmptyState title="No fighters found">
-                {staticMode ? "Try a different spelling or another division. The online snapshot lists active fighters only." : "Try a different spelling, another division, or include inactive fighters."}
+                {status === "active" ? "Try a different spelling or another division, or set Status to \u201cAny status\u201d to include retired, released and inactive fighters." : "Try a different spelling or another division."}
               </EmptyState>
             }
             columns={[
