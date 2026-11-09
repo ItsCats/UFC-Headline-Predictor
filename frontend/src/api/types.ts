@@ -466,6 +466,13 @@ export interface FighterStats {
   dec_wins: number;
 }
 
+/** UFC medians of the career stats (fighters with >= min_fights UFC bouts), for context on profiles. */
+export interface StatBenchmarks {
+  median: Partial<Record<keyof FighterStats, number | null>>;
+  n_fighters: number;
+  min_fights: number;
+}
+
 export interface Reign {
   division: string;
   start: string;
@@ -488,6 +495,7 @@ export interface FighterDetail {
   elo_history: { date: string; elo: number }[];
   rank_history: { date: string; division: string; rank: number }[];
   stats: FighterStats;
+  stat_benchmarks?: StatBenchmarks | null;
   trend: { date: string; slpm: number | null; sapm: number | null; elo: number }[];
   headlining: {
     main_events: number;

@@ -78,8 +78,8 @@ function TrendChart({ data }: { data: FighterDetail["trend"] }) {
   const c = useChartColors();
   const axis = useAxisProps();
   const series: SeriesSpec[] = [
-    { key: "slpm", label: "Sig. strikes landed / min (rolling 3)", color: c.series[0] },
-    { key: "sapm", label: "Sig. strikes absorbed / min (rolling 3)", color: c.series[1] },
+    { key: "slpm", label: "Strikes landed per minute (avg. of last 3 fights)", color: c.series[0] },
+    { key: "sapm", label: "Strikes absorbed per minute (avg. of last 3 fights)", color: c.series[1] },
   ];
   if (data.filter((d) => d.slpm !== null || d.sapm !== null).length < 2) {
     return <EmptyState title="No per-fight striking stats">Round-by-round statistics are not available for enough of this fighter's bouts.</EmptyState>;
@@ -124,29 +124,60 @@ function PageviewsChart({ data }: { data: FighterDetail["pageviews"] }) {
   );
 }
 
-function StatsGrid({ s }: { s: FighterDetail["stats"] }) {
-  const items: [string, string, string?][] = [
-    ["SLpM", s.slpm !== null ? s.slpm.toFixed(2) : "—", "Significant strikes landed per minute"],
-    ["SApM", s.sapm !== null ? s.sapm.toFixed(2) : "—", "Significant strikes absorbed per minute"],
-    ["Str. accuracy", pct(s.sig_acc, 0)],
-    ["Str. defence", pct(s.sig_def, 0)],
-    ["TD / 15 min", s.td_avg !== null ? s.td_avg.toFixed(2) : "—", "Takedowns landed per 15 minutes"],
-    ["TD accuracy", pct(s.td_acc, 0)],
-    ["TD defence", pct(s.td_def, 0)],
-    ["Sub. att / 15", s.sub_avg !== null ? s.sub_avg.toFixed(2) : "—", "Submission attempts per 15 minutes"],
-    ["KD / fight", s.kd_per_fight !== null ? s.kd_per_fight.toFixed(2) : "—", "Knockdowns per fight"],
-    ["Finish rate", pct(s.finish_rate, 0), "Share of wins by KO/TKO or submission"],
-    ["Wins KO / Sub / Dec", `${s.ko_wins} / ${s.sub_wins} / ${s.dec_wins}`],
-  ];
+type StatKey = Exclude<keyof FighterDetail["stats"], "ko_wins" | "sub_wins" | "dec_wins">;
+
+/** Plain-English career stat definitions: label, the common abbreviation, what it means, how to read it. */
+const STAT_DEFS: { key: StatKey; label: string; abbr?: string; desc: string; kind: "rate" | "pct"; higherBetter: boolean }[] = [
+  { key: "slpm", label: "Strikes landed per minute", abbr: "SLpM", desc: "Significant strikes landed per minute of fighting", kind: "rate", higherBetter: true },
+  { key: "sapm", label: "Strikes absorbed per minute", abbr: "SApM", desc: "Significant strikes taken per minute - lower is better", kind: "rate", higherBetter: false },
+  { key: "sig_acc", label: "Striking accuracy", abbr: "Str. Acc", desc: "Share of significant strikes thrown that land", kind: "pct", higherBetter: true },
+  { key: "sig_def", label: "Striking defence", abbr: "Str. Def", desc: "Share of opponents' significant strikes avoided", kind: "pct", higherBetter: true },
+  { key: "td_avg", label: "Takedowns per 15 min", abbr: "TD Avg", desc: "Takedowns landed per 15 minutes (one 3-round fight)", kind: "rate", higherBetter: true },
+  { key: "td_acc", label: "Takedown accuracy", abbr: "TD Acc", desc: "Share of takedown attempts that succeed", kind: "pct", higherBetter: true },
+  { key: "td_def", label: "Takedown defence", abbr: "TD Def", desc: "Share of opponents' takedown attempts stopped", kind: "pct", higherBetter: true },
+  { key: "sub_avg", label: "Submission attempts per 15 min", abbr: "Sub. Avg", desc: "How often the fighter goes for a submission", kind: "rate", higherBetter: true },
+  { key: "kd_per_fight", label: "Knockdowns per fight", abbr: "KD", desc: "Times an opponent is knocked down, per UFC fight", kind: "rate", higherBetter: true },
+  { key: "finish_rate", label: "Finish rate", desc: "Share of wins by KO/TKO or submission (not a decision)", kind: "pct", higherBetter: true },
+];
+
+function StatsGrid({ s, bench }: { s: FighterDetail["stats"]; bench?: FighterDetail["stat_benchmarks"] }) {
+  const fmt = (v: number | null | undefined, kind: "rate" | "pct") =>
+    v === null || v === undefined ? "—" : kind === "pct" ? pct(v, 0) : v.toFixed(2);
   return (
-    <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(130px, 1fr))", gap: 8 }}>
-      {items.map(([k, v, t]) => (
-        <div key={k} className="champ" title={t}>
-          <span className="div">{k}</span>
-          <span className="strong tabular" style={{ fontSize: 17 }}>{v}</span>
+    <>
+      <div className="stat-grid">
+        {STAT_DEFS.map((d) => {
+          const v = s[d.key];
+          const m = bench?.median?.[d.key];
+          const cmp = v === null || v === undefined || m === null || m === undefined || v === m ? null
+            : (v > m) === d.higherBetter ? "better" : "worse";
+          return (
+            <div key={d.key} className="stat-tile" title={`${d.label}${d.abbr ? ` (${d.abbr})` : ""}: ${d.desc}`}>
+              <div className="stat-label">{d.label}{d.abbr && <span className="stat-abbr">{d.abbr}</span>}</div>
+              <div className="stat-value tabular">{fmt(v, d.kind)}</div>
+              <div className="stat-desc">{d.desc}</div>
+              {m !== null && m !== undefined && (
+                <div className={`stat-bench ${cmp ?? ""}`}>
+                  UFC median {fmt(m, d.kind)}
+                  {cmp === "better" && " · better than typical"}
+                  {cmp === "worse" && " · below typical"}
+                </div>
+              )}
+            </div>
+          );
+        })}
+        <div className="stat-tile">
+          <div className="stat-label">Wins by method</div>
+          <div className="stat-value tabular">{s.ko_wins} / {s.sub_wins} / {s.dec_wins}</div>
+          <div className="stat-desc">KO/TKO / submission / decision</div>
         </div>
-      ))}
-    </div>
+      </div>
+      <p className="tiny muted" style={{ margin: "10px 0 0" }}>
+        <strong>Significant strikes</strong> (UFCStats definition): every strike thrown at distance plus the power strikes
+        in the clinch and on the ground - light pitter-patter shots are not counted.
+        {bench ? ` "UFC median" is the middle value of the ${bench.n_fighters.toLocaleString()} fighters with at least ${bench.min_fights} UFC fights.` : ""}
+      </p>
+    </>
   );
 }
 
@@ -304,7 +335,7 @@ export function FighterProfile() {
           </Card>
           <div className="span-2">
             <Card title="Career statistics" sub="UFC bouts">
-              <StatsGrid s={d.stats} />
+              <StatsGrid s={d.stats} bench={d.stat_benchmarks} />
             </Card>
           </div>
         </div>

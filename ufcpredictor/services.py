@@ -205,6 +205,50 @@ def all_fighters() -> list[dict[str, Any]]:
     return _clean(out)
 
 
+def career_stats(last) -> dict[str, Any]:
+    """Career rates from a fighter's latest cumulative history row (None row -> empty stats)."""
+    def rate(a, b):
+        return None if not b else round(a / b, 3)
+
+    mins = float(last["stat_time_sec"]) / 60 if last is not None and last["stat_time_sec"] else 0.0
+    return {
+        "slpm": rate(float(last["sig_l"]), mins) if last is not None else None,
+        "sapm": rate(float(last["sig_abs"]), mins) if last is not None else None,
+        "sig_acc": rate(float(last["sig_l"]), float(last["sig_a"])) if last is not None else None,
+        "sig_def": (None if last is None or not last["opp_sig_a"] else round(1 - float(last["sig_abs"]) / float(last["opp_sig_a"]), 3)),
+        "td_avg": None if last is None or not mins else round(float(last["td_l"]) / mins * 15, 2),
+        "td_acc": rate(float(last["td_l"]), float(last["td_a"])) if last is not None else None,
+        "td_def": (None if last is None or not last["opp_td_a"] else round(1 - float(last["opp_td_l"]) / float(last["opp_td_a"]), 3)),
+        "sub_avg": None if last is None or not mins else round(float(last["sub_att"]) / mins * 15, 2),
+        "kd_per_fight": rate(float(last["kd"]), float(last["n_fights"])) if last is not None else None,
+        "finish_rate": rate(float(last["ko_wins"] + last["sub_wins"]), float(last["wins"])) if last is not None else None,
+        "ko_wins": int(last["ko_wins"]) if last is not None else 0, "sub_wins": int(last["sub_wins"]) if last is not None else 0,
+        "dec_wins": int(last["dec_wins"]) if last is not None else 0,
+    }
+
+
+BENCHMARK_MIN_FIGHTS = 5
+_BENCH: dict[int, dict] = {}
+
+
+def stat_benchmarks(ctx) -> dict[str, Any]:
+    """UFC medians of the career stats over fighters with >= BENCHMARK_MIN_FIGHTS UFC bouts (context for a
+    profile's numbers). Cached per history object."""
+    key = id(ctx.history)
+    if key not in _BENCH:
+        fb = ctx.history.fb
+        last = fb.sort_values("date").groupby("fighter_id").tail(1)
+        last = last[last["n_fights"] >= BENCHMARK_MIN_FIGHTS]
+        rows = [career_stats(r) for _, r in last.iterrows()]
+        med = {}
+        for k in ("slpm", "sapm", "sig_acc", "sig_def", "td_avg", "td_acc", "td_def", "sub_avg", "kd_per_fight", "finish_rate"):
+            vals = sorted(v[k] for v in rows if v[k] is not None and v[k] == v[k])
+            med[k] = round(float(vals[len(vals) // 2]), 3) if vals else None
+        _BENCH.clear()
+        _BENCH[key] = {"median": med, "n_fighters": len(rows), "min_fights": BENCHMARK_MIN_FIGHTS}
+    return _BENCH[key]
+
+
 def fighter_profile(fid: str) -> dict[str, Any] | None:
     from .predict import current_frame, fighter_summary, known_bookings, live_context
 
@@ -238,25 +282,7 @@ def fighter_profile(fid: str) -> dict[str, Any] | None:
            WHERE e.fighter_id=? AND e.division NOT LIKE 'media:%' AND e.division NOT LIKE '%P4P' AND s.source='wikipedia' ORDER BY s.published_at""", (fid,))
     rank_hist = [{"date": r["date"][:10], "division": r["division"], "rank": r["rank"]} for r in rank_hist]
     last = mine.iloc[-1] if len(mine) else None
-
-    def rate(a, b):
-        return None if not b else round(a / b, 3)
-
-    mins = float(last["stat_time_sec"]) / 60 if last is not None and last["stat_time_sec"] else 0.0
-    stats = {
-        "slpm": rate(float(last["sig_l"]), mins) if last is not None else None,
-        "sapm": rate(float(last["sig_abs"]), mins) if last is not None else None,
-        "sig_acc": rate(float(last["sig_l"]), float(last["sig_a"])) if last is not None else None,
-        "sig_def": (None if last is None or not last["opp_sig_a"] else round(1 - float(last["sig_abs"]) / float(last["opp_sig_a"]), 3)),
-        "td_avg": None if last is None or not mins else round(float(last["td_l"]) / mins * 15, 2),
-        "td_acc": rate(float(last["td_l"]), float(last["td_a"])) if last is not None else None,
-        "td_def": (None if last is None or not last["opp_td_a"] else round(1 - float(last["opp_td_l"]) / float(last["opp_td_a"]), 3)),
-        "sub_avg": None if last is None or not mins else round(float(last["sub_att"]) / mins * 15, 2),
-        "kd_per_fight": rate(float(last["kd"]), float(last["n_fights"])) if last is not None else None,
-        "finish_rate": rate(float(last["ko_wins"] + last["sub_wins"]), float(last["wins"])) if last is not None else None,
-        "ko_wins": int(last["ko_wins"]) if last is not None else 0, "sub_wins": int(last["sub_wins"]) if last is not None else 0,
-        "dec_wins": int(last["dec_wins"]) if last is not None else 0,
-    }
+    stats = career_stats(last)
     # championship reigns from title-bout results (interim reigns end at the next undisputed title fight)
     from .reigns import title_reigns
 
@@ -276,6 +302,7 @@ def fighter_profile(fid: str) -> dict[str, Any] | None:
                 "nickname": f["nickname"], "nationality_source": f["nationality_source"]},
         "fights": list(reversed(fights)), "elo_history": elo_hist, "rank_history": rank_hist, "stats": stats,
         "trend": trend, "headlining": head, "pageviews": ctx.pop.monthly(fid),
+        "stat_benchmarks": stat_benchmarks(ctx),
     })
 
 

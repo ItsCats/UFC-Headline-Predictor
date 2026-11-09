@@ -44,6 +44,17 @@ export function pWithin(x: { p_within: Record<string, number> }, h: number): num
 
 const yearsLabel = (h: number) => `${h} year${h === 1 ? "" : "s"}`;
 
+/** The date a horizon ends: forecast date + h years, e.g. "Nov 2029" (short: "Nov '29"). */
+function byDate(asOf: string | null | undefined, h: number, short = false): string {
+  const base = asOf ? new Date(`${asOf.slice(0, 10)}T00:00:00`) : new Date();
+  if (Number.isNaN(base.getTime())) return `${h} yr${h === 1 ? "" : "s"}`;
+  base.setFullYear(base.getFullYear() + h);
+  const m = base.toLocaleString("en-US", { month: "short" });
+  return short ? `${m} '${String(base.getFullYear()).slice(2)}` : `${m} ${base.getFullYear()}`;
+}
+
+const P_MEANING = "chance of winning a UFC title (undisputed or interim) at least once between now and that date - not the chance of holding it for that long";
+
 /** Bar scale shared by every bar on the page: the largest 10-year probability, rounded up to 5 points. */
 function barScale(d: ChampionForecastResponse): number {
   const all = [
@@ -93,17 +104,40 @@ function PCell({ p, scale, color }: { p: number | null; scale: number; color?: s
   );
 }
 
-function BarLegend({ scale }: { scale: number }) {
+function BarLegend({ scale, asOf }: { scale: number; asOf?: string | null }) {
   return (
     <div className="legend" style={{ marginBottom: 0 }}>
-      <span className="legend-item"><span className="legend-swatch" style={{ background: "var(--accent)" }} /> Title within 3 years</span>
-      <span className="legend-item"><span className="legend-swatch" style={{ background: LONG_BAR }} /> Title within 10 years</span>
+      <span className="legend-item" title={`Red bar: ${P_MEANING}`}><span className="legend-swatch" style={{ background: "var(--accent)" }} /> Wins a title by {byDate(asOf, 3)}</span>
+      <span className="legend-item" title={`Black bar: ${P_MEANING}`}><span className="legend-swatch" style={{ background: LONG_BAR }} /> Wins a title by {byDate(asOf, 10)}</span>
       <span className="legend-item muted">Full bar = {pct(scale, 0)}</span>
     </div>
   );
 }
 
 // ------------------------------------------------------------------------------------------------ reliability
+
+/** Plain-language explanation of what a percentage means, with a worked example from the data. */
+function ReadingGuide({ d }: { d: ChampionForecastResponse }) {
+  const ex = [...d.fighters].filter((f) => pWithin(f, 3) !== null).sort((a, b) => (pWithin(b, 3) ?? 0) - (pWithin(a, 3) ?? 0))[0];
+  return (
+    <div className="card reading-guide">
+      <div className="eyebrow">How to read the percentages</div>
+      <p style={{ margin: "6px 0 0" }}>
+        Every number is the <strong>chance that the fighter wins a UFC title at least once</strong> (undisputed or interim)
+        at any point <strong>between today and the date shown</strong>.
+        {ex && (
+          <> For example, <strong>{ex.name} {prob(pWithin(ex, 3))} by {byDate(d.as_of, 3)}</strong> means: a {prob(pWithin(ex, 3))} chance
+          that {ex.name} becomes champion at some point in the next 3 years.</>
+        )}
+      </p>
+      <ul className="small secondary" style={{ margin: "8px 0 0", paddingLeft: 18 }}>
+        <li>It is <strong>not</strong> the chance of holding the belt for that long, and <strong>not</strong> the chance of winning it exactly in that year.</li>
+        <li>The later date always shows a higher or equal number, because it includes everything in the earlier one plus more time.</li>
+        <li><strong>Most likely year</strong> is the single year in which the first title win is most likely; click a fighter in the tables for the year-by-year chances.</li>
+      </ul>
+    </div>
+  );
+}
 
 function ReliabilityStrip({ d }: { d: ChampionForecastResponse }) {
   const byH = new Map(d.evaluation.map((e) => [e.horizon_years, e]));
@@ -179,7 +213,7 @@ function TitleFightNote({ t }: { t?: BookedTitleFight | null }) {
   );
 }
 
-function RaceCard({ race, champId, scale }: { race: DivisionRace; champId: string | null; scale: number }) {
+function RaceCard({ race, champId, scale, asOf }: { race: DivisionRace; champId: string | null; scale: number; asOf?: string | null }) {
   const [all, setAll] = useState(() => typeof window === "undefined" || window.innerWidth >= 760);
   const shown = all ? race.contenders : race.contenders.slice(0, RACE_ROWS_NARROW);
   return (
@@ -212,16 +246,16 @@ function RaceCard({ race, champId, scale }: { race: DivisionRace; champId: strin
                       <span className="strong ellipsis"><FighterLink id={c.fighter_id} name={c.name} /></span>
                       {c.group === "prospect" && <Badge tone="outline" title="Five or fewer UFC fights">Prospect</Badge>}
                     </span>
-                    <span className="tiny secondary nowrap" title="Most likely year of the title win">
-                      {c.most_likely_year ? <>likely <strong>{c.most_likely_year}</strong></> : "—"}
+                    <span className="tiny secondary nowrap" title="The single most likely year of the first title win">
+                      {c.most_likely_year ? <>most likely <strong>{c.most_likely_year}</strong></> : "—"}
                     </span>
                   </div>
                   <TitleFightNote t={c.title_fight} />
                   <div className="race-bars">
-                    <span className="lbl">3 yrs</span>
+                    <span className="lbl" title={`By ${byDate(asOf, 3)}: ${P_MEANING}`}>by {byDate(asOf, 3, true)}</span>
                     {p3 === null ? <span /> : <ProbBar p={p3} scaleMax={scale} />}
                     <span className="val">{prob(p3)}</span>
-                    <span className="lbl">10 yrs</span>
+                    <span className="lbl" title={`By ${byDate(asOf, 10)}: ${P_MEANING}`}>by {byDate(asOf, 10, true)}</span>
                     {p10 === null ? <span /> : <ProbBar p={p10} scaleMax={scale} color={LONG_BAR} />}
                     <span className="val">{prob(p10)}</span>
                   </div>
@@ -248,7 +282,7 @@ function RacesTab({ d, scale }: { d: ChampionForecastResponse; scale: number }) 
     <div className="stack" style={{ gap: 14 }}>
       <div className="spread small secondary">
         <span>Each division's current champion and the fighters most likely to win its title next.</span>
-        <BarLegend scale={scale} />
+        <BarLegend scale={scale} asOf={d.as_of} />
       </div>
       <div className="race-grid">
         {races.map((r) => {
@@ -256,7 +290,7 @@ function RacesTab({ d, scale }: { d: ChampionForecastResponse; scale: number }) 
           const champ = champIds.get(r.division);
           const name = r.current_champion ?? champ?.name ?? null;
           const id = champ && name && foldText(champ.name) === foldText(name) ? champ.fighter_id : null;
-          return <RaceCard key={r.division} race={{ ...r, current_champion: name }} champId={id} scale={scale} />;
+          return <RaceCard key={r.division} race={{ ...r, current_champion: name }} champId={id} scale={scale} asOf={d.as_of} />;
         })}
       </div>
     </div>
@@ -265,7 +299,7 @@ function RacesTab({ d, scale }: { d: ChampionForecastResponse; scale: number }) 
 
 // ------------------------------------------------------------------------------------------------ fighter tables
 
-function YearChart({ f, years, horizons }: { f: ForecastFighter; years: number[]; horizons: number[] }) {
+function YearChart({ f, years, horizons, asOf }: { f: ForecastFighter; years: number[]; horizons: number[]; asOf?: string | null }) {
   const c = useChartColors();
   const axis = useAxisProps();
   const data = years.map((y) => ({ year: String(y), p: f.p_by_year[String(y)] ?? null }));
@@ -279,7 +313,7 @@ function YearChart({ f, years, horizons }: { f: ForecastFighter; years: number[]
   return (
     <div className="fc-detail">
       <div style={{ minWidth: 0 }}>
-        <div className="eyebrow" style={{ marginBottom: 6 }}>Chance the title win comes in each year</div>
+        <div className="eyebrow" style={{ marginBottom: 6 }}>Chance the first title win comes in each year</div>
         {data.every((r) => r.p === null) ? (
           <div className="small muted">No year-by-year forecast for this fighter.</div>
         ) : (
@@ -304,11 +338,11 @@ function YearChart({ f, years, horizons }: { f: ForecastFighter; years: number[]
         </div>
       </div>
       <div style={{ minWidth: 0 }}>
-        <div className="eyebrow" style={{ marginBottom: 6 }}>Title within</div>
+        <div className="eyebrow" style={{ marginBottom: 6 }}>Wins a title at least once by</div>
         <dl className="kv" style={{ marginTop: 0 }}>
           {horizons.map((h) => (
             <div key={h} style={{ display: "contents" }}>
-              <dt>{yearsLabel(h)}</dt>
+              <dt>{byDate(asOf, h)} <span className="muted">({yearsLabel(h)})</span></dt>
               <dd className="tabular strong">{prob(pWithin(f, h))}</dd>
             </div>
           ))}
@@ -379,14 +413,14 @@ function FighterTable({ rows, d, scale, q, division, empty }: {
       render: (f) => <RankBadge rank={f.rank} />,
     },
     { key: "origin", header: "Origin", title: "Dana White's Contender Series / The Ultimate Fighter", render: (f) => <OriginBadges origin={f.origin} /> },
-    { key: "p3", header: "Within 3 yrs", numeric: true, title: "P(wins a UFC title within 3 years)", sortValue: (f) => pWithin(f, 3), render: (f) => <PCell p={pWithin(f, 3)} scale={scale} /> },
-    { key: "p5", header: "Within 5 yrs", numeric: true, title: "P(wins a UFC title within 5 years)", sortValue: (f) => pWithin(f, 5), render: (f) => <PCell p={pWithin(f, 5)} scale={scale} color={LONG_BAR} /> },
-    { key: "p10", header: "Within 10 yrs", numeric: true, title: "P(wins a UFC title within 10 years)", sortValue: (f) => pWithin(f, 10), render: (f) => <PCell p={pWithin(f, 10)} scale={scale} color={LONG_BAR} /> },
+    { key: "p3", header: `Title by ${byDate(d.as_of, 3, true)}`, numeric: true, title: `By ${byDate(d.as_of, 3)} (3 years): ${P_MEANING}`, sortValue: (f) => pWithin(f, 3), render: (f) => <PCell p={pWithin(f, 3)} scale={scale} /> },
+    { key: "p5", header: `Title by ${byDate(d.as_of, 5, true)}`, numeric: true, title: `By ${byDate(d.as_of, 5)} (5 years): ${P_MEANING}`, sortValue: (f) => pWithin(f, 5), render: (f) => <PCell p={pWithin(f, 5)} scale={scale} color={LONG_BAR} /> },
+    { key: "p10", header: `Title by ${byDate(d.as_of, 10, true)}`, numeric: true, title: `By ${byDate(d.as_of, 10)} (10 years): ${P_MEANING}`, sortValue: (f) => pWithin(f, 10), render: (f) => <PCell p={pWithin(f, 10)} scale={scale} color={LONG_BAR} /> },
     {
       key: "year",
-      header: "Likely",
+      header: "Most likely year",
       numeric: true,
-      title: "Most likely year of the title win (blank when the 10-year chance is small)",
+      title: "The single most likely year of the first title win (blank when the 10-year chance is small)",
       sortValue: (f) => f.most_likely_year,
       render: (f) => (f.most_likely_year ? <span className="strong">{f.most_likely_year}</span> : <span className="muted">—</span>),
     },
@@ -406,7 +440,7 @@ function FighterTable({ rows, d, scale, q, division, empty }: {
         initialSort={{ key: "p10", dir: "desc" }}
         onRowClick={(f) => toggle(f.fighter_id)}
         rowClassName={(f) => (open === f.fighter_id ? "selected" : undefined)}
-        expandedRow={(f) => (open === f.fighter_id ? <YearChart f={f} years={d.years} horizons={d.horizons} /> : null)}
+        expandedRow={(f) => (open === f.fighter_id ? <YearChart f={f} years={d.years} horizons={d.horizons} asOf={d.as_of} /> : null)}
         limit={showAll ? undefined : PAGE_ROWS}
         empty={<EmptyState title="No fighters match">{empty}</EmptyState>}
         columns={columns}
@@ -582,6 +616,7 @@ export function FutureChampions() {
               {d.years.length > 0 && <> · covers {d.years[0]}–{d.years[d.years.length - 1]}</>}
             </div>
           )}
+          <ReadingGuide d={d} />
           <ReliabilityStrip d={d} />
           <div>
             <Tabs label="Forecast views" tabs={[...TABS]} value={tab} onChange={(k) => setParams(k === "races" ? {} : { tab: k }, { replace: true })} />
