@@ -5,7 +5,7 @@ import { Async, SkeletonCard } from "../../components/States";
 import { num, pct } from "../../lib/format";
 import { useChartColors } from "../../lib/theme";
 import { ResponseMeta } from "./shared";
-import { arr, chg, Explain, HBars, Kpis, Lines, Pick, pp, Table, useDeep, useDeepFilters, VBars, type Fmt, type Row } from "./deep";
+import { arr, chg, Explain, fmtv, HBars, Kpis, Lines, Pick, pp, Table, useDeep, useDeepFilters, VBars, type Fmt, type Row } from "./deep";
 
 type M = "sig_per_min" | "sig_accuracy" | "td_accuracy" | "td_attempts_per_15" | "kd_per_15" | "ctrl_share" | "head_share" | "leg_share";
 const METRICS: { key: M; label: string; fmt: Fmt }[] = [
@@ -89,14 +89,15 @@ export function RoundsTab() {
                 </Card>
                 {e && l && (
                   <Card title="Championship rounds" sub="5-round decisions: rounds 4-5 vs rounds 1-3 (per fighter)">
-                    <Table rows={[{ k: "Rounds 1-3", ...e }, { k: "Rounds 4-5", ...l }]} specs={[
-                      { key: "k", header: "" },
-                      { key: "sig_per_min", header: "Sig/min", fmt: "dec2" },
-                      { key: "sig_accuracy", header: "Accuracy", fmt: "pct" },
-                      { key: "td_accuracy", header: "TD acc.", fmt: "pct" },
-                      { key: "kd_per_15", header: "KD/15", fmt: "dec3" },
-                      { key: "ctrl_share", header: "Control", fmt: "pct" },
-                      { key: "head_share", header: "Head", fmt: "pct" },
+                    <Table rows={([["sig_per_min", "Sig. strikes / min", "dec2"], ["sig_attempted_per_min", "Sig. attempts / min", "dec2"], ["sig_accuracy", "Accuracy", "pct"],
+                      ["head_share", "Head-strike share", "pct"], ["td_attempts_per_15", "TD attempts / 15", "dec2"], ["td_accuracy", "TD accuracy", "pct"],
+                      ["kd_per_15", "Knockdowns / 15", "dec3"], ["ctrl_share", "Control share", "pct"]] as [string, string, Fmt][]).map(([k, label, fm]) => ({
+                      metric: label, early: fmtv(e[k], fm), late: fmtv(l[k], fm), change: rel(l[k], e[k]),
+                    }))} specs={[
+                      { key: "metric", header: "Per fighter" },
+                      { key: "early", header: "Rounds 1-3" },
+                      { key: "late", header: "Rounds 4-5", strong: true },
+                      { key: "change", header: "Change", fmt: "chg" },
                     ]} />
                     <Explain>{num(e.bouts)} five-round decisions with round data. Rounds 4-5 vs 1-3: sig. strike output {chg(rel(l.sig_per_min, e.sig_per_min))}, knockdown rate {chg(rel(l.kd_per_15, e.kd_per_15))}, takedown accuracy {pp(l.td_accuracy - e.td_accuracy)}.</Explain>
                   </Card>
@@ -104,8 +105,8 @@ export function RoundsTab() {
               </div>
               <div className="grid grid-2">
                 {late && (
-                  <Card title="Late finishes" sub={`${num(late.n)} finishes by minute of the round`}>
-                    <VBars data={arr(late.by_minute).map((r) => ({ ...r, label: `Min ${r.minute}` }))} xKey="label" fmt="pct" refValue={0.2} refLabel="uniform"
+                  <Card title="Late finishes" sub={`${num(late.n)} finishes by minute of the round · dashed line = uniform spread (20%)`}>
+                    <VBars data={arr(late.by_minute).map((r) => ({ ...r, label: `Min ${r.minute}` }))} xKey="label" fmt="pct" refValue={0.2}
                       series={[{ key: "share", label: "Share of finishes", color: c.series[0] }]} extra={(r) => `${num(r.finishes)} finishes`} />
                     <Explain>{num(late.last_10_seconds)} finishes ({pct(late.last_10_seconds_share)}) came in the last 10 seconds of a round (uniform: 3.3%); {num(late.at_bell)} were recorded at exactly 5:00 (mostly stoppages between rounds).</Explain>
                   </Card>
@@ -126,7 +127,7 @@ export function RoundsTab() {
                 )}
               </div>
               <Card title="Fight time by division">
-                <div className="grid grid-2">
+                <div className="stack" style={{ gap: 12 }}>
                   <HBars rows={ft.filter((r) => r.division !== "All").sort((a, b) => a.avg_minutes - b.avg_minutes)} labelKey="division" valueKey="avg_minutes" valueLabel="Avg minutes" fmt="dec2"
                     refValue={all?.avg_minutes} refLabel="all" extra={(r) => `${num(r.bouts)} bouts · ${pct(r.distance_share)} went the distance`} />
                   <Table rows={ft} specs={[

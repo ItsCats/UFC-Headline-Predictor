@@ -47,7 +47,7 @@ export function JudgingTab() {
                     refValue={all?.split_share} refLabel="all" extra={(r) => `${num(r.split)} of ${num(r.decisions)} decisions`} />
                 </Card>
                 <Card title="Close decisions over time" sub="Years with ≥ 20 decisions">
-                  <Lines data={years} xKey="year" fmt="pct" domain={[0, 0.6]} series={[{ key: "split_share", label: "Split share", color: c.series[0] }, { key: "decision_share", label: "Bouts going to the judges", color: c.series[1] }]}
+                  <Lines data={years} xKey="year" fmt="pct" domain={[0, "auto"]} series={[{ key: "split_share", label: "Split share", color: c.series[0] }, { key: "decision_share", label: "Bouts going to the judges", color: c.series[1] }]}
                     extra={(r) => `${num(r.decisions)} decisions`} />
                 </Card>
               </div>
@@ -61,7 +61,7 @@ export function JudgingTab() {
                 <>
                   <div className="grid grid-2">
                     <Card title="Elo calibration" sub="Favourite's Elo win probability vs how often favourites actually won">
-                      <VBars data={arr(elo.calibration)} xKey="bucket" fmt="pct" domain={[0.4, 0.9]}
+                      <VBars data={arr(elo.calibration)} xKey="bucket" fmt="pct"
                         series={[{ key: "expected", label: "Expected", color: c.series[2] }, { key: "actual", label: "Actual", color: c.series[0] }]}
                         extra={(r) => `${num(r.n)} bouts`} />
                       <Explain>Elo ratings stand in for betting odds, which are not in the database. Both fighters need at least one earlier UFC bout.</Explain>

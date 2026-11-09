@@ -64,7 +64,7 @@ export function EventsTab() {
               <Card title="UFC Apex vs arenas" sub="Las Vegas Fight Nights since mid-2020 (smaller cage, no or small crowd) vs everything else" flush>
                 <Table rows={apex} specs={[{ key: "group", header: "Venue group", strong: true }, ...GROUP_SPECS, ...R3_SPECS]} />
               </Card>
-              <div className="grid grid-2">
+              <div className="stack">
                 <Card title="Altitude" sub="Host-city elevation tiers" flush>
                   <Table rows={alt} specs={[{ key: "group", header: "Elevation", strong: true }, ...GROUP_SPECS.filter((s) => ["bouts", "events", "finish_rate", "ko_tko_rate", "avg_fight_minutes", "sig_strikes_landed_per_min", "underdog_win_rate"].includes(s.key)), ...R3_SPECS]} />
                 </Card>
@@ -81,7 +81,7 @@ export function EventsTab() {
               </div>
               <div className="grid grid-2">
                 <Card title="Turnaround time" sub="Days since the fighter's previous UFC bout">
-                  <VBars data={arr(d.turnaround)} xKey="gap" fmt="pct" domain={[0.3, 0.6]} refValue={0.5}
+                  <VBars data={arr(d.turnaround).map((r) => ({ ...r, gap: String(r.gap).replace(" months", " mo") }))} xKey="gap" fmt="pct" refValue={0.5}
                     series={[{ key: "win_rate", label: "Win %", color: c.series[0] }, { key: "elo_expected", label: "Elo-expected", color: c.series[2] }]}
                     extra={(r) => `${num(r.n)} bouts · ${pp(r.vs_elo)} vs Elo · median ${num(r.median_days)} days`} />
                 </Card>
@@ -94,7 +94,7 @@ export function EventsTab() {
                 <Table rows={arr(d.event_types)} specs={[{ key: "group", header: "Type", strong: true }, ...GROUP_SPECS]} />
               </Card>
               {rm && rm.summary && (
-                <div className="grid grid-2">
+                <div className="stack">
                   <Card title="Rematches" sub={`${num(rm.rematch_bouts)} rematch bouts · finish rate ${pct(rm.rematch_finish_rate)} (all bouts ${pct(rm.overall_finish_rate)})`}>
                     <Table rows={[
                       { k: rm.summary.label, ...rm.summary },

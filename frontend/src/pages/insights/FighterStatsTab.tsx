@@ -53,7 +53,7 @@ export function FighterStatsTab() {
                       { label: "Qualified fighters", value: num(m.qualified) },
                       { label: "Median fighter", value: `${fmtv(m.median, fmt)}${unit}` },
                     ]} />
-                    <div className="grid grid-2 mt-8">
+                    <div className="stack mt-8" style={{ gap: 12 }}>
                       <HBars rows={leaders.slice(0, 15)} labelKey="name" valueKey="value" valueLabel={m.label} fmt={fmt} refValue={m.median} refLabel="median"
                         domain={m.format === "pct" ? [0, 1] : [0, "auto"]} extra={(r) => `${r.detail} · ${r.record}`} />
                       <Table
@@ -65,7 +65,8 @@ export function FighterStatsTab() {
                           { key: "value", header: m.label.length > 22 ? "Value" : m.label, fmt, strong: true },
                           { key: "stat_bouts", header: "Bouts", fmt: "int", title: "Bouts with statistics" },
                           { key: "record", header: "Record" },
-                          { key: "detail", header: "Sample", render: (r) => <span className="small secondary">{r.detail}</span> },
+                          { key: "minutes", header: "Minutes", fmt: "int" },
+                          { key: "detail", header: "Sample", render: (r) => <span className="small secondary" style={{ display: "inline-block", minWidth: 260 }}>{r.detail}</span> },
                         ]}
                       />
                     </div>

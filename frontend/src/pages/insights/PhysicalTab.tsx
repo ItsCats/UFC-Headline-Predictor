@@ -32,7 +32,7 @@ export function PhysicalTab() {
           const sp = arr(stance.matchups).find((r) => r.stance === "Southpaw");
           const old = curve.find((r) => r.age === "39+");
           const brackets = (Array.isArray(d.age_brackets) ? d.age_brackets : []) as string[];
-          const byDiv = arr(d.age_by_division);
+          const byDiv = arr(d.age_by_division).filter((r) => !/Catch|Open/.test(r.division) && Object.values(r.cells ?? {}).some((x) => (x as Row)?.win_rate != null));
           return (
             <ResponseMeta data={d}>
               <Kpis items={[
@@ -45,7 +45,7 @@ export function PhysicalTab() {
               ]} />
               <div className="grid grid-2">
                 <Card title="Reach vs height advantage" sub="Win % of the fighter with the advantage, by size">
-                  <VBars data={bins} xKey="advantage" fmt="pct" domain={[0.4, 0.65]} refValue={0.5}
+                  <VBars data={bins} xKey="advantage" fmt="pct" refValue={0.5}
                     series={[{ key: "reach", label: "Longer reach", color: c.series[0] }, { key: "height", label: "Taller", color: c.series[1] }]}
                     extra={(r) => `${num(r.reach_n)} reach bouts · ${num(r.height_n)} height bouts`} />
                   <Table rows={[
@@ -61,7 +61,7 @@ export function PhysicalTab() {
                   <Explain>r = Pearson correlation of the inch difference with winning (1/0) and with the strike differential per minute (0 = no relation). "Other equal" isolates each measurement: reach advantage with heights within an inch, and vice versa.</Explain>
                 </Card>
                 <Card title="Age curve" sub="Win % by age at the bout vs what Elo expected">
-                  <VBars data={curve} xKey="age" fmt="pct" domain={[0.3, 0.65]} refValue={0.5}
+                  <VBars data={curve} xKey="age" fmt="pct" refValue={0.5}
                     series={[{ key: "win_rate", label: "Win %", color: c.series[0] }, { key: "elo_expected", label: "Elo-expected", color: c.series[2] }]}
                     extra={(r) => `${num(r.n)} bouts · ${pp(r.vs_elo)} vs Elo`} />
                   <Table rows={curve} specs={[{ key: "age", header: "Age" }, ...WL_SPECS]} />

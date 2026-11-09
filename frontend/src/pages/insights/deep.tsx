@@ -134,8 +134,7 @@ export function Table({ rows, specs, rowKey, initialSort, maxHeight = 520, limit
 /** Standard win-loss columns produced by the backend's W-L summaries. */
 export const WL_SPECS: Spec[] = [
   { key: "n", header: "Bouts", fmt: "int", title: "Decisive bouts in the group" },
-  { key: "wins", header: "W", fmt: "int" },
-  { key: "losses", header: "L", fmt: "int" },
+  { key: "wins", header: "W-L", fmt: "int", render: (r) => <span className="nowrap">{isNum(r.wins) ? `${num(r.wins)}-${num(r.losses)}` : "—"}</span> },
   { key: "win_rate", header: "Win %", fmt: "pct", strong: true },
   { key: "elo_expected", header: "Elo exp.", fmt: "pct", title: "Mean pre-fight Elo win probability" },
   { key: "vs_elo", header: "vs Elo", fmt: "pp", title: "Win rate minus Elo-expected win rate (percentage points)" },
@@ -169,10 +168,29 @@ const narrowScreen = () => typeof window !== "undefined" && window.innerWidth < 
 
 // ------------------------------------------------------------------------------------------------ charts
 
+type Dom = [number | "auto" | "dataMin", number | "auto" | "dataMax"];
+
+/** Round axis bounds to a "nice" step (1, 2, 2.5, 5 x 10^k) so percentage ticks read 0%, 5%, 10% ... */
+function niceAxis(values: number[], domain: Dom | undefined, fallbackLo: number | "auto"): { domain: [number, number]; ticks: number[] } | { domain: Dom; ticks?: undefined } {
+  const v = values.filter(isNum);
+  if (v.length === 0) return { domain: domain ?? [fallbackLo === "auto" ? "auto" : fallbackLo, "auto"] };
+  const lo0 = domain && isNum(domain[0]) ? domain[0] : fallbackLo === "auto" ? Math.min(...v) : Math.min(fallbackLo, ...v);
+  const hi0 = domain && isNum(domain[1]) ? domain[1] : Math.max(...v);
+  const span = hi0 - lo0 || Math.abs(hi0) || 1;
+  const raw = span / 4;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((x) => x >= raw) ?? 10 * mag;
+  const lo = domain && isNum(domain[0]) ? domain[0] : Math.floor(lo0 / step + 1e-9) * step;
+  const hi = domain && isNum(domain[1]) ? domain[1] : Math.ceil(hi0 / step - 1e-9) * step;
+  const ticks: number[] = [];
+  for (let t = Math.ceil(lo / step - 1e-9) * step; t <= hi + step * 1e-6; t += step) ticks.push(Number(t.toFixed(10)));
+  return { domain: [lo, hi], ticks };
+}
+
 /** Horizontal bars (one series), sorted as given. `refValue` draws a dashed reference line (e.g. 50% or the median). */
 export function HBars({ rows, labelKey, valueKey, valueLabel = "Value", fmt, refValue, refLabel, extra, height = 26, domain, labelWidth }: {
   rows: Row[]; labelKey: string; valueKey: string; valueLabel?: string; fmt: Fmt; refValue?: number | null; refLabel?: string; extra?: (r: Row) => ReactNode;
-  height?: number; domain?: [number | "auto" | "dataMin", number | "auto" | "dataMax"]; labelWidth?: number;
+  height?: number; domain?: Dom; labelWidth?: number;
 }) {
   const c = useChartColors();
   const axis = useAxisProps();
@@ -180,12 +198,13 @@ export function HBars({ rows, labelKey, valueKey, valueLabel = "Value", fmt, ref
   if (data.length === 0) return <EmptyState title="No values to chart" />;
   const narrow = narrowScreen();
   const lw = labelWidth ?? (narrow ? 104 : 160);
+  const ax = niceAxis([...data.map((r) => r[valueKey] as number), ...(isNum(refValue) ? [refValue] : [])], domain, 0);
   return (
     <div className="chart-box" style={{ height: data.length * height + 44 }}>
       <ResponsiveContainer>
         <BarChart data={data} layout="vertical" margin={{ top: 4, right: 18, left: 4, bottom: 4 }} barCategoryGap={4}>
           <CartesianGrid horizontal={false} stroke={c.grid} />
-          <XAxis type="number" tickFormatter={(v: number) => fmtv(v, fmt === "pct" ? "pct0" : fmt)} domain={domain ?? [0, "auto"]} {...axis} />
+          <XAxis type="number" tickFormatter={(v: number) => fmtv(v, fmt === "pct" ? "pct0" : fmt)} domain={ax.domain} ticks={ax.ticks} {...axis} />
           <YAxis type="category" dataKey={labelKey} width={lw} interval={0} {...axis} tick={{ ...axis.tick, fill: c.text }}
             tickFormatter={(v: string) => (narrow && v.length > 15 ? `${v.slice(0, 14)}…` : v)} />
           <Tooltip cursor={{ fill: c.grid, opacity: 0.5 }} content={<ThemedTooltip fmt={(v) => fmtv(v, fmt)} extra={extra} />} />
@@ -200,12 +219,16 @@ export function HBars({ rows, labelKey, valueKey, valueLabel = "Value", fmt, ref
 /** Vertical grouped bars over categories; `series` from the fixed palette order. */
 export function VBars({ data, xKey, series, fmt, refValue, refLabel, height = 250, extra, domain, stacked }: {
   data: Row[]; xKey: string; series: SeriesSpec[]; fmt: Fmt; refValue?: number | null; refLabel?: string; height?: number;
-  extra?: (r: Row) => ReactNode; domain?: [number | "auto" | "dataMin", number | "auto" | "dataMax"]; stacked?: boolean;
+  extra?: (r: Row) => ReactNode; domain?: Dom; stacked?: boolean;
 }) {
   const c = useChartColors();
   const axis = useAxisProps();
   const present = series.filter((s) => data.some((r) => isNum(r[s.key])));
   if (present.length === 0) return <EmptyState title="No values to chart" />;
+  const vals = stacked
+    ? data.map((r) => present.reduce((a, s) => a + (isNum(r[s.key]) ? r[s.key] : 0), 0))
+    : data.flatMap((r) => present.map((s) => r[s.key] as number));
+  const ax = niceAxis([...vals, ...(isNum(refValue) ? [refValue] : [])], domain, 0);
   return (
     <>
       <ChartLegend series={present} />
@@ -213,8 +236,8 @@ export function VBars({ data, xKey, series, fmt, refValue, refLabel, height = 25
         <ResponsiveContainer>
           <BarChart data={data} margin={{ top: 10, right: 12, left: 0, bottom: 0 }} barCategoryGap="22%" barGap={2}>
             <CartesianGrid vertical={false} stroke={c.grid} />
-            <XAxis dataKey={xKey} interval={0} {...axis} tick={{ ...axis.tick, fontSize: narrowScreen() ? 10 : 11.5 }} />
-            <YAxis width={48} tickFormatter={(v: number) => fmtv(v, fmt === "pct" ? "pct0" : fmt)} domain={domain ?? [0, "auto"]} {...axis} />
+            <XAxis dataKey={xKey} interval={data.length > 12 ? "preserveStartEnd" : 0} minTickGap={8} {...axis} tick={{ ...axis.tick, fontSize: narrowScreen() ? 10 : 11.5 }} />
+            <YAxis width={52} tickFormatter={(v: number) => fmtv(v, fmt === "pct" ? "pct0" : fmt)} domain={ax.domain} ticks={ax.ticks} {...axis} />
             <Tooltip cursor={{ fill: c.grid, opacity: 0.5 }} content={<ThemedTooltip fmt={(v) => fmtv(v, fmt)} extra={extra} />} />
             {isNum(refValue) && <ReferenceLine y={refValue} stroke={c.axis} strokeDasharray="4 4" label={refLabel ? { value: refLabel, position: "insideTopRight", fill: c.axis, fontSize: 11 } : undefined} />}
             {present.map((s, i) => (
@@ -236,6 +259,7 @@ export function Lines({ data, xKey, series, fmt, height = 250, domain, extra, re
   const axis = useAxisProps();
   const present = series.filter((s) => data.some((r) => isNum(r[s.key])));
   if (present.length === 0) return <EmptyState title="No values to chart" />;
+  const ax = niceAxis(data.flatMap((r) => present.map((s) => r[s.key] as number)), domain as Dom | undefined, "auto");
   return (
     <>
       <ChartLegend series={present} kind="line" />
@@ -244,7 +268,7 @@ export function Lines({ data, xKey, series, fmt, height = 250, domain, extra, re
           <LineChart data={data} margin={{ top: 10, right: 14, left: 0, bottom: 0 }}>
             <CartesianGrid vertical={false} stroke={c.grid} />
             <XAxis dataKey={xKey} minTickGap={16} {...axis} />
-            <YAxis width={48} domain={domain ?? ["auto", "auto"]} tickFormatter={(v: number) => fmtv(v, fmt === "pct" ? "pct0" : fmt)} {...axis} />
+            <YAxis width={52} domain={ax.domain} ticks={ax.ticks} tickFormatter={(v: number) => fmtv(v, fmt === "pct" ? "pct0" : fmt)} {...axis} />
             <Tooltip content={<ThemedTooltip fmt={(v) => fmtv(v, fmt)} extra={extra} />} />
             {isNum(refValue) && <ReferenceLine y={refValue} stroke={c.axis} strokeDasharray="4 4" />}
             {present.map((s) => (
@@ -313,7 +337,7 @@ export const abbrev = (s: string) => ABBREV[s] ?? s;
 export function NotAvailable({ items }: { items: string[] }) {
   if (items.length === 0) return null;
   return (
-    <details className="disclosure card">
+    <details className="disclosure card" open>
       <summary style={{ marginTop: 0, fontWeight: 650, color: "var(--text-primary)" }}>Not available from public data</summary>
       <ul className="secondary small mt-8" style={{ margin: 0, paddingLeft: 18 }}>
         {items.map((t) => <li key={t}>{t}</li>)}

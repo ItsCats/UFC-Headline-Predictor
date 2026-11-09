@@ -78,12 +78,13 @@ export function StrikingTab() {
                 <VBars data={arr((d.allocation ?? {})[dim])} xKey="bucket" fmt="pct" refValue={0.5} domain={[0, 1]}
                   series={[{ key: "win_rate", label: "Win %", color: c.series[0] }, { key: "ko_win_rate", label: "KO/TKO-win %", color: c.series[1] }]}
                   extra={(r) => `${num(r.n)} appearances · ${pp(r.vs_elo)} vs Elo`} />
-                <Explain>Correlation, not causation: fighters who are winning land more ground strikes, and fighters who are losing on the feet often fall back on leg kicks.</Explain>
+                <Explain>Correlation, not causation: the mix reflects how a bout is going as much as a plan - e.g. a fighter on top in a winning position lands many ground strikes.</Explain>
               </Card>
               {leg && (
                 <Card title="Leg-kick accumulation" sub="Leg strikes landed in rounds 1-2 vs the opponent's round-3 output (bouts reaching round 3)">
-                  <div className="grid grid-2">
-                    <VBars data={arr(leg.buckets)} xKey="bucket" fmt="chg" refValue={leg.baseline?.opp_r3_vs_r1} refLabel="all bouts" domain={["auto", "auto"]}
+                  <div className="stack" style={{ gap: 12 }}>
+                    <VBars data={arr(leg.buckets)} xKey="bucket" fmt="chg" refValue={leg.baseline?.opp_r3_vs_r1} refLabel="all bouts"
+                      domain={[Math.min(0, ...arr(leg.buckets).map((r) => (typeof r.opp_r3_vs_r1 === "number" ? r.opp_r3_vs_r1 : 0))), "auto"]}
                       series={[{ key: "opp_r3_vs_r1", label: "Opponent R3 vs R1 output", color: c.series[0] }]}
                       extra={(r) => `${num(r.n)} fighters · opp. ${num(r.opp_r1_per_min, 2)} → ${num(r.opp_r3_per_min, 2)} sig/min · win ${pct(r.win_rate)}`} />
                     <Table rows={[...arr(leg.buckets), leg.baseline].filter(Boolean)} specs={[
@@ -117,7 +118,7 @@ export function StrikingTab() {
               {years.length > 1 && (
                 <div className="grid grid-2">
                   <Card title="Accuracy and pace by year">
-                    <Lines data={years} xKey="year" fmt="pct" domain={[0.3, 0.6]} series={[{ key: "sig_accuracy", label: "Sig. strike accuracy", color: c.series[0] }]} extra={(r) => `${num(r.sig_per_min, 2)} sig/min · ${num(r.bouts)} bouts`} />
+                    <Lines data={years} xKey="year" fmt="pct" domain={[0.3, 0.7]} series={[{ key: "sig_accuracy", label: "Sig. strike accuracy", color: c.series[0] }]} extra={(r) => `${num(r.sig_per_min, 2)} sig/min · ${num(r.bouts)} bouts`} />
                   </Card>
                   <Card title="Target mix by year" sub="Share of landed significant strikes">
                     <Lines data={years} xKey="year" fmt="pct" domain={[0, 1]} series={[{ key: "head_share", label: "Head", color: c.series[0] }, { key: "body_share", label: "Body", color: c.series[1] }, { key: "leg_share", label: "Leg", color: c.series[3] }]} />

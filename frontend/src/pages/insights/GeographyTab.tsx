@@ -19,8 +19,9 @@ const METRICS: { key: Metric; label: string; fmt: Fmt; asc?: boolean; min?: (r: 
 ];
 
 const COUNTRY_SPECS: Spec[] = [
-  { key: "country", header: "Country", strong: true },
-  { key: "region", header: "Region" },
+  { key: "country", header: "Country", render: (r) => (
+    <span className="stack" style={{ gap: 0 }}><span className="strong nowrap">{r.country}</span><span className="tiny muted nowrap">{r.region ?? ""}</span></span>
+  ) },
   { key: "fighters", header: "Fighters", fmt: "int" },
   { key: "bouts", header: "Bouts", fmt: "int" },
   { key: "win_rate", header: "Win %", fmt: "pct" },
@@ -89,7 +90,7 @@ export function GeographyTab() {
               <Card title="Regions" sub="Same metrics per region (country grouping used across the app)" flush>
                 <Table rows={regions} specs={[{ key: "region", header: "Region", strong: true }, ...COUNTRY_SPECS.slice(2).filter((s) => s.key !== "fighters_per_million")]} initialSort={{ key: "bouts", dir: "desc" }} />
               </Card>
-              <div className="grid grid-2">
+              <div className="stack">
                 <Card title="Region vs region" sub="Row region's win % against the column region (green = row wins more)">
                   <HeatTable rows={rh?.regions ?? []} cols={rh?.regions ?? []} cell={cellOf(arr(rh?.cells))} rowLabel="Region" colLabel="Opponent region" />
                   <Explain>Cells need ≥ 15 bouts. Hover a cell for the sample size.</Explain>

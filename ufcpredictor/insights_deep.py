@@ -355,36 +355,56 @@ def _scored(a: pd.DataFrame) -> pd.DataFrame:
 
 
 def _stat_sums(x: pd.DataFrame) -> dict:
-    """Aggregate striking / grappling rates over appearances with stats (each fighter's own output)."""
+    """Aggregate striking / grappling rates over appearances with stats (each fighter's own output).
+
+    Coverage differs per column (e.g. control time and target / position splits are missing for some early
+    bouts), so every rate only uses the appearances where its own column is known.
+    """
     t = x[x["t_ok"] == 1]
-    mins = float(t["t_min"].sum())
-    sig_l, sig_a = float(x["sig_landed"].sum()), float(x["sig_attempted"].sum())
-    head, body, leg = (float(x[c].sum()) for c in ("head_landed", "body_landed", "leg_landed"))
-    dist, cl, gr = (float(x[c].sum()) for c in ("distance_landed", "clinch_landed", "ground_landed"))
-    tgt = head + body + leg
-    pos = dist + cl + gr
-    td_l, td_a = float(x["td_landed"].sum()), float(x["td_attempted"].sum())
+
+    def tot(col: str, frame: pd.DataFrame = x) -> float:
+        return float(frame[col].sum())
+
+    def per_min(col: str, scale: float = 1.0, nd: int = 3) -> float | None:
+        ok = t[t[col].notna()]
+        return _ratio(ok[col].sum(), ok["t_min"].sum(), nd, scale)
+
+    def share(cols: list[str], col: str) -> float | None:
+        ok = x[x[cols].notna().all(axis=1)]
+        return _ratio(ok[col].sum(), ok[cols].to_numpy(dtype=float).sum())
+
+    def acc(num: str, den: str) -> float | None:
+        ok = x[x[num].notna() & x[den].notna()]
+        return _ratio(ok[num].sum(), ok[den].sum())
+
+    tgt = ["head_landed", "body_landed", "leg_landed"]
+    pos = ["distance_landed", "clinch_landed", "ground_landed"]
+    ck = t[t["ctrl_sec"].notna()]
+    kd = x[x["kd"].notna() & x["sig_landed"].notna()]
+    sw = x[x["sub_att"].notna()]
     return {
         "bouts": int(x["bout_id"].nunique()),
-        "fighter_minutes": round(mins, 1),
-        "sig_per_min": _ratio(t["sig_landed"].sum(), mins, 3),
-        "sig_attempted_per_min": _ratio(t["sig_attempted"].sum(), mins, 3),
-        "sig_accuracy": _ratio(sig_l, sig_a),
-        "head_share": _ratio(head, tgt), "body_share": _ratio(body, tgt), "leg_share": _ratio(leg, tgt),
-        "distance_share": _ratio(dist, pos), "clinch_share": _ratio(cl, pos), "ground_share": _ratio(gr, pos),
-        "kd_per_100_sig": _ratio(x["kd"].sum(), sig_l, 3, 100.0),
-        "kd_per_15": _ratio(t["kd"].sum(), mins, 3, 15.0),
-        "clinch_per_min": _ratio(t["clinch_landed"].sum(), mins, 3),
-        "ground_per_min": _ratio(t["ground_landed"].sum(), mins, 3),
-        "td_per_15": _ratio(t["td_landed"].sum(), mins, 3, 15.0),
-        "td_attempts_per_15": _ratio(t["td_attempted"].sum(), mins, 3, 15.0),
-        "td_accuracy": _ratio(td_l, td_a),
-        "sub_att_per_15": _ratio(t["sub_att"].sum(), mins, 3, 15.0),
-        "rev_per_15": _ratio(t["rev"].sum(), mins, 3, 15.0),
-        "ctrl_share": _ratio(t["ctrl_sec"].sum(), mins * 60.0),
-        "sub_wins": int(x["sub_w"].sum()),
-        "sub_attempts": int(x["sub_att"].sum()),
-        "sub_conversion": _ratio(x["sub_w"].sum(), x["sub_att"].sum()),
+        "fighter_minutes": round(float(t["t_min"].sum()), 1),
+        "sig_per_min": per_min("sig_landed"),
+        "sig_attempted_per_min": per_min("sig_attempted"),
+        "sig_accuracy": acc("sig_landed", "sig_attempted"),
+        "head_share": share(tgt, "head_landed"), "body_share": share(tgt, "body_landed"),
+        "leg_share": share(tgt, "leg_landed"),
+        "distance_share": share(pos, "distance_landed"), "clinch_share": share(pos, "clinch_landed"),
+        "ground_share": share(pos, "ground_landed"),
+        "kd_per_100_sig": _ratio(tot("kd", kd), tot("sig_landed", kd), 3, 100.0),
+        "kd_per_15": per_min("kd", 15.0),
+        "clinch_per_min": per_min("clinch_landed"),
+        "ground_per_min": per_min("ground_landed"),
+        "td_per_15": per_min("td_landed", 15.0),
+        "td_attempts_per_15": per_min("td_attempted", 15.0),
+        "td_accuracy": acc("td_landed", "td_attempted"),
+        "sub_att_per_15": per_min("sub_att", 15.0),
+        "rev_per_15": per_min("rev", 15.0),
+        "ctrl_share": _ratio(ck["ctrl_sec"].sum(), ck["t_min"].sum() * 60.0),
+        "sub_wins": int(sw["sub_w"].sum()),
+        "sub_attempts": int(sw["sub_att"].sum()),
+        "sub_conversion": _ratio(sw["sub_w"].sum(), sw["sub_att"].sum()),
     }
 
 
@@ -501,6 +521,8 @@ def fighter_stats(since_year: int | None = None, until_year: int | None = None, 
     if a.empty:
         return _empty(data, flt, defs, payload)
     st = a[a["has_stats"] & (a["t_ok"] == 1)]
+    st = st.assign(ctrl_min=st["t_min"].where(st["ctrl_sec"].notna()),
+                   o_ctrl_min=st["t_min"].where(st["o_ctrl_sec"].notna()))
     g = st.groupby("fighter_id", sort=False)
     s = g.agg(stat_bouts=("bout_id", "size"), minutes=("t_min", "sum"), sig_l=("sig_landed", "sum"),
               sig_a=("sig_attempted", "sum"), o_sig_l=("o_sig_landed", "sum"), o_sig_a=("o_sig_attempted", "sum"),
@@ -508,7 +530,8 @@ def fighter_stats(since_year: int | None = None, until_year: int | None = None, 
               dist=("distance_landed", "sum"), clinch=("clinch_landed", "sum"), ground=("ground_landed", "sum"),
               td_l=("td_landed", "sum"), td_a=("td_attempted", "sum"), o_td_l=("o_td_landed", "sum"),
               o_td_a=("o_td_attempted", "sum"), sub_a=("sub_att", "sum"), rev=("rev", "sum"),
-              ctrl=("ctrl_sec", "sum"), o_ctrl=("o_ctrl_sec", "sum"), sub_w_st=("sub_w", "sum"))
+              ctrl=("ctrl_sec", "sum"), o_ctrl=("o_ctrl_sec", "sum"), sub_w_st=("sub_w", "sum"),
+              ctrl_min=("ctrl_min", "sum"), o_ctrl_min=("o_ctrl_min", "sum"))
     allb = a.groupby("fighter_id", sort=False).agg(bouts=("bout_id", "size"), t_n=("t_ok", "sum"),
                                                    t_sum=("t_min", "sum"), wins=("w", "sum"), losses=("l", "sum"),
                                                    draws=("d", "sum"), fin_w=("finish_w", "sum"),
@@ -537,7 +560,8 @@ def fighter_stats(since_year: int | None = None, until_year: int | None = None, 
         "td_defense": 1 - per["o_td_l"] / per["o_td_a"].where(per["o_td_a"] > 0),
         "sub_att_per_15": per["sub_a"] / m * 15,
         "sub_conversion": (per["sub_w_st"].clip(upper=per["sub_a"])) / per["sub_a"].where(per["sub_a"] > 0),
-        "ctrl_share": per["ctrl"] / (m * 60), "ctrl_absorbed_share": per["o_ctrl"] / (m * 60),
+        "ctrl_share": per["ctrl"] / (per["ctrl_min"].where(per["ctrl_min"] > 0) * 60),
+        "ctrl_absorbed_share": per["o_ctrl"] / (per["o_ctrl_min"].where(per["o_ctrl_min"] > 0) * 60),
         "rev_per_15": per["rev"] / m * 15,
         "avg_fight_minutes": per["t_sum"] / per["t_n"].where(per["t_n"] > 0),
         "avg_finish_minutes": per["fin_mean"],
@@ -1405,8 +1429,8 @@ def _bout_groups(b: pd.DataFrame, a: pd.DataFrame, col: str, order: list[str],
         rec["events"] = int(g["event_id"].nunique())
         ga = a[a[col] == k]
         st = ga[ga["has_stats"] & (ga["t_ok"] == 1) & (ga["is_scored"] == 1)]
-        mins = float(st["t_min"].sum())
-        rec["ctrl_share"] = _ratio(st["ctrl_sec"].sum(), mins * 60.0)
+        ck = st[st["ctrl_sec"].notna()]
+        rec["ctrl_share"] = _ratio(ck["ctrl_sec"].sum(), ck["t_min"].sum() * 60.0)
         rec["sig_accuracy"] = _ratio(st["sig_landed"].sum(), st["sig_attempted"].sum())
         dec = ga[(ga["w"] + ga["l"]) > 0]
         dec = dec[dec["pre_elo"].notna() & dec["o_pre_elo"].notna() & (dec["pre_elo"] != dec["o_pre_elo"])]
