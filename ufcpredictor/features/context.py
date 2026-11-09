@@ -169,11 +169,12 @@ class RankingsHistory:
                 prev = rs.rank.get(e.fighter_id)
                 if prev is None or int(e.rank) < prev[1]:
                     rs.rank[e.fighter_id] = (div, int(e.rank))
-                if e.next_fight_event:
+                # values come from pandas: missing = NaN (truthy!), so test with isinstance
+                if isinstance(e.next_fight_event, str) and e.next_fight_event:
                     rs.next_fight[e.fighter_id] = e.next_fight_event
-                if e.note:
+                if isinstance(e.note, str) and e.note:
                     rs.note[e.fighter_id] = e.note
-                if e.nationality:
+                if isinstance(e.nationality, str) and e.nationality:
                     rs.nationality[e.fighter_id] = e.nationality
             self.snaps.append(rs)
         self._keys = [s.published_at for s in self.snaps]
@@ -196,7 +197,7 @@ class RankingsHistory:
 
     @staticmethod
     def unavailable_note(note: str | None) -> bool:
-        return bool(note) and bool(_UNAVAILABLE_RE.search(note))
+        return isinstance(note, str) and bool(_UNAVAILABLE_RE.search(note))
 
 
 # --------------------------------------------------------------------- popularity
@@ -211,15 +212,22 @@ class Popularity:
         self.series: dict[str, tuple[list[str], np.ndarray]] = {}
         for t, g in pv.groupby("wiki_title", sort=False):
             self.series[t] = (g["month"].tolist(), g["views"].to_numpy(dtype=float))
-        self.available = len(self.series) > 0
+        fetched = db.query("SELECT COUNT(*) n FROM pageviews_fetch WHERE status IN ('ok','missing')")[0]["n"]
+        resolved = len(set(self.title.values()))
+        self.coverage = (fetched / resolved) if resolved else 0.0
+        # Partial coverage would be leaky (WHICH fighters have data can encode later importance) and biased,
+        # so popularity features are only used once (almost) every resolved article has been downloaded.
+        self.enabled = resolved > 0 and self.coverage >= self.MIN_COVERAGE
+        self.available = self.enabled
 
     FIRST_MONTH = "2015-07"
+    MIN_COVERAGE = 0.95
 
     def features(self, fighter_id: str, cutoff: str) -> tuple[float, float, float]:
         """(log1p mean monthly views last 3 full months, log1p max month in last 12, trend) - NaN if unknown."""
         nan = (math.nan, math.nan, math.nan)
         cut_month = cutoff[:7]
-        if cut_month <= "2015-09" or fighter_id not in self.checked:
+        if not self.enabled or cut_month <= "2015-09" or fighter_id not in self.checked:
             return nan
         title = self.title.get(fighter_id)
         if title is None:

@@ -1,0 +1,280 @@
+/** Dashboard: upcoming events with the model's top pick, champions, model/backtest summary, data freshness. */
+import { Link } from "react-router-dom";
+import { api } from "../api/client";
+import { useApi } from "../api/hooks";
+import type { ChampionEntry, DashboardResponse, FighterSummary, UpcomingEvent } from "../api/types";
+import { ConfidenceBadge, EventTypeBadge, StatusPill } from "../components/Badges";
+import { Card, FighterLink, PageHeader, StatTile } from "../components/Common";
+import { IconBelt, IconRefresh, IconTarget } from "../components/Icons";
+import { ErrorPanel } from "../components/ErrorPanel";
+import { EmptyState, SkeletonCard, Warnings } from "../components/States";
+import { date, dateTime, daysUntil, fixed, pct, prob, relative } from "../lib/format";
+
+function DateBlock({ d }: { d: string | null }) {
+  if (!d) {
+    return (
+      <div className="event-date" aria-label="Date to be announced">
+        <span className="m">TBD</span>
+        <span className="d">—</span>
+      </div>
+    );
+  }
+  const [y, m, day] = d.split("-").map(Number);
+  const dt = new Date(y, m - 1, day);
+  return (
+    <div className="event-date" aria-label={date(d, { weekday: true })}>
+      <span className="m">{dt.toLocaleDateString("en-US", { month: "short" })}</span>
+      <span className="d">{day}</span>
+      <span className="w">{dt.toLocaleDateString("en-US", { weekday: "short" })}</span>
+    </div>
+  );
+}
+
+function EventRow({ e }: { e: UpcomingEvent }) {
+  return (
+    <div className="event-row">
+      <DateBlock d={e.date} />
+      <div style={{ minWidth: 0 }}>
+        <div className="event-name">{e.name}</div>
+        <div className="row small secondary mt-8" style={{ gap: 6 }}>
+          <EventTypeBadge type={e.event_type} />
+          <span className="badge badge-outline">{daysUntil(e.days_until)}</span>
+          <span className="ellipsis" title={e.location ?? undefined}>{e.location ?? "Location TBA"}</span>
+        </div>
+        <div className="small mt-8">
+          {e.announced_main_event ? (
+            <span>
+              <span className="muted">Announced main event: </span>
+              <strong>{e.announced_main_event.fighter1}</strong>
+              <span className="vs">vs</span>
+              <strong>{e.announced_main_event.fighter2}</strong>
+              <span className="muted tiny"> ({e.announced_main_event.source})</span>
+            </span>
+          ) : (
+            <span className="muted">Main event not announced</span>
+          )}
+        </div>
+      </div>
+      <div className="event-pick">
+        {e.top_prediction ? (
+          <>
+            <span className="tiny muted">MODEL TOP PICK</span>
+            <span className="strong">{e.top_prediction.label}</span>
+            <span className="row" style={{ gap: 6 }}>
+              <span className="badge badge-blue tabular">{prob(e.top_prediction.probability)}</span>
+              <ConfidenceBadge confidence={e.confidence} />
+            </span>
+          </>
+        ) : (
+          <span className="small muted">No cached prediction yet.</span>
+        )}
+        <Link className="small" to={`/predict?event=${encodeURIComponent(e.name)}`}>
+          Open in predictor →
+        </Link>
+      </div>
+    </div>
+  );
+}
+
+function ChampName({ f }: { f: FighterSummary }) {
+  return (
+    <span className="name" title={f.name}>
+      <FighterLink id={f.fighter_id} name={f.name} />
+    </span>
+  );
+}
+
+function Champions({ champions }: { champions: ChampionEntry[] }) {
+  if (champions.length === 0) {
+    return <EmptyState title="No champion data">Rankings have not been ingested yet. Run "Update data" on the Data Sources page.</EmptyState>;
+  }
+  return (
+    <div className="grid grid-auto" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 10 }}>
+      {champions.map((c) => (
+        <div className="champ" key={c.division}>
+          <span className="div">{c.division}</span>
+          {c.fighter ? (
+            <>
+              <ChampName f={c.fighter} />
+              <span className="tiny secondary">
+                {c.fighter.ufc_record}
+                {c.fighter.nationality ? ` · ${c.fighter.nationality}` : ""}
+              </span>
+            </>
+          ) : (
+            <span className="name muted">{c.vacant ? "Vacant" : "Unknown"}</span>
+          )}
+          {c.interim && (
+            <span className="tiny">
+              <span className="badge badge-gold" style={{ marginRight: 4 }}>IC</span>
+              <FighterLink id={c.interim.fighter_id} name={c.interim.name} />
+            </span>
+          )}
+          <span className="tiny muted">{c.source}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ModelCard({ m }: { m: DashboardResponse["model"] }) {
+  if (!m.trained) {
+    return (
+      <EmptyState title="Model not trained" icon={<IconTarget size={28} />}>
+        No trained model is available, so predictions cannot be made yet. Start a <Link to="/data">Train</Link> job after the data update has finished.
+      </EmptyState>
+    );
+  }
+  const b = m.backtest;
+  return (
+    <div className="stack" style={{ gap: 12 }}>
+      <dl className="kv" style={{ marginTop: 0 }}>
+        <dt>Model</dt>
+        <dd className="strong">{m.model_name ?? "—"}</dd>
+        <dt>Version</dt>
+        <dd className="mono">{m.version ?? "—"}</dd>
+        <dt>Trained</dt>
+        <dd>{dateTime(m.trained_at)} <span className="muted">({relative(m.trained_at)})</span></dd>
+      </dl>
+      {b ? (
+        <div className="grid" style={{ gap: 8, gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
+          <div className="champ"><span className="div">Top-1</span><span className="stat-value" style={{ fontSize: 20 }}>{pct(b.top1)}</span></div>
+          <div className="champ"><span className="div">Top-3</span><span className="stat-value" style={{ fontSize: 20 }}>{pct(b.top3)}</span></div>
+          <div className="champ"><span className="div">Top-5</span><span className="stat-value" style={{ fontSize: 20 }}>{pct(b.top5)}</span></div>
+        </div>
+      ) : (
+        <span className="muted small">No backtest results yet.</span>
+      )}
+      {b && (
+        <span className="small secondary">
+          Walk-forward backtest over {b.n_events} events, predicting {b.horizon_days} days ahead. Log loss {fixed(b.log_loss)}.{" "}
+          <Link to="/model">Details →</Link>
+        </span>
+      )}
+    </div>
+  );
+}
+
+function Freshness({ rows }: { rows: DashboardResponse["freshness"] }) {
+  if (rows.length === 0) return <EmptyState title="No source status yet">Sources are checked during the first data update.</EmptyState>;
+  return (
+    <div className="stack" style={{ gap: 0 }}>
+      {rows.map((f) => (
+        <div
+          key={f.source}
+          className="spread"
+          style={{
+            padding: "9px 10px",
+            flexWrap: "nowrap",
+            alignItems: "flex-start",
+            borderRadius: 8,
+            background: f.stale ? "var(--warning-soft)" : undefined,
+            borderBottom: "1px solid var(--border)",
+          }}
+        >
+          <div style={{ minWidth: 0 }}>
+            <div className="strong">{f.source}</div>
+            <div className="tiny secondary">
+              data as of {f.data_as_of ? date(f.data_as_of) : "unknown"} · last success {relative(f.last_success_at)}
+            </div>
+            {f.message && <div className="tiny muted">{f.message}</div>}
+          </div>
+          <StatusPill status={f.status} stale={f.stale} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function Dashboard() {
+  const st = useApi((s) => api.dashboard(s), []);
+  const d = st.data;
+
+  return (
+    <>
+      <PageHeader
+        title="Dashboard"
+        actions={
+          <button type="button" className="btn btn-sm" onClick={st.reload} disabled={st.loading}>
+            <IconRefresh size={14} /> Refresh
+          </button>
+        }
+      >
+        Upcoming UFC events, the model's most likely headliners, current champions and the health of the data behind them.
+      </PageHeader>
+
+      {st.error && <ErrorPanel error={st.error} onRetry={st.reload} title="Could not load the dashboard" />}
+
+      {!d && !st.error && (
+        <div className="stack">
+          <div className="grid grid-4">{[0, 1, 2, 3].map((i) => <SkeletonCard key={i} height={36} />)}</div>
+          <div className="grid grid-3"><div className="span-2"><SkeletonCard height={320} /></div><SkeletonCard height={320} /></div>
+        </div>
+      )}
+
+      {d && (
+        <div className="stack">
+          <Warnings items={d.warnings} title="Warnings" />
+
+          <div className="grid grid-4">
+            <StatTile label="Upcoming events" value={d.upcoming_events.length} note={d.upcoming_events[0] ? `Next: ${d.upcoming_events[0].name}` : "None scheduled"} />
+            <StatTile
+              label="Backtest top-1"
+              value={d.model.backtest ? pct(d.model.backtest.top1) : "—"}
+              note={d.model.backtest ? `${d.model.backtest.n_events} events, ${d.model.backtest.horizon_days} d ahead` : "No backtest yet"}
+              title="Share of past events where the model's #1 pairing was the actual main event"
+            />
+            <StatTile
+              label="Backtest top-3"
+              value={d.model.backtest ? pct(d.model.backtest.top3) : "—"}
+              note={d.model.model_name ?? "Model not trained"}
+            />
+            <StatTile
+              label="Latest data update"
+              value={<span style={{ fontSize: 18 }}>{d.last_update.finished_at ? relative(d.last_update.finished_at) : "Never"}</span>}
+              note={
+                d.last_update.finished_at ? (
+                  <span className="row" style={{ gap: 6 }}>
+                    {dateTime(d.last_update.finished_at)} <StatusPill status={d.last_update.status} />
+                  </span>
+                ) : (
+                  <Link to="/data">Run a data update</Link>
+                )
+              }
+            />
+          </div>
+
+          <div className="grid grid-3">
+            <div className="span-2">
+              <Card title="Upcoming events" sub="Announced main events and the model's top pick" flush>
+                {d.upcoming_events.length === 0 ? (
+                  <EmptyState title="No upcoming events">
+                    No scheduled events are in the database. Run "Update data" on the <Link to="/data">Data Sources</Link> page, or predict a
+                    hypothetical event in the <Link to="/predict">Event Predictor</Link>.
+                  </EmptyState>
+                ) : (
+                  <div className="event-list">
+                    {d.upcoming_events.map((e) => <EventRow key={e.event_id} e={e} />)}
+                  </div>
+                )}
+              </Card>
+            </div>
+            <div className="stack">
+              <Card title="Model status">
+                <ModelCard m={d.model} />
+              </Card>
+              <Card title="Data freshness" sub="Stale sources are highlighted">
+                <Freshness rows={d.freshness} />
+              </Card>
+            </div>
+          </div>
+
+          <Card title={<span className="row"><IconBelt size={16} /> Current champions</span>} sub="From the latest rankings snapshot">
+            <Champions champions={d.champions} />
+          </Card>
+        </div>
+      )}
+      {st.loading && d && <div className="sr-only" aria-live="polite">Refreshing…</div>}
+    </>
+  );
+}

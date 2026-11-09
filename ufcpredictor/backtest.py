@@ -34,7 +34,7 @@ from .models.baselines import EloBaseline, RankHeuristic
 from .models.calibration import SoftmaxCalibrator
 from .models.clogit import ConditionalLogit
 from .models.ensemble import LinearPool
-from .models.gbm import LGBMRanker, XGBRanker
+from .models.gbm import LGBMBinary, LGBMRanker, XGBRanker
 from .models.metrics import evaluate_choice, evaluate_fighters, fighter_marginals
 from .models.sk_models import BinaryLogistic, RandomForestChoice
 
@@ -90,12 +90,17 @@ def model_factories(quick: bool = False) -> dict[str, Callable[[], Any]]:
         "rank_heuristic": RankHeuristic,
         "elo_baseline": EloBaseline,
         "conditional_logit": lambda: ConditionalLogit(l2=1.0),
-        "lightgbm_ranker": LGBMRanker,
+        # strongly regularised: ~2,000 small choice sets with one positive each overfit default GBMs badly
+        "lightgbm_ranker": lambda: LGBMRanker(num_leaves=15, min_child_samples=200, learning_rate=0.03,
+                                              feature_fraction=0.7, lambda_l2=10.0, n_estimators=800),
     }
     if not quick:
+        f["lightgbm_binary"] = lambda: LGBMBinary(num_leaves=15, min_child_samples=200, learning_rate=0.03,
+                                                  feature_fraction=0.7, lambda_l2=10.0, n_estimators=800)
         f["logistic_regression"] = BinaryLogistic
-        f["random_forest"] = RandomForestChoice
-        f["xgboost_ranker"] = XGBRanker
+        f["random_forest"] = lambda: RandomForestChoice(n_estimators=200, min_samples_leaf=50)
+        f["xgboost_ranker"] = lambda: XGBRanker(max_depth=4, min_child_weight=20.0, learning_rate=0.03,
+                                                reg_lambda=10.0, n_estimators=800)
     return f
 
 
@@ -155,7 +160,7 @@ def _fit(name: str, factory, tr: dict, cols: list[str], cal: dict, weight: float
     kw: dict[str, Any] = {}
     if name == "conditional_logit":
         kw = {"offset": tr["offset"].astype(float), "weight": np.full(len(Xtr), weight)}
-    if name.startswith("lightgbm") and cal:
+    if (name.startswith("lightgbm") or name.startswith("xgboost")) and cal:
         kw = {"X_val": Xcal, "y_val": cal["y"].astype(int), "groups_val": cal["group"]}
     m.fit(Xtr, tr["y"].astype(int), tr["group"], **kw)
     return m
@@ -267,8 +272,10 @@ def _report(PG: pd.DataFrame, FM: pd.DataFrame, reliab, store: ProblemStore, cfg
         p_all = np.concatenate([p for p, _ in reliab[name]])
         y_all = np.concatenate([y for _, y in reliab[name]])
         comparison.append({"model": name, **s, "ece": _ece(p_all, y_all),
-                           "fighter_top1": fe.get("top1"), "fighter_top5": fe.get("top5"),
-                           "fighter_both_top5": fe.get("both_top5"), "fighter_brier": fe.get("brier"),
+                           "fighter_top1": fe.get("top1_hit"), "fighter_top3": fe.get("top3_hit"),
+                           "fighter_top5": fe.get("top5_hit"), "fighter_top10": fe.get("top10_hit"),
+                           "fighter_both_top5": fe.get("both_top5"), "fighter_recall_at_5": fe.get("recall_at_5"),
+                           "fighter_brier": fe.get("brier"),
                            "fighter_log_loss": fe.get("log_loss"), "fighter_precision_at_2": fe.get("precision_at_2"),
                            "fighter_ece": fe.get("ece"), "is_baseline": name in BASELINES})
         for h, gh in g.groupby("horizon"):

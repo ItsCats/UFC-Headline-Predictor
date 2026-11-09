@@ -148,6 +148,10 @@ def create_app() -> FastAPI:
             except Exception as exc:
                 log.warning("feature importance unavailable: %s", exc)
         rep.setdefault("message", None)
+        for k in ("ablations", "feature_importance", "factor_analysis", "candidate_recall", "comparison", "by_horizon",
+                  "by_era", "by_event_type", "by_year", "calibration", "fighter_calibration"):
+            if rep.get(k) is None:
+                rep[k] = []
         return services._clean(rep)
 
     # ------------------------------------------------------------------ data

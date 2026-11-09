@@ -1,0 +1,69 @@
+{{Short description|Mixed martial arts event in 2027}}
+{{Infobox MMA event
+|name= UFC 336: Van vs. Kape
+|image= 
+|promotion= [[Ultimate Fighting Championship]]
+|date= {{start date|2027|1|30}}  
+|venue= [[Scotiabank Arena]] 
+|city= [[Toronto, Ontario]], Canada
+|attendance= 
+|gate=
+|previousevent= [[UFC Fight Night 297]]
+|followingevent= [[UFC Fight Night: Salkilld vs. Saint Denis]]
+}}
+
+'''''UFC 336: Van vs. Kape''''' is an upcoming [[mixed martial arts]] event produced by the [[Ultimate Fighting Championship]] that is scheduled to take place on January 30, 2027, at the [[Scotiabank Arena]] in [[Toronto, Ontario]], Canada.<ref name="Toronto">{{Cite web|url=https://www.thescore.com/mma/news/3627501/ufc-336-set-for-jan-30-in-toronto|title=UFC 336 set for Jan. 30 in Toronto|publisher=thescore.com|author=Nick Baldwin|date=2026-10-17|access-date=2026-10-17}}</ref>
+
+==Background==
+The event will mark the promotion's eighth visit to Toronto and first since [[UFC 297]] in January 2024.<ref name="Toronto"/> Beginning with this event, numbered UFC events in Canada will move from pay-per-view to [[Paramount+]].<ref>{{Cite web|url=https://mmajunkie.usatoday.com/story/sports/ufc/2026/10/17/ufc-336-announced-toronto-january-30/92308666007/|title=UFC 336 official for Jan. 30 in Toronto|publisher=mmajunkie.usatoday.com|author=Mike Bohn|date=2026-10-17|access-date=2026-10-17}}</ref>
+
+A [[UFC Flyweight Championship]] bout between current champion [[Joshua Van]] and former [[Rizin Fighting Federation#Bantamweight Championship|RIZIN Bantamweight Champion]] [[Manel Kape]] is scheduled to headline the event.<ref>{{Cite web|url=https://mmajunkie.usatoday.com/story/sports/ufc/2026/10/24/ufc-336-joshua-van-vs-manel-kape-flyweight-title-grudge-match-official-toronto/92416130007/|title=Joshua Van vs. Manel Kape flyweight title grudge match set for UFC 336|publisher=mmajunkie.usatoday.com|author=Mike Bohn|date=2026-10-24|access-date=2026-10-24}}</ref>
+
+An interim [[UFC Welterweight Championship]] bout between [[Carlos Prates]] and undefeated contender [[Michael Morales (fighter)|Michael Morales]] is scheduled to take place at the event.<ref>{{Cite web|url=https://mmajunkie.usatoday.com/story/sports/ufc/2026/10/24/ufc-336-islam-makhachev-out-carlos-prates-vs-michael-morales-set-interim-belt/92415882007/|title=UFC 336: Carlos Prates vs. Michael Morales set for interim belt with Islam Makhachev out|publisher=mmajunkie.usatoday.com|author=Mike Bohn|date=2026-10-24|access-date=2026-10-24}}</ref> The original plan was for reigning champion (also former [[UFC Lightweight Championship|UFC Lightweight Champion]]) [[Islam Makhachev]] to defend his title against Prates in the main event. However, Makhachev withdrew, stating that Prates and Morales should fight to determine the true number one contender, and also citing a desire to fight only after [[Ramadan]] (observed from February 8 to March 8 in 2027). As a result, the interim title bout was created.<ref>{{Cite web|url=https://www.mmamania.com/ufc-news/481183/islam-makhachev-withdraws-ufc-336-title-fight-carlos-prates|title=Islam Makhachev withdraws from UFC 336 title fight against Carlos Prates|publisher=mmamania.com|author=Jesse Holland|date=2026-10-23|access-date=2026-10-24}}</ref><ref>{{Cite web|url=https://www.mmafighting.com/ufc/517716/dana-white-explains-why-interim-welterweight-title-being-introduced-with-islam-makhachev-still-champion|title=Dana White explains why interim welterweight title being introduced with Islam Makhachev still champion|publisher=mmafighting.com|author=Damon Martin|date=2026-10-24|access-date=2026-10-24}}</ref><ref>{{Cite web|url=https://economictimes.indiatimes.com/world/sports/islam-makhachev-reveals-why-he-turned-down-title-defense-against-carlos-prates-as-ufc-books-interim-welterweight-title-fight-at-ufc-336/articleshow/135204065.cms?from=mdr|title=Islam Makhachev reveals why he turned down title defense against Carlos Prates as UFC books interim welterweight title fight at UFC 336|publisher=economictimes.indiatimes.com|author=Mukesh Thapliyal|date=2026-10-26|access-date=2026-10-30}}</ref>
+
+==Fight card==
+{{MMAevent}}
+{{MMAevent card|Fight card (Paramount+)}}
+{{MMAevent bout
+|Flyweight
+|[[Joshua Van]] (c)
+|vs.
+|[[Manel Kape]]
+|
+|
+|
+|For the [[UFC Flyweight Championship]].
+}}
+{{MMAevent bout
+|Welterweight
+|[[Carlos Prates]]
+|vs.
+|[[Michael Morales (fighter)|Michael Morales]]
+|
+|
+|
+|For the interim [[UFC Welterweight Championship]].
+}}
+{{MMAevent end|notes=yes}}
+<ref>{{Cite web|url=https://www.ufc.com/event/ufc-336|title=UFC 336: Van vs. Kape|publisher=Ultimate Fighting Championship|access-date=2026-10-24}}</ref>
+
+== Announced bouts ==
+*Welterweight bout: [[Daniel Rodriguez (fighter)|Daniel Rodriguez]] vs. [[Roberto Soldić]]<ref>{{Cite web|url=https://net.hr/sport/klub-boraca/roberto-soldic-trebao-bi-se-boriti-protiv-daniela-rodrigueza-c8e1ec49-d60d-11f1-96ed-9600040c8f8e|title=Procurilo je ime protivnika i datum sljedeće borbe Roberta Soldića u UFC-u|publisher=net.hr|author=Net HR|date=2026-11-01|access-date=2026-11-02}} {{in lang|hr}}</ref>
+
+== See also ==
+{{Portal|Martial Arts}}
+*[[2027 in UFC]]
+*[[List of current UFC fighters]]
+*[[List of UFC events]]
+
+== References ==
+{{reflist}}
+
+{{UFC Events}}
+[[Category:Ultimate Fighting Championship flagship events]]
+[[Category:2027 in UFC]]
+[[Category:Mixed martial arts events in Toronto]]
+[[Category:January 2027 sports events in Canada]]
+[[Category:2027 in Toronto]]
+[[Category:2027 in sports in Ontario]]
+[[Category:Scheduled mixed martial arts events]]

@@ -85,6 +85,11 @@ class FeatureContext:
             self.event_fighters[r.event_id].update((r.fighter1_id, r.fighter2_id))
         main = b[b["bout_order"] == 0]
         self.main_pair = {r.event_id: (r.fighter1_id, r.fighter2_id) for r in main.itertuples(index=False)}
+        # division rotation: dates of main events / title fights per division (sorted) for as-of counts
+        mb = self.history.bouts[self.history.bouts["bout_order"] == 0]
+        self.div_main_dates = {d: sorted(g["date"].tolist()) for d, g in mb.groupby("weight_class")}
+        tb = self.history.bouts[self.history.bouts["is_title_bout"] == 1]
+        self.div_title_dates = {d: sorted(g["date"].tolist()) for d, g in tb.groupby("weight_class")}
 
     # ================================================================ fighter frame
     def pool(self, cutoff: str) -> list[str]:
@@ -249,8 +254,12 @@ class FeatureContext:
 
     # ================================================================ pair frame
     def pair_frame(self, ff: pd.DataFrame, pairs: np.ndarray, event: EventSpec, cutoff: str,
-                   horizon_days: float) -> pd.DataFrame:
-        """Matchup features for index pairs (rows of ``ff``)."""
+                   horizon_days: float, retrieval_scores: np.ndarray | None = None) -> pd.DataFrame:
+        """Matchup features for index pairs (rows of ``ff``).
+
+        ``retrieval_scores``: stage-A scores of the ``ff`` rows; converted to scale-free ranks
+        (overall and within division) so that years scored by different stage-A models are comparable.
+        """
         a, b = pairs[:, 0], pairs[:, 1]
         A = ff.iloc[a].reset_index()
         B = ff.iloc[b].reset_index()
@@ -261,6 +270,31 @@ class FeatureContext:
             x, y = A[c].to_numpy(dtype=float), B[c].to_numpy(dtype=float)
             P[f"{c}_max"] = np.fmax(x, y)
             P[f"{c}_min"] = np.fmin(x, y)
+        if retrieval_scores is not None:
+            sc = pd.Series(np.asarray(retrieval_scores, dtype=float), index=np.arange(len(ff)))
+            r_all = sc.rank(ascending=False, method="min").to_numpy()
+            r_div = sc.groupby(ff["division"].to_numpy()).rank(ascending=False, method="min").to_numpy()
+            ra, rb = r_all[a], r_all[b]
+            da, db_ = r_div[a], r_div[b]
+        else:
+            ra = rb = da = db_ = np.full(len(pairs), np.nan)
+        P["retrieval_rank_best"] = np.fmin(ra, rb)
+        P["retrieval_rank_worst"] = np.fmax(ra, rb)
+        P["retrieval_divrank_best"] = np.fmin(da, db_)
+        P["retrieval_divrank_worst"] = np.fmax(da, db_)
+        lay_a = A["days_since_last"].to_numpy(dtype=float) + float(horizon_days)
+        lay_b = B["days_since_last"].to_numpy(dtype=float) + float(horizon_days)
+        P["layoff_at_event_max"] = np.fmax(lay_a, lay_b)
+        P["layoff_at_event_min"] = np.fmin(lay_a, lay_b)
+        # typical turnaround windows (non-linear: booked again 4-10 months after the last fight; very long
+        # layoffs usually mean injury/inactivity, very short ones are rare quick turnarounds)
+        both = np.vstack([lay_a, lay_b])
+        P["n_layoff_ideal"] = ((both >= 120) & (both <= 320)).sum(axis=0).astype(float)
+        P["n_layoff_short"] = (both < 90).sum(axis=0).astype(float)
+        P["n_layoff_long"] = (both > 450).sum(axis=0).astype(float)
+        P["n_layoff_very_long"] = (both > 730).sum(axis=0).astype(float)
+        P["rank_gap"] = np.abs(A["rank_eff"].to_numpy(dtype=float) - B["rank_eff"].to_numpy(dtype=float))
+        P["elo_rank_gap"] = np.abs(A["elo_rank_div"].to_numpy(dtype=float) - B["elo_rank_div"].to_numpy(dtype=float))
         ea, eb = A["elo"].to_numpy(dtype=float), B["elo"].to_numpy(dtype=float)
         P["elo_sum"] = ea + eb
         P["elo_absdiff"] = np.abs(ea - eb)
@@ -330,6 +364,25 @@ class FeatureContext:
         P["days_since_meeting"] = np.array(days_meet, dtype=float)
         P["last_meeting_inconclusive"] = np.array(inconcl, dtype=float)
         P["last_meeting_title"] = np.array(meet_title, dtype=float)
+        # division rotation (strictly before the cutoff)
+        import bisect as _b
+        tcut = pd.Timestamp(cutoff)
+        c180 = (tcut - pd.Timedelta(days=180)).strftime("%Y-%m-%d")
+        div_cache: dict = {}
+        for d in set(x for x in pair_div if isinstance(x, str)):
+            md = self.div_main_dates.get(d, [])
+            td = self.div_title_dates.get(d, [])
+            i_cut = _b.bisect_left(md, cutoff)
+            j_cut = _b.bisect_left(td, cutoff)
+            div_cache[d] = (
+                float(i_cut - _b.bisect_left(md, c180)),
+                float((tcut - pd.Timestamp(md[i_cut - 1])).days) if i_cut else np.nan,
+                float((tcut - pd.Timestamp(td[j_cut - 1])).days) if j_cut else np.nan,
+            )
+        nanrow = (np.nan, np.nan, np.nan)
+        P["div_mains_180d"] = np.array([div_cache.get(d, nanrow)[0] for d in pair_div], dtype=float)
+        P["div_days_since_main"] = np.array([div_cache.get(d, nanrow)[1] for d in pair_div], dtype=float)
+        P["div_days_since_title"] = np.array([div_cache.get(d, nanrow)[2] for d in pair_div], dtype=float)
         # event context and division indicators
         et = event.event_type
         ones = np.ones(len(pairs))

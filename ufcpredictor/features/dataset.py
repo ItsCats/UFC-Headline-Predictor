@@ -31,7 +31,7 @@ from .builder import EventSpec, FeatureContext, pair_feature_columns, stage_a_ma
 from .candidates import FighterScorer, generate_pairs
 
 log = get_logger("features.dataset")
-FEATURE_VERSION = "f1"
+FEATURE_VERSION = "f4"
 HARD_NEGATIVES = 30
 STAGE_A_NEGATIVES = 100
 STAGE_A_START = "2005-01-01"
@@ -207,7 +207,7 @@ def build(ctx: FeatureContext | None = None, cfg: ModelConfig | None = None,
                 pairs = generate_pairs(ff, sc, cfg, max_pairs=cfg.max_pairs)
                 if len(pairs) == 0:
                     continue
-                P = ctx.pair_frame(ff, pairs, ev, cutoff, h)
+                P = ctx.pair_frame(ff, pairs, ev, cutoff, h, retrieval_scores=sc)
                 if columns is None:
                     columns = pair_feature_columns(P)
                 ids = list(ff.index)

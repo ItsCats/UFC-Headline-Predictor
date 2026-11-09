@@ -354,8 +354,14 @@ def step_espn(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
         linked += 1
     # upcoming events
     progress(0.85, "ESPN upcoming events")
-    upcoming = espn.upcoming_events(today.isoformat())
-    n_up = _store_scheduled(upcoming, "espn", index)
+    try:
+        upcoming = espn.upcoming_events(today.isoformat())
+        n_up = _store_scheduled(upcoming, "espn", index)
+    except UFCPError as exc:
+        failures += 1
+        n_up = 0
+        log.warning("ESPN upcoming events failed: %s", exc)
+        db.record_issue("espn", "warning", "upcoming_failed", f"ESPN upcoming events could not be loaded: {exc}")
     prev = json.loads(db.get_meta("espn_label_checks") or '{"agree":0,"disagree":0}')
     totals = {k: prev.get(k, 0) + v for k, v in label_checks.items()}
     db.set_meta("espn_label_checks", totals)
@@ -486,6 +492,7 @@ def step_wikipedia_rankings(progress: Progress = _noop, full: bool = False) -> d
 
     client = W.WikipediaClient()
     index = load_index()
+    started = db.utcnow_iso()
     progress(0.0, "Wikipedia: current UFC rankings")
     cur = W.fetch_current_rankings(client)
     _store_snapshot(cur, index)
@@ -495,19 +502,19 @@ def step_wikipedia_rankings(progress: Progress = _noop, full: bool = False) -> d
     grid = sorted(set(grid) | set(rankings_grid()[-2:]))
     stored = 0
     skipped = 0
-    for i in range(0, len(grid), 10):
-        chunk = grid[i:i + 10]
-        progress(0.1 + 0.9 * i / max(1, len(grid)), f"Wikipedia rankings history {chunk[0]} .. ({i}/{len(grid)})")
-        try:
-            snaps = W.fetch_rankings_history(chunk, client)
-        except UFCPError as exc:
-            log.warning("rankings history chunk %s failed: %s", chunk[0], exc)
-            skipped += len(chunk)
-            continue
-        for s_ in snaps:
-            if _store_snapshot(s_, index):
-                stored += 1
-        done.update(chunk)
+    try:
+        snaps = W.fetch_rankings_history(grid, client,
+                                         progress=lambda i, n: progress(0.1 + 0.8 * i / max(1, n),
+                                                                        f"Wikipedia rankings history: revision {i}/{n}"))
+    except UFCPError as exc:
+        log.warning("rankings history failed: %s", exc)
+        snaps, skipped = [], len(grid)
+    for s_ in snaps:
+        if _store_snapshot(s_, index):
+            stored += 1
+    if snaps and skipped == 0 and not db.query(
+            "SELECT 1 FROM data_issues WHERE code='rankings_history_aborted' AND created_at >= ?", (started,)):
+        done.update(grid)          # only mark dates done when the whole backfill succeeded (cached revisions make retries cheap)
         db.set_meta("wiki_rank_grid_done", sorted(done))
     n_snap = db.query("SELECT COUNT(*) AS n FROM rankings_snapshots WHERE source='wikipedia'")[0]["n"]
     status = S.OK if skipped == 0 else S.DEGRADED
@@ -517,7 +524,8 @@ def step_wikipedia_rankings(progress: Progress = _noop, full: bool = False) -> d
     return {"snapshots": n_snap, "new": stored, "skipped": skipped}
 
 
-def step_wikipedia_pageviews(progress: Progress = _noop, full: bool = False, max_titles: int | None = None) -> dict[str, Any]:
+def step_wikipedia_pageviews(progress: Progress = _noop, full: bool = False, max_titles: int | None = None,
+                             max_minutes: float = 30.0) -> dict[str, Any]:
     """Resolve Wikipedia article titles for fighters active since 2014 and fetch monthly pageviews."""
     from ..sources import wikipedia as W
 
@@ -565,7 +573,16 @@ def step_wikipedia_pageviews(progress: Progress = _noop, full: bool = False, max
     if max_titles:
         titles = titles[:max_titles]
     fetched = errors = 0
+    t_start = time.time()
+    stopped_early = False
+    import random as _random
+    _random.Random(0).shuffle(titles)       # time-neutral order (never prioritise by later importance)
     for i, t in enumerate(titles):
+        if (time.time() - t_start) / 60 > max_minutes:
+            stopped_early = True
+            log.warning("pageviews: time budget of %.0f min used; %d titles left for the next update",
+                        max_minutes, len(titles) - i)
+            break
         if i % 25 == 0:
             progress(0.3 + 0.7 * i / max(1, len(titles)), f"Pageviews {i}/{len(titles)}")
         start = "2015-07" if not t["fetched_through"] else t["fetched_through"]
@@ -585,11 +602,18 @@ def step_wikipedia_pageviews(progress: Progress = _noop, full: bool = False, max
             conn.execute("INSERT OR REPLACE INTO pageviews_fetch(wiki_title, fetched_through, fetched_at, status) VALUES (?,?,?,?)",
                          (t["wiki_title"], last_month, db.utcnow_iso(), "ok" if pv else "missing"))
         fetched += 1
-    n_titles = db.query("SELECT COUNT(*) AS n FROM wiki_titles WHERE wiki_title IS NOT NULL")[0]["n"]
-    status = S.OK if errors <= max(5, 0.05 * max(1, len(titles))) else S.DEGRADED
-    S.record_status("wikimedia_pageviews", status, records=n_titles, data_as_of=last_month,
-                    notes=f"{n_titles} fighters linked to Wikipedia articles; {fetched} pageview series updated, {errors} errors")
-    return {"titles": n_titles, "fetched": fetched, "errors": errors}
+    n_titles = db.query("SELECT COUNT(DISTINCT wiki_title) AS n FROM wiki_titles WHERE wiki_title IS NOT NULL")[0]["n"]
+    done_n = db.query("SELECT COUNT(*) n FROM pageviews_fetch WHERE status IN ('ok','missing')")[0]["n"]
+    coverage = done_n / n_titles if n_titles else 0.0
+    status = S.OK if (errors <= max(5, 0.05 * max(1, len(titles))) and coverage >= 0.95) else S.DEGRADED
+    note = (f"{n_titles} fighters linked to Wikipedia articles; pageview history downloaded for {coverage:.0%}; "
+            f"{fetched} series updated this run, {errors} errors")
+    if coverage < 0.95:
+        note += (". Popularity features stay DISABLED until coverage reaches 95% (partial coverage would bias the "
+                 "model); the download resumes on the next update" + (" (time budget reached)" if stopped_early else ""))
+        db.record_issue("wikimedia_pageviews", "warning", "pageviews_incomplete", note)
+    S.record_status("wikimedia_pageviews", status, records=n_titles, data_as_of=last_month, notes=note)
+    return {"titles": n_titles, "fetched": fetched, "errors": errors, "coverage": coverage, "stopped_early": stopped_early}
 
 
 # ============================================================ official rankings (UFC.com, Octagon fallback)
@@ -608,7 +632,7 @@ def step_official_rankings(progress: Progress = _noop, full: bool = False) -> di
             status = S.OK
             if mod is octagon:
                 latest_wiki = _latest_snapshot_entries("wikipedia")
-                agree = octagon.compare_with({"entries": latest_wiki}) if latest_wiki else None
+                agree = octagon.compare_with({"entries": latest_wiki}, snap) if latest_wiki else None
                 status = S.STALE if (agree is None or agree < 0.75) else S.OK
                 note = (f"No publication date in feed; champion agreement with latest Wikipedia snapshot: "
                         f"{'n/a' if agree is None else f'{agree:.0%}'}")
@@ -637,10 +661,10 @@ def step_sherdog(progress: Progress = _noop, full: bool = False, cap: int = 60) 
     rows = db.query(
         """SELECT f.fighter_id, f.name, f.dob FROM fighters f
            WHERE f.fighter_id NOT IN (SELECT fighter_id FROM nationality_evidence)
-             AND f.fighter_id NOT IN (SELECT substr(key, 9) FROM meta WHERE key LIKE 'sherdog:%')
+             AND f.fighter_id NOT IN (SELECT substr(key, 9) FROM meta WHERE key LIKE 'sherdog:%' AND value >= ?)
              AND f.fighter_id IN (SELECT fighter1_id FROM bouts b JOIN events e ON e.event_id=b.event_id WHERE e.date >= ?
                                   UNION SELECT fighter2_id FROM bouts b JOIN events e ON e.event_id=b.event_id WHERE e.date >= ?)
-           LIMIT ?""", (cutoff, cutoff, cap))
+           LIMIT ?""", ((date.today() - timedelta(days=90)).isoformat(), cutoff, cutoff, cap))
     found = 0
     for i, r in enumerate(rows):
         progress(i / max(1, len(rows)), f"Sherdog nationality lookup {i}/{len(rows)}: {r['name']}")

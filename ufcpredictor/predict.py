@@ -370,7 +370,7 @@ def predict_event(query: str, *, date_override: str | None = None, country: str 
     XA = stage_a_matrix(ff, spec, h).reindex(columns=meta["stage_a_columns"])
     sc = bundle["stage_a"].score(XA)
     pairs = generate_pairs(ff, sc, cfg, max_pairs=cfg.max_pairs)
-    P = ctx.pair_frame(ff, pairs, spec, cutoff, h)
+    P = ctx.pair_frame(ff, pairs, spec, cutoff, h, retrieval_scores=sc)
     X = P.reindex(columns=meta["columns"]).astype(float)
     groups = np.zeros(len(P), dtype=int)
     probs = score_all(bundle, X, groups)

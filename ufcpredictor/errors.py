@@ -82,7 +82,7 @@ class ModelError(UFCPError):
 
 
 class NotTrainedError(ModelError):
-    default_hint = "Train the model first (Model Performance page or `python -m ufcpredictor train`)."
+    default_hint = "Train the model first: Data Sources page -> 'Full refresh' (or 'Train'), or `python -m ufcpredictor refresh`."
 
 
 class EventResolutionError(UFCPError):

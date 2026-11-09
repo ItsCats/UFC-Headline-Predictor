@@ -1,0 +1,636 @@
+/**
+ * TypeScript mirror of the HTTP API in docs/CONTRACTS.md section 7 (and section 6 for /api/insights/*).
+ *
+ * Section 7 types are transcribed exactly. The insights payloads (section 6) are only described in prose in the
+ * contract, so their types below are the shapes this UI expects; `api/insights.ts` normalises the raw responses
+ * into these shapes and tolerates a few alternative key names.
+ */
+
+// ------------------------------------------------------------------------------------------------ errors
+
+/** Body of every non-2xx API response. */
+export interface ApiErrorBody {
+  error: {
+    type: string;
+    component: string;
+    message: string;
+    hint: string | null;
+    details: unknown;
+    traceback?: string | null;
+  };
+}
+
+// ------------------------------------------------------------------------------------------------ shared
+
+export type FightResult = "W" | "L" | "D" | "NC";
+
+export interface LastFight {
+  date: string;
+  event: string;
+  opponent: string;
+  result: FightResult;
+  method: string | null;
+  round: number | null;
+}
+
+export interface Booking {
+  event: string;
+  date: string | null;
+  opponent: string | null;
+  source: string;
+}
+
+export interface FighterSummary {
+  fighter_id: string;
+  name: string;
+  nationality: string | null;
+  division: string | null;
+  /** 0 = champion, 1..15, null = unranked/unknown */
+  rank: number | null;
+  rank_source: string | null;
+  is_champion: boolean;
+  is_interim_champion: boolean;
+  ufc_record: string;
+  win_streak: number;
+  loss_streak: number;
+  last_fight: LastFight | null;
+  days_since_last_fight: number | null;
+  age: number | null;
+  elo: number | null;
+  elo_rank_division: number | null;
+  main_events: number;
+  title_fights: number;
+  title_fight_wins: number;
+  title_defenses: number;
+  booked: Booking | null;
+  pageviews_monthly: number | null;
+}
+
+// ------------------------------------------------------------------------------------------------ health / dashboard
+
+export interface HealthResponse {
+  status: "ok";
+  version: string;
+  debug: boolean;
+  time: string;
+  db_path: string;
+  model_trained: boolean;
+}
+
+export type EventType = "numbered" | "fight_night" | "tuf_finale" | "special";
+export type Confidence = "high" | "medium" | "low";
+
+export interface UpcomingEvent {
+  event_id: string;
+  name: string;
+  date: string | null;
+  days_until: number | null;
+  location: string | null;
+  country: string | null;
+  event_type: EventType;
+  sources: string[];
+  announced_main_event: { fighter1: string; fighter2: string; source: string } | null;
+  top_prediction: { label: string; probability: number } | null;
+  confidence: Confidence | null;
+}
+
+export interface FreshnessEntry {
+  source: string;
+  status: string;
+  data_as_of: string | null;
+  last_success_at: string | null;
+  stale: boolean;
+  message: string | null;
+}
+
+export interface ChampionEntry {
+  division: string;
+  fighter: FighterSummary | null;
+  vacant: boolean;
+  interim: FighterSummary | null;
+  source: string;
+}
+
+export interface BacktestSummary {
+  top1: number | null;
+  top3: number | null;
+  top5: number | null;
+  log_loss: number | null;
+  n_events: number;
+  horizon_days: number;
+}
+
+export interface DashboardResponse {
+  last_update: { finished_at: string | null; status: string | null };
+  freshness: FreshnessEntry[];
+  upcoming_events: UpcomingEvent[];
+  champions: ChampionEntry[];
+  model: {
+    trained: boolean;
+    model_name: string | null;
+    version: string | null;
+    trained_at: string | null;
+    backtest: BacktestSummary | null;
+  };
+  warnings: string[];
+}
+
+export interface UpcomingEventsResponse {
+  events: UpcomingEvent[];
+  warnings: string[];
+}
+
+export interface ResolveMatch {
+  event_id: string | null;
+  name: string;
+  date: string | null;
+  hypothetical: boolean;
+  note: string;
+}
+
+export interface ResolveResponse {
+  matches: ResolveMatch[];
+}
+
+// ------------------------------------------------------------------------------------------------ prediction
+
+export interface PredictRequest {
+  event: string;
+  date?: string;
+  country?: string;
+  event_type?: string;
+  top_n?: number;
+}
+
+export interface Factor {
+  label: string;
+  detail: string;
+  impact: number;
+}
+
+export interface Matchup {
+  rank: number;
+  fighter1: FighterSummary;
+  fighter2: FighterSummary;
+  probability: number;
+  probability_range: [number, number] | null;
+  division: string | null;
+  is_title_fight: boolean;
+  is_rematch: boolean;
+  explanation: {
+    summary: string;
+    factors_up: Factor[];
+    factors_down: Factor[];
+    championship: string;
+    availability: string;
+  };
+}
+
+export interface FighterProbability {
+  fighter: FighterSummary;
+  probability: number;
+  most_likely_opponents: { name: string; probability: number }[];
+}
+
+export interface PredictionResult {
+  event: {
+    event_id: string | null;
+    name: string;
+    date: string;
+    date_estimated: boolean;
+    location: string | null;
+    country: string | null;
+    event_type: string;
+    hypothetical: boolean;
+    notes: string[];
+  };
+  as_of: string;
+  days_ahead: number;
+  model: {
+    name: string;
+    version: string;
+    trained_at: string;
+    backtest_top1: number | null;
+    backtest_top3: number | null;
+  };
+  announced_main_event: {
+    fighter1: string;
+    fighter2: string;
+    source: string;
+    model_rank: number | null;
+    model_probability: number | null;
+  } | null;
+  matchups: Matchup[];
+  other_probability: number;
+  fighters: FighterProbability[];
+  data_warnings: string[];
+  disclaimer: string;
+}
+
+export interface PredictionHistoryResponse {
+  predictions: {
+    id: number;
+    created_at: string;
+    event_name: string;
+    event_date: string;
+    top_pair: string;
+    top_prob: number;
+    main_event_announced: boolean;
+    outcome_pair: string | null;
+    outcome_rank: number | null;
+    outcome_prob: number | null;
+  }[];
+  summary: { n_scored: number; top1: number | null; top3: number | null };
+}
+
+// ------------------------------------------------------------------------------------------------ fighters
+
+export interface FightersResponse {
+  fighters: FighterSummary[];
+  warnings?: string[];
+}
+
+export interface FighterFight {
+  date: string;
+  event: string;
+  event_id: string;
+  opponent: string;
+  opponent_id: string | null;
+  result: FightResult;
+  method: string | null;
+  round: number | null;
+  time: string | null;
+  weight_class: string | null;
+  is_main_event: boolean;
+  is_title_bout: boolean;
+  elo_before: number | null;
+  elo_after: number | null;
+}
+
+export interface FighterStats {
+  slpm: number | null;
+  sapm: number | null;
+  sig_acc: number | null;
+  sig_def: number | null;
+  td_avg: number | null;
+  td_acc: number | null;
+  td_def: number | null;
+  sub_avg: number | null;
+  kd_per_fight: number | null;
+  finish_rate: number | null;
+  ko_wins: number;
+  sub_wins: number;
+  dec_wins: number;
+}
+
+export interface Reign {
+  division: string;
+  start: string;
+  end: string | null;
+  defenses: number;
+  interim: boolean;
+}
+
+export interface FighterDetail {
+  summary: FighterSummary;
+  bio: {
+    dob: string | null;
+    height_in: number | null;
+    reach_in: number | null;
+    stance: string | null;
+    nickname: string | null;
+    nationality_source: string | null;
+  };
+  fights: FighterFight[];
+  elo_history: { date: string; elo: number }[];
+  rank_history: { date: string; division: string; rank: number }[];
+  stats: FighterStats;
+  trend: { date: string; slpm: number | null; sapm: number | null; elo: number }[];
+  headlining: {
+    main_events: number;
+    numbered_main_events: number;
+    title_fights: number;
+    title_fight_wins: number;
+    title_defenses: number;
+    reigns: Reign[];
+  };
+  pageviews: { month: string; views: number }[];
+  warnings?: string[];
+}
+
+export interface DivisionsResponse {
+  divisions: {
+    division: string;
+    champion: FighterSummary | null;
+    interim: FighterSummary | null;
+    ranked: FighterSummary[];
+    source: string;
+    as_of: string | null;
+  }[];
+}
+
+// ------------------------------------------------------------------------------------------------ model performance
+
+export interface CalibrationBin {
+  p_mean: number;
+  freq: number;
+  count: number;
+}
+
+export interface CalibrationSeries {
+  model: string;
+  bins: CalibrationBin[];
+  ece: number | null;
+}
+
+/** Metric values may be null when undefined for a slice (e.g. no fighter-level truth). */
+export interface ModelPerformanceResponse {
+  available: boolean;
+  message: string | null;
+  selected_model: string | null;
+  generated_at: string | null;
+  config: Record<string, unknown>;
+  comparison: {
+    model: string;
+    top1: number | null;
+    top3: number | null;
+    top5: number | null;
+    log_loss: number | null;
+    brier: number | null;
+    ece: number | null;
+    fighter_top1: number | null;
+    fighter_top5: number | null;
+    n_events: number;
+  }[];
+  by_horizon: { model: string; horizon_days: number; top1: number | null; top3: number | null; top5: number | null; log_loss: number }[];
+  by_era: { era: string; model: string; n_events: number; top1: number | null; top3: number | null; top5: number | null; log_loss: number }[];
+  by_event_type: { event_type: string; model: string; n_events: number; top1: number | null; top3: number | null; log_loss: number }[];
+  by_year: { year: number; model: string; n_events: number; top1: number | null; top3: number | null; log_loss: number }[];
+  calibration: CalibrationSeries[];
+  fighter_calibration: CalibrationSeries[];
+  feature_importance: { feature: string; label: string; importance: number | null; method: string }[];
+  factor_analysis: {
+    feature: string;
+    label: string;
+    correlation: number | null;
+    headliner_rate_top_decile: number | null;
+    headliner_rate_bottom_decile: number | null;
+  }[];
+  candidate_recall: { horizon_days: number; pair_recall: number | null; fighter_recall: number }[];
+  ablations: { name: string; description: string; top1: number | null; top3: number | null; log_loss: number }[];
+  baselines_note: string;
+}
+
+// ------------------------------------------------------------------------------------------------ data sources / ops
+
+export interface SourceStatus {
+  source: string;
+  description: string;
+  role: string;
+  status: string;
+  last_attempt_at: string | null;
+  last_success_at: string | null;
+  last_error: string | null;
+  records: number | null;
+  data_as_of: string | null;
+  notes: string | null;
+  stale: boolean;
+}
+
+export interface SourcesResponse {
+  sources: SourceStatus[];
+}
+
+export interface DataIssue {
+  id: number;
+  created_at: string;
+  component: string;
+  severity: string;
+  code: string;
+  message: string;
+  details: Record<string, unknown> | null;
+}
+
+export interface DataIssuesResponse {
+  issues: DataIssue[];
+}
+
+export interface NetworkCheck {
+  url: string;
+  host: string;
+  dns: string;
+  status?: number;
+  ok: boolean;
+  challenge?: boolean;
+  error?: string;
+  latency_ms: number;
+}
+
+export interface DiagnosticsResponse {
+  network: NetworkCheck[];
+  environment: {
+    python: string;
+    platform: string;
+    packages: Record<string, string>;
+    data_dir: string;
+    debug: boolean;
+  };
+  database: { path: string; counts: Record<string, number>; size_bytes: number };
+  recent_fetches: {
+    source: string;
+    url: string;
+    started_at: string;
+    status_code: number | null;
+    outcome: string;
+    error: string | null;
+    duration_ms: number;
+  }[];
+}
+
+export type JobKind = "update" | "train" | "backtest" | "full";
+export type JobStatus = "queued" | "running" | "succeeded" | "failed";
+
+export interface Job {
+  id: number;
+  kind: string;
+  status: JobStatus;
+  /** 0..1 (values > 1 are treated as percent by the UI) */
+  progress: number;
+  message: string;
+  started_at: string | null;
+  finished_at: string | null;
+  error: string | null;
+  traceback: string | null;
+  log: string[];
+}
+
+export interface JobsResponse {
+  jobs: Job[];
+}
+
+export interface LogsResponse {
+  lines: string[];
+}
+
+// ------------------------------------------------------------------------------------------------ insights (section 6)
+
+/** `definitions` may arrive as a {term: explanation} map, a list of strings, or a single string. */
+export type Definitions = Record<string, string> | string[] | string | null | undefined;
+
+export interface InsightsBase {
+  definitions?: Definitions;
+  note?: string | null;
+  warnings?: string[];
+  filters?: Record<string, unknown>;
+}
+
+export interface Highlight {
+  label: string;
+  subject: string;
+  value: number | null;
+  detail: string | null;
+  metric: string | null;
+}
+
+export interface InsightsOverview extends InsightsBase {
+  highlights: Highlight[];
+  totals: Record<string, number | string | null>;
+  date_range: { start: string | null; end: string | null } | null;
+  method_split: { method: string; count: number; share: number | null }[];
+  finish_rate: number | null;
+}
+
+export interface TopFighterRef {
+  fighter_id?: string | null;
+  name: string;
+  elo?: number | null;
+}
+
+export interface CountryRow {
+  country: string;
+  fighters: number;
+  ufc_bouts: number;
+  wins: number;
+  losses: number;
+  win_rate: number | null;
+  finish_rate: number | null;
+  ko_rate: number | null;
+  sub_rate: number | null;
+  champions_ever: number;
+  title_fight_wins: number;
+  active_fighters: number;
+  ranked_now: number;
+  mean_elo_active: number | null;
+  top_fighters: TopFighterRef[];
+  score: number | null;
+}
+
+export interface InsightsCountries extends InsightsBase {
+  countries: CountryRow[];
+  unknown_nationality: number | null;
+  /** Countries left out by the min-fighters filter. */
+  excluded: { country: string; fighters: number }[];
+}
+
+export interface DivisionStatRow {
+  division: string;
+  bouts: number;
+  ko_tko_rate: number | null;
+  sub_rate: number | null;
+  decision_rate: number | null;
+  finish_rate: number | null;
+  avg_fight_minutes: number | null;
+  first_round_finish_rate: number | null;
+  sig_strikes_landed_per_min: number | null;
+  takedowns_per_15: number | null;
+  title_bouts: number | null;
+  current_champion: string | null;
+  knockdowns_per_fight: number | null;
+}
+
+export interface InsightsDivisions extends InsightsBase {
+  divisions: DivisionStatRow[];
+  highlights: Highlight[];
+}
+
+export interface TrendRow {
+  year: number;
+  events: number | null;
+  bouts: number | null;
+  finish_rate: number | null;
+  ko_rate: number | null;
+  sub_rate: number | null;
+  decision_rate: number | null;
+  avg_fight_minutes: number | null;
+  sig_strikes_per_min: number | null;
+  international_share: number | null;
+}
+
+export interface InsightsTrends extends InsightsBase {
+  years: TrendRow[];
+}
+
+export interface LeaderRow {
+  rank: number;
+  fighter_id: string | null;
+  name: string;
+  nationality: string | null;
+  division: string | null;
+  value: number | null;
+  detail: string | null;
+}
+
+export interface InsightsLeaders extends InsightsBase {
+  category: string;
+  categories: string[];
+  category_descriptions: Record<string, string>;
+  leaders: LeaderRow[];
+}
+
+export interface InsightsMethods extends InsightsBase {
+  methods: string[];
+  rounds: string[];
+  /** counts[methodIndex][roundIndex] */
+  counts: number[][];
+  finishes_by_round: { round: string; ko_tko: number | null; submissions: number | null; finishes: number; share_of_finishes: number | null; finish_hazard: number | null }[];
+  finish_minute: { minute: string; finishes: number; share: number | null }[];
+  unknown: number | null;
+}
+
+export interface UpsetRow {
+  date: string | null;
+  event: string | null;
+  division: string | null;
+  winner: string;
+  winner_id: string | null;
+  loser: string;
+  loser_id: string | null;
+  winner_prob: number | null;
+  winner_elo: number | null;
+  loser_elo: number | null;
+  method: string | null;
+  round: number | null;
+  is_title_bout: boolean;
+  is_main_event: boolean;
+}
+
+export interface InsightsUpsets extends InsightsBase {
+  upsets: UpsetRow[];
+  summary: { eligible_bouts: number | null; underdog_wins: number | null; underdog_win_rate: number | null } | null;
+}
+
+export const LEADER_CATEGORIES = [
+  "wins",
+  "ko_wins",
+  "sub_wins",
+  "title_fight_wins",
+  "main_events",
+  "fights",
+  "win_streak",
+  "elo_peak",
+  "elo_current",
+  "finish_rate",
+  "sig_strikes_landed",
+  "takedowns_landed",
+  "knockdowns",
+] as const;

@@ -1,0 +1,94 @@
+{
+ "batchcomplete": true,
+ "query": {
+  "normalized": [
+   {
+    "fromencoded": false,
+    "from": "jon jones",
+    "to": "Jon jones"
+   }
+  ],
+  "redirects": [
+   {
+    "from": "Stipe Miočić",
+    "to": "Stipe Miocic"
+   },
+   {
+    "from": "Poatan",
+    "to": "Alex Pereira"
+   },
+   {
+    "from": "Bones Jones",
+    "to": "Gunsmoke (Texas Hippie Coalition album)"
+   }
+  ],
+  "pages": [
+   {
+    "ns": 0,
+    "title": "Nonexistent Fighter Qwxyz",
+    "missing": true
+   },
+   {
+    "ns": 0,
+    "title": "Jon jones",
+    "missing": true
+   },
+   {
+    "pageid": 6145554,
+    "ns": 0,
+    "title": "Chris Duncan",
+    "description": "American baseball player (1981–2019)",
+    "descriptionsource": "local"
+   },
+   {
+    "pageid": 31521492,
+    "ns": 0,
+    "title": "Stipe Miocic",
+    "description": "American mixed martial artist (born 1982)",
+    "descriptionsource": "local"
+   },
+   {
+    "pageid": 42031348,
+    "ns": 0,
+    "title": "Alex Pereira",
+    "description": "Brazilian kickboxer and mixed martial artist (born 1987)",
+    "descriptionsource": "local"
+   },
+   {
+    "pageid": 43037777,
+    "ns": 0,
+    "title": "Derrick Lewis",
+    "description": "American mixed martial artist (born 1985)",
+    "descriptionsource": "local"
+   },
+   {
+    "pageid": 47391205,
+    "ns": 0,
+    "title": "Jon Jones",
+    "description": "American mixed martial artist (born 1987)",
+    "descriptionsource": "local"
+   },
+   {
+    "pageid": 58672996,
+    "ns": 0,
+    "title": "Khabib",
+    "description": "Name list",
+    "descriptionsource": "local"
+   },
+   {
+    "pageid": 69743306,
+    "ns": 0,
+    "title": "Josh Hokit",
+    "description": "American mixed martial artist (born 1997)",
+    "descriptionsource": "local"
+   },
+   {
+    "pageid": 77623390,
+    "ns": 0,
+    "title": "Gunsmoke (Texas Hippie Coalition album)",
+    "description": "2024 studio album by Texas Hippie Coalition",
+    "descriptionsource": "local"
+   }
+  ]
+ }
+}

@@ -1,0 +1,37 @@
+{{Short description|Mixed martial arts event in 2027}}
+{{Infobox MMA event
+|name= UFC Fight Night 296
+|image=
+|promotion= [[Ultimate Fighting Championship]]
+|date= {{start date|2027|1|16}}
+|venue= [[American Airlines Center]] 
+|city= [[Dallas, Texas]], United States
+|attendance=
+|gate= 
+|previousevent= [[UFC 335|UFC 335: Oliveira vs. Lopes]]
+|followingevent= [[UFC Fight Night 297]]
+}}
+
+'''''UFC Fight Night 296''''' is an upcoming [[mixed martial arts]] event produced by the [[Ultimate Fighting Championship]] that is scheduled to take place on January 16, 2027, at [[American Airlines Center]] in [[Dallas, Texas]], United States.<ref name="Dallas">{{Cite web|url=https://www.dallasnews.com/sports/other-sports/article/ufc-dallas-american-airlines-center-tickets-22491495.php|title=UFC sets January return to American Airlines Center in Dallas|publisher=dallasnews.com|author=Joey Hayden|date=2026-10-24|access-date=2026-10-25}}</ref><ref>{{Cite web|url=https://www.mmanews.com/article/prates-morales-van-kape-announced-ufc-336|title=Carlos Prates vs. Michael Morales, Joshua Van vs. Manel Kape announced for UFC 336|publisher=mmanews.com|author=Thomas Albano|date=2026-10-24|access-date=2026-10-25}}</ref><ref>{{Cite web|url=https://www.wfaa.com/article/entertainment/events/ufc-announces-upcoming-fight-night-event-in-dallas/287-a633d17c-254c-4059-8d46-c45a3333da71|title=UFC announces upcoming 'Fight Night' event in Dallas|publisher=wfaa.com|author=Kyle Means|date=2026-10-24|access-date=2026-10-25}}</ref><ref>{{Cite web|url=https://cagesidepress.com/2026/10/24/ufc-heads-back-to-dallas-on-january-16-2027/|title=UFC heads back to Dallas on January 16, 2027|publisher=cagesidepress.com|author=Staff|date=2026-10-24|access-date=2026-10-25}}</ref><ref>{{Cite web|url=https://www.fightmag.com/two-titles-at-ufc-336-van-faces-kape-while-prates-takes-on-morales/|title=Two titles at UFC 336: Van faces Kape, while Prates takes on Morales|publisher=fightmag.com|author=Parviz Iskenderov|date=2026-10-24|access-date=2026-10-25}}</ref>
+
+==Background==
+The event will mark the promotion's seventh visit to Dallas and first since [[UFC 277]] in July 2022.<ref name="Dallas"/>
+
+== See also ==
+{{Portal|Martial Arts}}
+* [[2027 in UFC]]
+* [[List of UFC events]]
+* [[List of current UFC fighters]]
+
+== References ==
+{{Reflist}}
+
+{{UFC Events}}
+{{2027 in mixed martial arts}}
+
+[[Category:Ultimate Fighting Championship flagship events]]
+[[Category:Sports competitions in Dallas]]
+[[Category:Mixed martial arts events in Dallas]]
+[[Category:2027 in mixed martial arts]]
+[[Category:2027 in sports in Texas]]
+[[Category:Scheduled mixed martial arts events]]
