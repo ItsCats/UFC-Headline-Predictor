@@ -1,4 +1,4 @@
-# Daily pipeline: update data -> (weekly) backtest + retrain -> score live accuracy -> export static site -> Netlify.
+# Daily pipeline: update data -> (weekly) backtest -> retrain -> champion forecast -> score live accuracy -> export -> Netlify.
 #
 # One-time setup (GitHub repo -> Settings -> Secrets and variables -> Actions -> New repository secret):
 #   NETLIFY_AUTH_TOKEN  personal access token (Netlify -> User settings -> Applications -> New access token)
@@ -53,15 +53,17 @@ jobs:
       - name: Update all data sources
         run: python -m ufcpredictor update
 
-      - name: Backtest + retrain (weekly, on first run, or when requested)
+      - name: Backtest - 13-year accuracy check and model selection (weekly, on first run, or when requested)
         run: |
-          if [ "${{ inputs.retrain }}" = "true" ] || [ ! -f data/models/production_bundle.joblib ] \
-             || [ -n "$(find data/models/production_bundle.joblib -mtime +6 2>/dev/null)" ]; then
+          if [ "${{ inputs.retrain }}" = "true" ] || [ ! -f data/artifacts/backtest_latest.json ] \
+             || [ -n "$(find data/artifacts/backtest_latest.json -mtime +6 2>/dev/null)" ]; then
             python -m ufcpredictor backtest
-            python -m ufcpredictor train
           else
-            echo "Model is less than 7 days old - skipping retrain"
+            echo "Backtest is less than 7 days old - reusing it (model choice and measured accuracy)"
           fi
+
+      - name: Retrain the headliner model on the latest data (daily)
+        run: python -m ufcpredictor train
 
       - name: Future Champions forecast (daily, so retirements / releases drop out quickly)
         run: python -m ufcpredictor forecast

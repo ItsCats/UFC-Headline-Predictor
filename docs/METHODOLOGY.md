@@ -179,7 +179,7 @@ Live predictions are logged and scored automatically when the event happens (pro
 ## 8. Hosting
 
 The online site (Netlify) is a static snapshot: a scheduled GitHub Actions job updates the data, scores live
-accuracy, retrains weekly, predicts every upcoming event and exports JSON next to the pre-built frontend
+accuracy, retrains daily (full backtest weekly), predicts every upcoming event and exports JSON next to the pre-built frontend
 (`python -m ufcpredictor export`). The desktop app (`python -m ufcpredictor serve`) offers everything plus
 custom/hypothetical predictions and the job controls.
 

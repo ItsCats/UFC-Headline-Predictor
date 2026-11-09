@@ -102,7 +102,7 @@ building a genuine out-of-sample track record (*Event Predictor → Prediction h
 
 Netlify serves static files, so the website online is a **snapshot that refreshes itself every day**: a scheduled
 GitHub Actions job (`.github/workflows/update-and-deploy.yml`) downloads new data, scores the live accuracy
-(predictions vs. newly announced main events), retrains weekly, predicts every upcoming event (plus the next two
+(predictions vs. newly announced main events), retrains the headliner model daily (the full 13-year backtest runs weekly), predicts every upcoming event (plus the next two
 numbered events) and deploys the result to Netlify. GitHub Actions minutes are unlimited for public repositories.
 
 One-time setup (about 10 minutes, no command line needed):
