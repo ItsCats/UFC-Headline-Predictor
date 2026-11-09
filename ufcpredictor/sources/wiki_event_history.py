@@ -27,6 +27,10 @@ from . import wiki_parsers as P
 
 log = get_logger("sources.wiki_event_history")
 
+# bump when parse_state / _state_columns change: stored rows are then re-parsed from their cached revisions
+PARSER_VERSION = "3"
+
+
 def ensure_table() -> None:
     """The ``event_article_state`` table is part of db.SCHEMA (created by db.init_db)."""
     db.init_db()
@@ -207,6 +211,14 @@ def backfill(horizons: tuple[int, ...], client=None, progress: Callable[[float, 
     ensure_table()
     client = client or WikipediaClient()
     progress = progress or (lambda p, m: log.info("[%3.0f%%] %s", 100 * p, m))
+    if db.get_meta("article_parser_version") != PARSER_VERSION:
+        res = reparse()
+        if res["missing_revids"]:   # revisions no longer cached: drop those rows so they are fetched again below
+            with db.session() as conn:
+                conn.executemany("DELETE FROM event_article_state WHERE revid=?",
+                                 [(r,) for r in res["missing_revids"]])
+        db.set_meta("article_parser_version", PARSER_VERSION)
+        log.info("event article states re-parsed with parser v%s: %s", PARSER_VERSION, res)
     index = load_index()
     events = db.query("SELECT event_id, name, date, event_number, status, wiki_title FROM events "
                       "WHERE event_number IS NOT NULL AND date >= ? AND status IN ('completed','scheduled') ORDER BY date",
@@ -360,11 +372,12 @@ def reparse(texts: dict[int, str] | None = None) -> dict[str, int]:
     rows = db.query("SELECT event_id, horizon, cutoff, revid FROM event_article_state WHERE revid IS NOT NULL")
     texts = texts if texts is not None else cached_revision_texts({int(r["revid"]) for r in rows})
     index = load_index()
-    updates, missing = [], 0
+    updates, missing, missing_ids = [], 0, set()
     for r in rows:
         text = texts.get(int(r["revid"]))
         if text is None:
             missing += 1
+            missing_ids.add(int(r["revid"]))
             continue
         updates.append({"event_id": r["event_id"], "horizon": r["horizon"],
                         **_state_columns(index, text, r["cutoff"])})
@@ -372,7 +385,7 @@ def reparse(texts: dict[int, str] | None = None) -> dict[str, int]:
         conn.executemany("UPDATE event_article_state SET main_f1=:main_f1, main_f2=:main_f2, main_source=:main_source, "
                          "card_ids=:card_ids, mentioned_ids=:mentioned_ids WHERE event_id=:event_id AND horizon=:horizon",
                          updates)
-    return {"rows": len(rows), "reparsed": len(updates), "missing": missing}
+    return {"rows": len(rows), "reparsed": len(updates), "missing": missing, "missing_revids": sorted(missing_ids)}
 
 
 def audit() -> dict[str, Any]:

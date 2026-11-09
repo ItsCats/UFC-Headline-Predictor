@@ -89,7 +89,8 @@ def fingerprint(cfg: ModelConfig) -> str:
     for sql in ("SELECT COUNT(*), MAX(date) FROM events WHERE status='completed'", "SELECT COUNT(*) FROM bouts",
                 "SELECT COUNT(*), MAX(published_at) FROM rankings_snapshots", "SELECT COUNT(*) FROM pageviews",
                 "SELECT COUNT(*), SUM(status IN ('ok','missing')) FROM pageviews_fetch",   # popularity on/off gate
-                "SELECT COUNT(*) FROM nationality_evidence", "SELECT COUNT(*), SUM(revid IS NOT NULL) FROM event_article_state", "SELECT COUNT(*) FROM wiki_titles"):
+                "SELECT COUNT(*) FROM nationality_evidence", "SELECT COUNT(*), SUM(revid IS NOT NULL), SUM(main_f1 IS NOT NULL), SUM(length(card_ids)), "
+                "SUM(length(mentioned_ids)) FROM event_article_state", "SELECT COUNT(*) FROM wiki_titles"):
         with db.reader() as conn:
             parts.append(str(tuple(conn.execute(sql).fetchone())))
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:16]

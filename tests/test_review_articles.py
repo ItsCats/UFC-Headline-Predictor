@@ -154,7 +154,7 @@ def test_implicit_main_is_stored_but_not_loaded_as_main_and_reparse_fixes_old_ro
             ["event_id", "horizon"])
     assert H.load_states()[("e300", 90)]["main"] == ("f_zh", "f_ya")          # old row: wrong stated main
     res = H.reparse({1: _article()})
-    assert res == {"rows": 1, "reparsed": 1, "missing": 0}
+    assert res == {"rows": 1, "reparsed": 1, "missing": 0, "missing_revids": []}
     st = H.load_states()[("e300", 90)]
     assert st["main"] is None and st["implicit_main"] == ("f_zh", "f_ya") and st["main_source"] == "implicit"
     assert st["card"] == {"f_ol", "f_ts"} and {"f_zh", "f_ya", "f_ol", "f_ts"} <= st["mentioned"]
@@ -170,7 +170,7 @@ def test_reparse_leaves_uncached_rows_alone(tmp_db):
             "event_id": "e300", "horizon": 60, "cutoff": "2024-02-13", "title": "UFC 300", "revid": 99,
             "main_f1": "f_zh", "main_f2": "f_ya", "main_source": "main card", "card_ids": "[]",
             "mentioned_ids": "[]", "retrieved_at": "x"}], ["event_id", "horizon"])
-    assert H.reparse({}) == {"rows": 1, "reparsed": 0, "missing": 1}
+    assert H.reparse({}) == {"rows": 1, "reparsed": 0, "missing": 1, "missing_revids": [99]}
     assert H.load_states()[("e300", 60)]["main"] == ("f_zh", "f_ya")
 
 
