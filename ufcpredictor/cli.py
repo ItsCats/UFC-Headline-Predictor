@@ -148,6 +148,9 @@ def main(argv: list[str] | None = None) -> int:
             _print_backtest(rep)
             meta = train_production(_progress, quick=args.quick)
             print(f"Trained model {meta['version']} (selected: {meta['selected_model']})")
+            from .tracking import run_tracking
+
+            run_tracking()        # score announced main events + log predictions for unannounced events
         elif args.cmd == "predict":
             from .predict import predict_event
 

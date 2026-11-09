@@ -40,11 +40,16 @@ def _work(kind: str, progress: Callable[[float, str], None]) -> dict[str, Any]:
     from .backtest import run_backtest
     from .ingest.pipeline import update_all
     from .predict import score_logged_predictions
+    from .tracking import run_tracking
     from .training import train_production
 
     if kind == "update":
         res = update_all(progress)
         score_logged_predictions()
+        try:   # live accuracy: score newly announced main events, predict newly listed events
+            res["tracking"] = run_tracking()
+        except Exception as exc:
+            res["tracking"] = {"error": str(exc)}
         return res
     if kind == "train":
         return train_production(progress)
@@ -57,6 +62,7 @@ def _work(kind: str, progress: Callable[[float, str], None]) -> dict[str, Any]:
         bt = run_backtest(progress=lambda p, m: progress(0.4 + 0.45 * p, m), quick=quick, ablations=not quick)
         out["backtest"] = {"selected_model": bt["selected_model"]}
         out["train"] = train_production(lambda p, m: progress(0.85 + 0.15 * p, m), quick=quick)
+        out["tracking"] = run_tracking()
         return out
     raise ValueError(f"unknown job kind {kind}")
 

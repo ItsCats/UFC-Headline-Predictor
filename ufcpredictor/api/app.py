@@ -127,6 +127,19 @@ def create_app() -> FastAPI:
                             top_n=max(1, min(req.top_n, 30)))
         return services._clean(res)
 
+    @app.get("/api/accuracy")
+    def accuracy():
+        """Live track record + Bayesian accuracy estimate (updates whenever a main event is announced)."""
+        from ..tracking import live_accuracy
+
+        return services._clean(live_accuracy())
+
+    @app.post("/api/tracking/run")
+    def tracking_run():
+        from ..tracking import run_tracking
+
+        return services._clean(run_tracking())
+
     @app.get("/api/predictions/history")
     def prediction_history():
         rows = db.query("SELECT id, created_at, event_name, event_date, top_pair, top_prob, main_event_announced, "
