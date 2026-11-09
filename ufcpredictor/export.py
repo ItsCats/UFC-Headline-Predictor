@@ -1,0 +1,132 @@
+"""Static-site export for hosting on Netlify (or any static host).
+
+Netlify serves static files (no long-running Python, no database), so the scheduled GitHub Action runs the
+engine and calls :func:`export_site`, which writes the pre-built frontend plus every API response the site
+needs as JSON files under ``<out>/data/``. The frontend detects ``data/manifest.json`` and switches to this
+read-only "static mode": predictions for every upcoming event (and the next two numbered events), fighter
+profiles, insights, model performance, data-source status and the live accuracy record.
+
+The URL -> file mapping is mirrored in ``frontend/src/api/client.ts`` (``staticPath``).
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+from pathlib import Path
+from typing import Any, Callable
+
+from . import db, services
+from .backtest import load_report, sanitize
+from .logging_setup import get_logger
+
+log = get_logger("export")
+WEB_DIR = Path(__file__).resolve().parent / "web"
+LEADER_CATEGORIES = ["wins", "ko_wins", "sub_wins", "title_fight_wins", "main_events", "fights", "win_streak", "elo_peak",
+                     "elo_current", "finish_rate", "sig_strikes_landed", "takedowns_landed", "knockdowns"]
+
+
+def safe_name(s: str) -> str:
+    """File-system/URL-safe key (mirrored in the frontend)."""
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", s).strip("_")[:120] or "x"
+
+
+def _write(path: Path, obj: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(sanitize(obj), separators=(",", ":"), default=str), encoding="utf-8")
+
+
+def export_site(out: Path, progress: Callable[[float, str], None] | None = None, max_fighters: int = 1500) -> dict[str, Any]:
+    from . import insights as I
+    from .errors import UFCPError
+    from .predict import predict_event, upcoming_events
+    from .tracking import live_accuracy
+
+    progress = progress or (lambda p, m: log.info("[%3.0f%%] %s", 100 * p, m))
+    out = Path(out)
+    if out.exists():
+        shutil.rmtree(out)
+    if not (WEB_DIR / "index.html").exists():
+        raise UFCPError("Frontend build not found (ufcpredictor/web). Run `npm ci && npm run build` in frontend/.",
+                        component="export")
+    shutil.copytree(WEB_DIR, out)
+    # single-page-app routing on Netlify (deep links like /fighters/<id> must serve index.html)
+    (out / "_redirects").write_text("/*    /index.html   200\n", encoding="utf-8")
+    d = out / "data"
+    warnings: list[str] = []
+    progress(0.05, "Dashboard, events, sources")
+    _write(d / "dashboard.json", services.dashboard())
+    _write(d / "sources.json", {"sources": services.sources()})
+    _write(d / "issues.json", {"issues": services.issues(limit=300)})
+    _write(d / "divisions.json", {"divisions": services.divisions()})
+    rep = load_report()
+    perf = dict(rep) if rep else {"available": False, "message": "No backtest has been run yet."}
+    for k in ("ablations", "feature_importance", "factor_analysis", "candidate_recall", "comparison", "by_horizon",
+              "by_era", "by_event_type", "by_year", "calibration", "fighter_calibration"):
+        perf.setdefault(k, [])
+    try:
+        from .api.app import _importance
+        from .training import load_bundle
+
+        perf["feature_importance"] = _importance(load_bundle())
+    except Exception as exc:
+        log.info("feature importance unavailable for export: %s", exc)
+    _write(d / "model_performance.json", perf)
+    _write(d / "accuracy.json", live_accuracy())
+    # predictions: every upcoming event + the next two not-yet-scheduled numbered events
+    progress(0.15, "Predictions")
+    preds_index = []
+    targets = [(e["event_id"], e["name"]) for e in upcoming_events()]
+    nums = [e["event_number"] for e in db.query("SELECT event_number FROM events WHERE event_number IS NOT NULL")]
+    if nums:
+        nxt = max(nums) + 1
+        targets += [(f"UFC {nxt}", f"UFC {nxt}"), (f"UFC {nxt + 1}", f"UFC {nxt + 1}")]
+    fighter_ids: set[str] = set()
+    for i, (key, name) in enumerate(targets):
+        try:
+            res = predict_event(key, top_n=15, log_prediction=False)
+        except UFCPError as exc:
+            warnings.append(f"Prediction for {name} unavailable: {exc}")
+            continue
+        fname = safe_name(key)
+        _write(d / "predictions" / f"{fname}.json", res)
+        preds_index.append({"key": key, "file": f"predictions/{fname}.json", "name": res["event"]["name"],
+                            "date": res["event"]["date"], "hypothetical": res["event"]["hypothetical"]})
+        for m in res["matchups"]:
+            fighter_ids |= {m["fighter1"]["fighter_id"], m["fighter2"]["fighter_id"]}
+        progress(0.15 + 0.35 * (i + 1) / max(1, len(targets)), f"Predicted {name}")
+    _write(d / "predictions" / "index.json", {"events": preds_index})
+    # fighters: active list + profiles
+    progress(0.5, "Fighters")
+    active = services.search_fighters(None, None, True, max_fighters)
+    _write(d / "fighters" / "index.json", {"fighters": active})
+    fighter_ids |= {f["fighter_id"] for f in active}
+    for i, fid in enumerate(sorted(fighter_ids)):
+        prof = services.fighter_profile(fid)
+        if prof:
+            _write(d / "fighters" / f"{safe_name(fid)}.json", prof)
+        if i % 200 == 0:
+            progress(0.5 + 0.3 * i / max(1, len(fighter_ids)), f"Fighter profiles {i}/{len(fighter_ids)}")
+    # insights
+    progress(0.82, "Insights")
+    _write(d / "insights" / "overview.json", I.overview())
+    _write(d / "insights" / "countries.json", I.countries())
+    _write(d / "insights" / "divisions.json", I.divisions())
+    _write(d / "insights" / "trends.json", I.trends())
+    _write(d / "insights" / "methods.json", I.methods_by_round())
+    _write(d / "insights" / "upsets.json", I.upsets(limit=30))
+    for c in LEADER_CATEGORIES:
+        try:
+            _write(d / "insights" / f"leaders_{c}.json", I.leaders(c, limit=25))
+        except Exception as exc:
+            warnings.append(f"Leaders '{c}' unavailable: {exc}")
+    history = db.query("SELECT id, created_at, event_name, event_date, top_pair, top_prob, main_event_announced, "
+                       "outcome_pair, outcome_rank, outcome_prob FROM predictions ORDER BY id DESC LIMIT 300")
+    _write(d / "predictions_history.json", {"predictions": history})
+    manifest = {"mode": "static", "generated_at": db.utcnow_iso(), "predictions": len(preds_index),
+                "fighters": len(fighter_ids), "warnings": warnings,
+                "note": "Read-only snapshot generated by the scheduled pipeline; custom/hypothetical predictions and jobs "
+                        "require the local app (python -m ufcpredictor serve)."}
+    _write(d / "manifest.json", manifest)
+    progress(1.0, f"Static site written to {out}")
+    return manifest

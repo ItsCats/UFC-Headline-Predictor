@@ -1,0 +1,16 @@
+# The site is built by the GitHub Actions pipeline (.github/workflows/update-and-deploy.yml) and deployed with
+# `netlify deploy --dir site`, so Netlify does not need to build anything itself.
+[build]
+  publish = "site"
+  command = "echo 'Built by GitHub Actions - see .github/workflows/update-and-deploy.yml'"
+
+# single-page app: every route serves index.html (data files are real files and are served as-is)
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+[[headers]]
+  for = "/data/*"
+  [headers.values]
+    Cache-Control = "public, max-age=300"
