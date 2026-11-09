@@ -50,7 +50,7 @@ export function GeographyTab() {
       {f.bar}
       <Async state={st} skeleton={<SkeletonCard height={420} />} errorTitle="Geography unavailable">
         {(d) => {
-          const countries = arr(d.countries).map((r) => ({
+          const countries = arr(d.countries).map((r): Row => ({
             ...r,
             home_gap: isNum(r.home_win_rate) && isNum(r.away_win_rate) ? r.home_win_rate - r.away_win_rate : null,
           }));

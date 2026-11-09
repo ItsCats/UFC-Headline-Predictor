@@ -1,5 +1,6 @@
 /**
- * Insights - the stats explorer: countries, divisions, trends, leaders, methods by round, upsets.
+ * Insights - the stats explorer: countries, divisions, trends, leaders, methods by round, upsets, plus deep dives
+ * (stat leaders, countries & regions, striking, grappling, rounds & time, events & venues, physical & age, judging & Elo).
  * Every tab shows the backend's `definitions` so each number is explained.
  */
 import { useSearchParams } from "react-router-dom";
@@ -16,14 +17,30 @@ import { LeadersTab } from "./insights/LeadersTab";
 import { MethodsTab } from "./insights/MethodsTab";
 import { TrendsTab } from "./insights/TrendsTab";
 import { UpsetsTab } from "./insights/UpsetsTab";
+import { EventsTab } from "./insights/EventsTab";
+import { FighterStatsTab } from "./insights/FighterStatsTab";
+import { GeographyTab } from "./insights/GeographyTab";
+import { GrapplingTab } from "./insights/GrapplingTab";
+import { JudgingTab } from "./insights/JudgingTab";
+import { PhysicalTab } from "./insights/PhysicalTab";
+import { RoundsTab } from "./insights/RoundsTab";
+import { StrikingTab } from "./insights/StrikingTab";
 import { Highlights } from "./insights/shared";
 
 const TABS = [
-  { key: "countries", label: "Countries" },
+  { key: "countries", label: "Country ranking" },
+  { key: "geography", label: "Countries & regions" },
   { key: "divisions", label: "Divisions" },
   { key: "trends", label: "Trends" },
-  { key: "leaders", label: "Leaders" },
+  { key: "leaders", label: "Record books" },
+  { key: "stat_leaders", label: "Stat leaders" },
+  { key: "striking", label: "Striking" },
+  { key: "grappling", label: "Grappling" },
+  { key: "rounds", label: "Rounds & time" },
   { key: "methods", label: "Methods by round" },
+  { key: "events", label: "Events & venues" },
+  { key: "physical", label: "Physical & age" },
+  { key: "judging", label: "Judging & Elo" },
   { key: "upsets", label: "Biggest upsets" },
 ] as const;
 type TabKey = (typeof TABS)[number]["key"];
@@ -65,18 +82,27 @@ export function Insights() {
     <>
       <PageHeader title="Insights">
         Explore the history of the UFC: which countries produce the best fighters, which divisions get the most knockouts, how the sport has
-        changed, and who leads the record books.
+        changed, who leads the record books - and deep dives into striking, grappling, rounds, venues, age and judging. Every number is computed
+        from the stored fight data and shown with its sample size.
       </PageHeader>
       <div className="stack">
         <Overview />
         <div>
-          <Tabs label="Insights sections" tabs={[...TABS]} value={tab} onChange={(k) => setParams({ tab: k }, { replace: true })} />
+          <Tabs label="Insights sections" className="tabs-wrap" tabs={[...TABS]} value={tab} onChange={(k) => setParams({ tab: k }, { replace: true })} />
           {tab === "countries" && <CountriesTab />}
           {tab === "divisions" && <DivisionsTab />}
           {tab === "trends" && <TrendsTab />}
           {tab === "leaders" && <LeadersTab />}
           {tab === "methods" && <MethodsTab />}
           {tab === "upsets" && <UpsetsTab />}
+          {tab === "geography" && <GeographyTab />}
+          {tab === "stat_leaders" && <FighterStatsTab />}
+          {tab === "striking" && <StrikingTab />}
+          {tab === "grappling" && <GrapplingTab />}
+          {tab === "rounds" && <RoundsTab />}
+          {tab === "events" && <EventsTab />}
+          {tab === "physical" && <PhysicalTab />}
+          {tab === "judging" && <JudgingTab />}
         </div>
       </div>
     </>

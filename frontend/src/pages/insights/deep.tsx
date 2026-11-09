@@ -50,10 +50,13 @@ export const isNum = (v: unknown): v is number => typeof v === "number" && Numbe
 
 // ------------------------------------------------------------------------------------------------ formats
 
-export type Fmt = "pct" | "pct0" | "int" | "dec1" | "dec2" | "dec3" | "pp" | "min" | "text" | "inch" | "age";
+export type Fmt = "pct" | "pct0" | "int" | "dec1" | "dec2" | "dec3" | "pp" | "chg" | "min" | "text" | "inch" | "age";
 
 /** Signed percentage points: 0.0123 -> "+1.2 pp". */
 export const pp = (v: number | null | undefined) => (isNum(v) ? `${v > 0 ? "+" : v < 0 ? "−" : "±"}${Math.abs(v * 100).toFixed(1)} pp` : "—");
+
+/** Signed relative change: 0.107 -> "+10.7%". */
+export const chg = (v: number | null | undefined) => (isNum(v) ? `${v > 0 ? "+" : v < 0 ? "−" : "±"}${Math.abs(v * 100).toFixed(1)}%` : "—");
 
 export function fmtv(v: unknown, f: Fmt = "text"): string {
   if (f === "text") return v === null || v === undefined || v === "" ? "—" : String(v);
@@ -73,6 +76,8 @@ export function fmtv(v: unknown, f: Fmt = "text"): string {
       return num(v, 3);
     case "pp":
       return pp(v);
+    case "chg":
+      return chg(v);
     case "min":
       return `${num(v, 2)} min`;
     case "inch":
@@ -209,7 +214,7 @@ export function VBars({ data, xKey, series, fmt, refValue, refLabel, height = 25
           <BarChart data={data} margin={{ top: 10, right: 12, left: 0, bottom: 0 }} barCategoryGap="22%" barGap={2}>
             <CartesianGrid vertical={false} stroke={c.grid} />
             <XAxis dataKey={xKey} interval={0} {...axis} tick={{ ...axis.tick, fontSize: narrowScreen() ? 10 : 11.5 }} />
-            <YAxis width={48} tickFormatter={(v: number) => fmtv(v, fmt === "pct" ? "pct0" : fmt === "pp" ? "pp" : fmt)} domain={domain ?? [0, "auto"]} {...axis} />
+            <YAxis width={48} tickFormatter={(v: number) => fmtv(v, fmt === "pct" ? "pct0" : fmt)} domain={domain ?? [0, "auto"]} {...axis} />
             <Tooltip cursor={{ fill: c.grid, opacity: 0.5 }} content={<ThemedTooltip fmt={(v) => fmtv(v, fmt)} extra={extra} />} />
             {isNum(refValue) && <ReferenceLine y={refValue} stroke={c.axis} strokeDasharray="4 4" label={refLabel ? { value: refLabel, position: "insideTopRight", fill: c.axis, fontSize: 11 } : undefined} />}
             {present.map((s, i) => (

@@ -5,7 +5,7 @@ import { Async, SkeletonCard } from "../../components/States";
 import { num, pct } from "../../lib/format";
 import { useChartColors } from "../../lib/theme";
 import { ResponseMeta } from "./shared";
-import { arr, Explain, HBars, Kpis, Lines, Pick, pp, Table, useDeep, useDeepFilters, VBars, type Fmt, type Row } from "./deep";
+import { arr, chg, Explain, HBars, Kpis, Lines, Pick, pp, Table, useDeep, useDeepFilters, VBars, type Fmt, type Row } from "./deep";
 
 type M = "sig_per_min" | "sig_accuracy" | "td_accuracy" | "td_attempts_per_15" | "kd_per_15" | "ctrl_share" | "head_share" | "leg_share";
 const METRICS: { key: M; label: string; fmt: Fmt }[] = [
@@ -58,7 +58,7 @@ export function RoundsTab() {
                 { label: "Finishes in a round's last minute", value: pct(late?.last_minute_share), note: `uniform would be 20% · ${num(late?.last_10_seconds)} in the last 10 s` },
                 { label: "Won R1 on strikes → won", value: pct(coast?.round1_winner?.win_rate), note: `${num(coast?.round1_winner?.n)} fighters` },
                 { label: "Up 2 rounds → won", value: pct(coast?.leaders?.win_rate), note: `${num(coast?.leaders?.n)} fighters · comeback ${pct(coast?.trailing?.win_rate)}` },
-                { label: "Champ. rounds vs R1-3", value: e && l ? pp(rel(l.sig_per_min, e.sig_per_min)) : "—", note: "sig. strike output, 5-round decisions" },
+                { label: "Champ. rounds vs R1-3", value: e && l ? chg(rel(l.sig_per_min, e.sig_per_min)) : "—", note: "sig. strike output, 5-round decisions" },
               ]} />
               <Card title="Round-by-round profile" sub={`${fmt}-round bouts · ${sample === "decisions" ? "bouts that went the distance" : "every round fought"} · per fighter`}
                 actions={<>
@@ -98,7 +98,7 @@ export function RoundsTab() {
                       { key: "ctrl_share", header: "Control", fmt: "pct" },
                       { key: "head_share", header: "Head", fmt: "pct" },
                     ]} />
-                    <Explain>{num(e.bouts)} five-round decisions with round data. Rounds 4-5 vs 1-3: sig. strike output {pp(rel(l.sig_per_min, e.sig_per_min))} (relative), knockdown rate {pp(rel(l.kd_per_15, e.kd_per_15))} (relative), takedown accuracy {pp(l.td_accuracy - e.td_accuracy)}.</Explain>
+                    <Explain>{num(e.bouts)} five-round decisions with round data. Rounds 4-5 vs 1-3: sig. strike output {chg(rel(l.sig_per_min, e.sig_per_min))}, knockdown rate {chg(rel(l.kd_per_15, e.kd_per_15))}, takedown accuracy {pp(l.td_accuracy - e.td_accuracy)}.</Explain>
                   </Card>
                 )}
               </div>
@@ -117,11 +117,11 @@ export function RoundsTab() {
                       { key: "n", header: "Fighters", fmt: "int" },
                       { key: "r12_per_min", header: "R1-2/min", fmt: "dec2" },
                       { key: "r3_per_min", header: "R3/min", fmt: "dec2" },
-                      { key: "r3_output_change", header: "R3 change", fmt: "pp" },
+                      { key: "r3_output_change", header: "R3 change", fmt: "chg" },
                       { key: "won_r3", header: "Won R3", fmt: "pct" },
                       { key: "win_rate", header: "Won bout", fmt: "pct", strong: true },
                     ]} />
-                    <Explain>R3 change = round-3 output vs the fighter's own round 1-2 rate: {pp(coast.leaders?.r3_output_change)} for leaders vs {pp(coast.trailing?.r3_output_change)} for the fighters trailing them.</Explain>
+                    <Explain>R3 change = round-3 output vs the fighter's own round 1-2 rate: {chg(coast.leaders?.r3_output_change)} for leaders vs {chg(coast.trailing?.r3_output_change)} for the fighters trailing them.</Explain>
                   </Card>
                 )}
               </div>

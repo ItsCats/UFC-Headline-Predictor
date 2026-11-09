@@ -5,7 +5,7 @@ import { Async, SkeletonCard } from "../../components/States";
 import { num, pct } from "../../lib/format";
 import { useChartColors } from "../../lib/theme";
 import { ResponseMeta } from "./shared";
-import { arr, Explain, HBars, Kpis, Lines, Pick, pp, Table, useDeep, useDeepFilters, VBars, WL_SPECS, type Row, type Spec } from "./deep";
+import { arr, chg, Explain, HBars, Kpis, Lines, Pick, pp, Table, useDeep, useDeepFilters, VBars, WL_SPECS, type Row, type Spec } from "./deep";
 
 export const STAT_SPECS: Spec[] = [
   { key: "bouts", header: "Bouts", fmt: "int" },
@@ -83,7 +83,7 @@ export function StrikingTab() {
               {leg && (
                 <Card title="Leg-kick accumulation" sub="Leg strikes landed in rounds 1-2 vs the opponent's round-3 output (bouts reaching round 3)">
                   <div className="grid grid-2">
-                    <VBars data={arr(leg.buckets)} xKey="bucket" fmt="pp" refValue={leg.baseline?.opp_r3_vs_r1} refLabel="all bouts" domain={["auto", "auto"]}
+                    <VBars data={arr(leg.buckets)} xKey="bucket" fmt="chg" refValue={leg.baseline?.opp_r3_vs_r1} refLabel="all bouts" domain={["auto", "auto"]}
                       series={[{ key: "opp_r3_vs_r1", label: "Opponent R3 vs R1 output", color: c.series[0] }]}
                       extra={(r) => `${num(r.n)} fighters · opp. ${num(r.opp_r1_per_min, 2)} → ${num(r.opp_r3_per_min, 2)} sig/min · win ${pct(r.win_rate)}`} />
                     <Table rows={[...arr(leg.buckets), leg.baseline].filter(Boolean)} specs={[
@@ -91,11 +91,11 @@ export function StrikingTab() {
                       { key: "n", header: "Fighters", fmt: "int" },
                       { key: "opp_r1_per_min", header: "Opp R1/min", fmt: "dec2" },
                       { key: "opp_r3_per_min", header: "Opp R3/min", fmt: "dec2" },
-                      { key: "opp_r3_vs_r1", header: "Change", fmt: "pp", strong: true },
+                      { key: "opp_r3_vs_r1", header: "Change", fmt: "chg", strong: true },
                       { key: "win_rate", header: "Win %", fmt: "pct" },
                     ]} />
                   </div>
-                  <Explain>Change = the opponent's round-3 sig. strikes per minute vs their round-1 rate. The dashed line is the same change over all bouts ({pp(leg.baseline?.opp_r3_vs_r1)}); bars below it mean the kicked opponent picked up their pace less than usual.</Explain>
+                  <Explain>Change = the opponent's round-3 sig. strikes per minute vs their round-1 rate. The dashed line is the same change over all bouts ({chg(leg.baseline?.opp_r3_vs_r1)}); bars below it mean the kicked opponent picked up their pace less than usual.</Explain>
                 </Card>
               )}
               {ko && (
