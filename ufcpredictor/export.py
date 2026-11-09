@@ -107,6 +107,13 @@ def export_site(out: Path, progress: Callable[[float, str], None] | None = None,
     active = services.search_fighters(None, None, True, max_fighters)
     _write(d / "fighters" / "index.json", {"fighters": active})
     fighter_ids |= {f["fighter_id"] for f in active}
+    try:   # every fighter the Future Champions page links to (incl. retired / released ones it lists as left out)
+        from .champions_forecast import load_forecast
+
+        fc = load_forecast() or {}
+        fighter_ids |= {x["fighter_id"] for key in ("fighters", "excluded") for x in fc.get(key) or [] if x.get("fighter_id")}
+    except Exception as exc:
+        warnings.append(f"Champion forecast fighters not added to profiles: {exc}")
     for i, fid in enumerate(sorted(fighter_ids)):
         prof = services.fighter_profile(fid)
         if prof:

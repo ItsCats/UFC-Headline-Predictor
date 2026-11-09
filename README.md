@@ -10,7 +10,8 @@ strictly chronological, leakage-safe backtest, and ships as a local web app (Fas
   availability, factors raising/lowering the probability).
 * **Dashboard** – upcoming events, announced vs predicted main events, current champions, data freshness.
 * **Future Champions** – who will win a UFC title in the next 1-10 years and in which year: division races,
-  Contender Series / TUF prospects, top-ranked contenders, with the forecast's measured reliability.
+  Contender Series / TUF prospects, top-ranked contenders, with the forecast's measured reliability. Retired and
+  released fighters (no longer on the UFC roster) are left out and listed separately.
 * **Fighters** – profiles with Elo history, rank history, performance trends, fight log, title reigns.
 * **Insights** – stats explorer: which countries produce the best fighters, which divisions have the most
   KOs/submissions, finish-rate trends by year, all-time leaders, methods by round, biggest upsets.

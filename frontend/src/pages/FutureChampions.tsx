@@ -8,8 +8,8 @@ import { Link, useSearchParams } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api, foldText } from "../api/client";
 import { useApi } from "../api/hooks";
-import type { ChampionForecastResponse, DivisionRace, ForecastEvaluation, ForecastFighter, ForecastOrigin } from "../api/types";
-import { Badge, RankBadge } from "../components/Badges";
+import type { ChampionForecastResponse, DivisionRace, ExcludedFighter, ForecastEvaluation, ForecastFighter, ForecastOrigin } from "../api/types";
+import { Badge, RankBadge, RosterBadge } from "../components/Badges";
 import { ThemedTooltip, useAxisProps } from "../components/charts";
 import { Card, FighterLink, PageHeader, Tabs } from "../components/Common";
 import { DataTable, type Column } from "../components/DataTable";
@@ -459,6 +459,43 @@ function TableTab({ tab, d, scale }: { tab: Exclude<TabKey, "races">; d: Champio
 
 // ------------------------------------------------------------------------------------------------ method
 
+const EXCLUDED_ROWS = 12;
+
+/** Fighters the model rated but who can no longer win a UFC title (retired / released). */
+function ExcludedBox({ d }: { d: ChampionForecastResponse }) {
+  const rows = d.excluded ?? [];
+  if (!rows.length) return null;
+  const shown = rows.slice(0, EXCLUDED_ROWS);
+  return (
+    <details className="disclosure card">
+      <summary style={{ marginTop: 0, fontWeight: 650, color: "var(--text-primary)" }}>
+        Left out: no longer on the UFC roster ({rows.length}{rows.length >= 25 ? "+" : ""})
+      </summary>
+      <div className="stack mt-16" style={{ gap: 10 }}>
+        <p className="secondary small" style={{ margin: 0 }}>
+          Retired or released fighters cannot win a UFC title, so they are removed before each division's probabilities
+          are capped. Status comes from Wikipedia's <em>List of current UFC fighters</em>
+          {d.roster_as_of ? ` (revision of ${date(d.roster_as_of)})` : ""}, checked on every data update. The last column
+          is what the model would have given them over 10 years had they still been under contract.
+        </p>
+        <div className="card card-flush">
+          <DataTable<ExcludedFighter>
+            compact
+            rows={shown}
+            rowKey={(e) => e.fighter_id}
+            columns={[
+              { key: "name", header: "Fighter", render: (e) => <span className="strong"><FighterLink id={e.fighter_id} name={e.name} /></span> },
+              { key: "div", header: "Division", render: (e) => <span className="small">{e.division ?? "—"}</span> },
+              { key: "st", header: "Status", render: (e) => <RosterBadge status={{ code: e.status, label: e.status_label, date: e.status_date }} /> },
+              { key: "p", header: "10 yrs if active", numeric: true, render: (e) => pct(e.p10_if_active) },
+            ]}
+          />
+        </div>
+      </div>
+    </details>
+  );
+}
+
 function MethodBox({ d }: { d: ChampionForecastResponse }) {
   const evals = [...d.evaluation].sort((a, b) => a.horizon_years - b.horizon_years);
   return (
@@ -536,6 +573,7 @@ export function FutureChampions() {
             <Tabs label="Forecast views" tabs={[...TABS]} value={tab} onChange={(k) => setParams(k === "races" ? {} : { tab: k }, { replace: true })} />
             {tab === "races" ? <RacesTab d={d} scale={scale} /> : <TableTab key={tab} tab={tab} d={d} scale={scale} />}
           </div>
+          <ExcludedBox d={d} />
           <MethodBox d={d} />
         </div>
       )}

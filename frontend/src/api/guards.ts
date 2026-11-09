@@ -58,7 +58,7 @@ export function guardAccuracy(a: AccuracyResponse): AccuracyResponse {
 
 export function guardChampionForecast(f: ChampionForecastResponse): ChampionForecastResponse {
   if (typeof f !== "object" || f === null) return { available: false, message: "The champion forecast response was empty." } as ChampionForecastResponse;
-  lists(f, ["horizons", "years", "fighters", "prospects", "ranked", "division_races", "current_champions", "evaluation"]);
+  lists(f, ["horizons", "years", "fighters", "prospects", "ranked", "division_races", "current_champions", "evaluation", "excluded"]);
   for (const r of f.division_races) lists(r, ["contenders"]);
   for (const e of f.evaluation) lists(e, ["calibration"]);
   for (const x of [...f.fighters, ...f.prospects, ...f.ranked]) {

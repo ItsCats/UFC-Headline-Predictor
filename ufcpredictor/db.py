@@ -227,6 +227,19 @@ CREATE TABLE IF NOT EXISTS scheduled_bouts (
 );
 
 -- Point-in-time state of numbered-event Wikipedia articles (rumour/report signal), per horizon.
+CREATE TABLE IF NOT EXISTS roster_status (
+    fighter_id TEXT PRIMARY KEY,
+    on_roster INTEGER NOT NULL,      -- listed under "Debuted fighters" of 'List of current UFC fighters'
+    roster_division TEXT,
+    status_note TEXT,                -- the article's "result / next fight / status" text
+    departure_reason TEXT,           -- 'Retired' / 'Released' when listed under recent releases and retirements
+    departure_date TEXT,
+    first_missing_at TEXT,           -- first update at which the fighter was no longer listed
+    last_listed_at TEXT,
+    suspended_until TEXT,            -- anti-doping suspension: eligible to fight again on this date
+    source_revision TEXT,
+    updated_at TEXT
+);
 CREATE TABLE IF NOT EXISTS event_article_state (
     event_id TEXT NOT NULL,
     horizon INTEGER NOT NULL,          -- days before the event (0 = current article, live)

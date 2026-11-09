@@ -175,7 +175,10 @@ def search_fighters(q: str | None, division: str | None, active_only: bool, limi
     bookings = known_bookings(None, ctx)
     ids: list[str]
     if active_only:
-        cand = ff
+        from .sources import roster
+
+        gone = {f for f, st in roster.unavailable().items() if st and st["code"] != "suspended"}
+        cand = ff[~ff.index.isin(list(gone))]
         if division:
             cand = cand[cand["division"] == division]
         if q:

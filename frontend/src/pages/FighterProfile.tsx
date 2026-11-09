@@ -5,7 +5,7 @@ import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Too
 import { api } from "../api/client";
 import { useApi } from "../api/hooks";
 import type { FighterDetail, FighterFight } from "../api/types";
-import { Badge, RankBadge, ResultBadge } from "../components/Badges";
+import { Badge, RankBadge, ResultBadge, RosterBadge } from "../components/Badges";
 import { ChartLegend, ThemedTooltip, niceDomain, niceTicks, timeAxis, toTime, useAxisProps, type SeriesSpec } from "../components/charts";
 import { Card, FighterLink, PageHeader, StatTile, initials } from "../components/Common";
 import { DataTable } from "../components/DataTable";
@@ -240,12 +240,20 @@ export function FighterProfile() {
               <RankBadge rank={f.rank} champion={f.is_champion || f.is_interim_champion} interim={f.is_interim_champion} />
               {f.is_champion && <Badge tone="gold">Champion</Badge>}
               {f.is_interim_champion && <Badge tone="gold">Interim champion</Badge>}
+              <RosterBadge status={f.roster_status} />
             </div>
             <div className="secondary">
               {d.bio.nickname && <>“{d.bio.nickname}” · </>}
               {[f.division, f.nationality, f.age !== null ? `${f.age} years` : null].filter(Boolean).join(" · ")}
             </div>
             {f.rank_source && <div className="tiny muted">Rank source: {f.rank_source}</div>}
+            {f.roster_status && f.roster_status.code !== "active" && (
+              <div className="small secondary">
+                {f.roster_status.label}
+                {f.roster_status.date && f.roster_status.code !== "suspended" ? ` · noted ${date(f.roster_status.date)}` : ""}
+                {f.roster_status.code === "suspended" ? "" : " · left out of predictions and the champion forecast"}
+              </div>
+            )}
           </div>
         </div>
         </div>

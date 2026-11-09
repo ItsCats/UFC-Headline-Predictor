@@ -306,8 +306,24 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
     model = _model().fit(Xall, yall)
     today = (date.today() + timedelta(days=1)).isoformat()
     cur = _snapshot(ctx, today, _origins())
-    champs_now = cur[(cur["is_champion"] > 0) | (cur["is_interim"] > 0)]
-    cand = cur[(cur["is_champion"] == 0) & (cur["is_interim"] == 0)].copy()
+    # retired / released fighters (not on the current UFC roster) cannot win a UFC title: they are removed before
+    # the division caps, so the rest of their division absorbs the probability they would have taken
+    from .sources import roster
+
+    gone = {fid: st for fid, st in roster.unavailable().items() if st and st["code"] != "suspended"}
+    champs_now = cur[((cur["is_champion"] > 0) | (cur["is_interim"] > 0)) & ~cur.index.isin(list(gone))]
+    cand_all = cur[(cur["is_champion"] == 0) & (cur["is_interim"] == 0)].copy()
+    excluded_rows = cand_all[cand_all.index.isin(list(gone))]
+    cand = cand_all[~cand_all.index.isin(list(gone))]
+    excluded = []
+    if len(excluded_rows):
+        p_raw = _apply_cal(calibrators, HORIZONS[-1], model.predict_proba(_design(excluded_rows, HORIZONS[-1]))[:, 1])
+        for fid, p in sorted(zip(excluded_rows.index, p_raw), key=lambda t: -t[1])[:25]:
+            st = gone[fid]
+            excluded.append({"fighter_id": fid, "name": ctx.names.get(fid, fid),
+                             "division": excluded_rows.loc[fid, "division"] if isinstance(excluded_rows.loc[fid, "division"], str) else None,
+                             "status": st["code"], "status_label": st["label"], "status_date": st.get("date"),
+                             "p10_if_active": float(p)})
     cum = np.zeros((len(cand), len(HORIZONS)))
     divs = cand["division"].to_numpy(dtype=object)
     for j, k in enumerate(HORIZONS):
@@ -369,10 +385,15 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
         "current_champions": [{"fighter_id": c, "name": names.get(c), "division": champs_now.loc[c, "division"]}
                               for c in champs_now.index],
         "evaluation": evaluation,
+        "excluded": excluded,
+        "roster_as_of": db.get_meta("roster_as_of"),
         "adjustments": ("Probabilities are recalibrated per horizon on the model's own historical out-of-sample forecasts, "
                         "and each division's total is capped at the historical average number of new title winners per "
-                        "division over that horizon (only one belt per division)."),
-        "method": ("Logistic regression per horizon trained on yearly snapshots of every active UFC fighter since "
+                        "division over that horizon (only one belt per division). Fighters who are no longer on the "
+                        "UFC roster (retired or released, per Wikipedia's 'List of current UFC fighters') are left "
+                        "out before the caps are applied."),
+        "method": ("One logistic regression shared by all horizons (with horizon interactions) trained on yearly "
+                   "snapshots of every active UFC fighter since "
                    f"{FIRST_SNAPSHOT_YEAR} (who was not champion at the time), labelled by whether they won a UFC title "
                    "(undisputed or interim) within 1-10 years. Features are point-in-time (record, Elo, rank, age, "
                    "activity, finishing/striking/grappling, headlining and title history, division size, Contender "

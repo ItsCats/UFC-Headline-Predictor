@@ -4,7 +4,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, isStaticMode } from "../api/client";
 import { useApi, useDebounced } from "../api/hooks";
 import type { FighterSummary } from "../api/types";
-import { RankBadge, ResultBadge } from "../components/Badges";
+import { RankBadge, ResultBadge, RosterBadge } from "../components/Badges";
 import { Card, FighterLink, PageHeader } from "../components/Common";
 import { DataTable } from "../components/DataTable";
 import { ErrorPanel } from "../components/ErrorPanel";
@@ -86,7 +86,7 @@ export function Fighters() {
                 sortValue: (f) => f.name,
                 render: (f) => (
                   <div className="stack" style={{ gap: 0 }}>
-                    <span className="strong"><FighterLink id={f.fighter_id} name={f.name} /></span>
+                    <span className="strong"><FighterLink id={f.fighter_id} name={f.name} /> <RosterBadge status={f.roster_status} /></span>
                     <span className="tiny muted">{f.nationality ?? "nationality unknown"}</span>
                   </div>
                 ),

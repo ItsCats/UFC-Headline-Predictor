@@ -336,7 +336,14 @@ def fighter_summary(fid: str, ff: pd.DataFrame, ctx: FeatureContext, bookings: d
         "booked": None if not booking else {"event": booking.get("event"), "date": booking.get("date"),
                                             "opponent": booking.get("opponent"), "source": booking.get("source")},
         "pageviews_monthly": None if r is None or pd.isna(r["pv_3m"]) else int(round(math.expm1(float(r["pv_3m"])))),
+        "roster_status": _roster_status(fid),
     }
+
+
+def _roster_status(fid: str) -> dict[str, Any] | None:
+    from .sources import roster
+
+    return roster.describe(roster.statuses().get(fid))
 
 
 # ===================================================================== explanations
@@ -457,12 +464,21 @@ def predict_event(query: str, *, date_override: str | None = None, country: str 
     same_card = same_card_bookings(event)
     if same_card:
         warnings.append(f"{len(same_card)} fighter(s) already booked in other bouts on this card were excluded.")
+    # retired / released (not on the current UFC roster) or suspended past the event date: cannot fight on it
+    from .sources import roster
+
+    unavailable = roster.unavailable(event["date"])
+    if unavailable:
+        n_off = sum(1 for v in unavailable.values() if v and v["code"] != "suspended")
+        n_sus = len(unavailable) - n_off
+        warnings.append(f"Left out {n_off} fighter(s) no longer on the UFC roster (retired or released)"
+                        + (f" and {n_sus} suspended past the event date" if n_sus else "") + ".")
     cutoff = live_cutoff()
     from .features.builder import article_for_features
 
     art, _ = article_for_features(ctx.articles.get((event.get("event_id"), 0)) if event.get("event_id") else None)
     ff = ctx.fighter_frame(spec, cutoff, bookings=booking_features(bookings, event["date"], cutoff),
-                           exclude=set(same_card), article=art)
+                           exclude=set(same_card) | set(unavailable), article=art)
     XA = stage_a_matrix(ff, spec, h).reindex(columns=meta["stage_a_columns"])
     sc = bundle["stage_a"].score(XA)
     pairs = generate_pairs(ff, sc, cfg, max_pairs=cfg.max_pairs)

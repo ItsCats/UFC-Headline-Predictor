@@ -1,5 +1,5 @@
 /** Small status / category badges. Status colours always ship with a text label (never colour alone). */
-import type { Confidence } from "../api/types";
+import type { Confidence, RosterStatus } from "../api/types";
 import { EVENT_TYPE_LABEL, rankLabel } from "../lib/format";
 
 export function Badge({ children, tone, title }: { children: React.ReactNode; tone?: string; title?: string }) {
@@ -84,4 +84,14 @@ export function RankBadge({ rank, interim, champion }: { rank: number | null; in
 export function ResultBadge({ result }: { result: string }) {
   const tone = result === "W" ? "good" : result === "L" ? "critical" : "outline";
   return <span className={`badge badge-${tone}`} style={{ minWidth: 26, justifyContent: "center" }}>{result}</span>;
+}
+
+/** Retired / released / suspended marker; renders nothing for fighters on the roster (or unknown status). */
+export function RosterBadge({ status }: { status?: RosterStatus | null }) {
+  if (!status || status.code === "active") return null;
+  const label = status.code === "retired" ? "Retired" : status.code === "released" ? "Released"
+    : status.code === "suspended" ? "Suspended" : "Not on roster";
+  const tone = status.code === "suspended" ? "warning" : "outline";
+  const when = status.date ? ` (${status.date})` : "";
+  return <Badge tone={tone} title={`${status.label}${when}. Source: Wikipedia, List of current UFC fighters.`}>{label}</Badge>;
 }

@@ -13,6 +13,7 @@ shown on the *Model Performance* page).
 | UFCStats.com directly | ❌ serves a JavaScript proof-of-work "Checking your browser" page to automated clients | Health check only. The challenge is detected and reported as *blocked*; it is **not bypassed**. If it ever serves normal pages (e.g. from a home network), its upcoming-events list is parsed. |
 | **ESPN** public JSON API (`site.api.espn.com`) | ✅ works | Event calendars 1993–2027, every event's card (bout order, fighter nationality), upcoming cards (incl. "TBA" placeholders), cross-check of the main-event label. ESPN's *rankings* endpoint is stale (2021) – detected automatically and never used. |
 | **Wikipedia** API | ✅ works (heavily rate-limited from shared IPs; the client honours `Retry-After`) | *UFC rankings* article: current rankings **and its revision history since 2017**, i.e. point-in-time rankings for the backtest, with nationality flags and each ranked fighter's announced *next fight* (2023+) and injury notes. *List of UFC events*: scheduled events, venues. Event articles: announced cards. |
+| **Wikipedia** *List of current UFC fighters* | ✅ works | Who is still under UFC contract (fighters missing from it are retired or released), recent departures with the reason, and anti-doping suspensions with the date a fighter may fight again. Current state only, so it is used for live predictions and the Future Champions forecast, never as a backtest feature. |
 | **Wikimedia pageviews** REST API | ✅ works (data from July 2015) | Popularity / drawing power: monthly views of each fighter's article. Only full months before the prediction date are used. |
 | UFC.com rankings | ❌ HTTP 403 from cloud/datacenter IPs (CDN block) | Implemented with strict validation; used automatically when reachable (it often is from home networks). |
 | Octagon API (third-party rankings feed) | ✅ but undated/stale | Last-resort current rankings, flagged *stale* unless it agrees with the newest Wikipedia snapshot. |
@@ -205,6 +206,12 @@ custom/hypothetical predictions and the job controls.
 * **Evaluation** (rolling origin; forecasts made in past years, scored with models trained only on outcomes known at
   that time): AUC 0.89 at 1 year, 0.83 at 3 years, 0.79 at 5 years and 0.70 at 10 years; 12-21% of the model's
   ten highest-rated fighters each year really won a title within the horizon (base rates 1-4%).
-* **Limits**: injuries, weight changes, retirements, signings and matchmaking cannot be predicted from public
+* **Retired / released fighters**: fighters no longer on the UFC roster (Wikipedia, *List of current UFC
+  fighters*, refreshed every day) are removed before the division caps, so the rest of their division absorbs the
+  probability; the page lists them with what the model would have given them. Roster names are matched to fight
+  records by Wikipedia article, exact name, then first-name / transliteration / nickname variants within the
+  same division (655 of 656 listed fighters matched on 2026-11-09). The same list is used by live headliner
+  predictions, together with suspensions that run past the event date.
+* **Limits**: injuries, weight changes, future retirements, signings and matchmaking cannot be predicted from public
   statistics. Beyond about five years the model mostly cannot separate fighters, so 7- and 10-year probabilities
   are flat and should be read as "who is in the conversation", not as a prophecy.

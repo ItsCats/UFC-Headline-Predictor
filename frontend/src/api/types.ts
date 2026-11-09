@@ -64,6 +64,16 @@ export interface FighterSummary {
   title_defenses: number;
   booked: Booking | null;
   pageviews_monthly: number | null;
+  /** From Wikipedia's 'List of current UFC fighters'; null when the roster has not been fetched. */
+  roster_status?: RosterStatus | null;
+}
+
+export type RosterStatusCode = "active" | "retired" | "released" | "not_on_roster" | "suspended";
+
+export interface RosterStatus {
+  code: RosterStatusCode;
+  label: string;
+  date: string | null;
 }
 
 // ------------------------------------------------------------------------------------------------ health / dashboard
@@ -344,6 +354,17 @@ export interface ForecastEvaluation {
   calibration: CalibrationBin[];
 }
 
+export interface ExcludedFighter {
+  fighter_id: string;
+  name: string;
+  division: string | null;
+  status: RosterStatusCode;
+  status_label: string;
+  status_date: string | null;
+  /** 10-year probability the model would have given had the fighter still been on the roster. */
+  p10_if_active: number;
+}
+
 /** GET /api/forecast/champions (static: data/forecast_champions.json). */
 export interface ChampionForecastResponse {
   available: boolean;
@@ -358,6 +379,9 @@ export interface ChampionForecastResponse {
   division_races: DivisionRace[];
   current_champions: { fighter_id: string; name: string; division: string }[];
   evaluation: ForecastEvaluation[];
+  /** Fighters left out because they are no longer on the UFC roster (highest would-be probability first). */
+  excluded?: ExcludedFighter[];
+  roster_as_of?: string | null;
   adjustments?: string | null;
   method?: string | null;
   caveat?: string | null;

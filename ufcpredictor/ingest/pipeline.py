@@ -28,7 +28,7 @@ log = get_logger("ingest")
 
 Progress = Callable[[float, str], None]
 
-STEP_ORDER = ["ufcstats_mirror", "espn", "wikipedia_events", "wikipedia_rankings", "official_rankings",
+STEP_ORDER = ["ufcstats_mirror", "espn", "wikipedia_events", "roster", "wikipedia_rankings", "official_rankings",
               "wikipedia_pageviews", "sherdog", "ufcstats_direct", "finalize"]
 
 
@@ -1167,10 +1167,18 @@ def step_finalize(progress: Progress = _noop, full: bool = False) -> dict[str, A
     return {"relinked_ranking_entries": relinked, "nationality": nat, "validation": report}
 
 
+def step_roster(progress: Progress, full: bool = False) -> dict[str, Any]:
+    """Current UFC roster (retired / released fighters, suspensions) from 'List of current UFC fighters'."""
+    from ..sources import roster
+
+    return roster.update(progress=progress)
+
+
 STEPS: dict[str, Callable[..., dict]] = {
     "ufcstats_mirror": step_ufcstats_mirror,
     "espn": step_espn,
     "wikipedia_events": step_wikipedia_events,
+    "roster": step_roster,
     "wikipedia_rankings": step_wikipedia_rankings,
     "official_rankings": step_official_rankings,
     "wikipedia_pageviews": step_wikipedia_pageviews,
@@ -1178,7 +1186,7 @@ STEPS: dict[str, Callable[..., dict]] = {
     "ufcstats_direct": step_ufcstats_direct,
     "finalize": step_finalize,
 }
-STEP_SOURCE = {"ufcstats_mirror": "ufcstats_mirror", "espn": "espn", "wikipedia_events": "wikipedia",
+STEP_SOURCE = {"ufcstats_mirror": "ufcstats_mirror", "espn": "espn", "wikipedia_events": "wikipedia", "roster": "wikipedia",
                "wikipedia_rankings": "wikipedia", "official_rankings": None, "wikipedia_pageviews": "wikimedia_pageviews",
                "sherdog": "sherdog", "ufcstats_direct": "ufcstats_direct", "finalize": None}
 
