@@ -291,9 +291,13 @@ def test_cli_refresh_scores_the_prediction_log(tmp_db, monkeypatch):
     monkeypatch.setattr(predict, "score_logged_predictions", lambda: calls.append("score") or 0)
     monkeypatch.setattr(backtest, "run_backtest", lambda **k: calls.append("backtest") or {"comparison": [], "selected_model": "x"})
     monkeypatch.setattr(training, "train_production", lambda *a, **k: calls.append("train") or {"version": "v", "selected_model": "x"})
+    from ufcpredictor import champions_forecast
+
+    monkeypatch.setattr(champions_forecast, "collect_origins", lambda *a, **k: calls.append("origins") or {})
+    monkeypatch.setattr(champions_forecast, "forecast", lambda *a, **k: calls.append("forecast") or {})
     assert cli.main(["--data-dir", str(tmp_db), "refresh", "--quick"]) == 0
-    # refresh = update -> score -> backtest -> train -> live-accuracy tracking (which scores the log again)
-    assert calls == ["update", "score", "backtest", "train", "score"]
+    # refresh = update -> score -> backtest -> train -> live-accuracy tracking (scores the log again) -> champion forecast
+    assert calls == ["update", "score", "backtest", "train", "score", "origins", "forecast"]
 
 
 # ============================================================================ live prediction on a trained synthetic world

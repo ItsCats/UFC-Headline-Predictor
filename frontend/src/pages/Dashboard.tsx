@@ -10,6 +10,7 @@ import { IconBelt, IconRefresh, IconTarget } from "../components/Icons";
 import { ErrorPanel } from "../components/ErrorPanel";
 import { EmptyState, SkeletonCard, Warnings } from "../components/States";
 import { date, dateTime, daysUntil, fixed, pct, prob, relative } from "../lib/format";
+import { FutureChampionsTeaser } from "./FutureChampions";
 
 function DateBlock({ d }: { d: string | null }) {
   if (!d) {
@@ -276,6 +277,8 @@ export function Dashboard() {
           <Card title={<span className="row"><IconBelt size={16} /> Current champions</span>} sub="From the latest rankings snapshot">
             <Champions champions={d.champions} />
           </Card>
+
+          <FutureChampionsTeaser />
         </div>
       )}
       {st.loading && d && <div className="sr-only" aria-live="polite">Refreshing…</div>}

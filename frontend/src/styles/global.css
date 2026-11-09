@@ -1880,3 +1880,144 @@ details.disclosure.card > summary {
   min-width: 0;
   max-width: 100%;
 }
+
+/* ------------------------------------------------------------------------------------------- future champions */
+
+.race-grid {
+  display: grid;
+  gap: 20px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+}
+.card.race {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.race-head {
+  padding: 16px 18px 12px;
+  border-bottom: 2px solid var(--rule);
+}
+.race-head h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-stretch: condensed;
+  font-size: 18px;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.race-champ {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 7px;
+  min-width: 0;
+  font-size: 13px;
+}
+.race-champ svg {
+  color: var(--gold);
+  flex: none;
+}
+.race-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.race-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 10px;
+  padding: 10px 18px 11px;
+  border-top: 1px solid var(--border);
+}
+.race-row:first-child {
+  border-top: 0;
+}
+.race-pos {
+  font-family: var(--font-display);
+  font-stretch: condensed;
+  font-weight: 900;
+  font-size: 16px;
+  line-height: 20px;
+  color: var(--text-muted);
+}
+.race-row:first-child .race-pos {
+  color: var(--accent-text);
+}
+.race-name {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.race-bars {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) 46px;
+  gap: 4px 8px;
+  align-items: center;
+  margin-top: 6px;
+}
+.race-bars .lbl {
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.race-bars .val {
+  text-align: right;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.race-bars .pbar {
+  min-width: 0;
+}
+.pcell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  white-space: nowrap;
+}
+.pcell .pbar {
+  width: 44px;
+  min-width: 44px;
+}
+.pcell .tabular {
+  min-width: 42px;
+  text-align: right;
+}
+.chev-btn {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  color: var(--text-muted);
+}
+.table tr.row-detail > td {
+  padding: 0;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border-strong);
+}
+.table tbody tr.row-detail:hover {
+  background: transparent;
+}
+.fc-detail {
+  position: sticky;
+  left: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(180px, 1fr);
+  gap: 16px 28px;
+  padding: 16px 20px 18px;
+  max-width: 980px;
+}
+@media (max-width: 900px) {
+  .fc-detail {
+    grid-template-columns: minmax(0, 1fr);
+    /* stay inside the visible part of a horizontally scrolling table */
+    width: calc(100vw - 34px);
+    padding: 14px;
+  }
+}

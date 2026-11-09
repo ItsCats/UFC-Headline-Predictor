@@ -1,0 +1,578 @@
+/**
+ * Future Champions: who will win a UFC title in the next 1-10 years, and when (GET /api/forecast/champions;
+ * static: data/forecast_champions.json). Every number comes from the backend forecast; the page only filters,
+ * sorts and formats it. Also exports the small Dashboard teaser card.
+ */
+import { useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { api, foldText } from "../api/client";
+import { useApi } from "../api/hooks";
+import type { ChampionForecastResponse, DivisionRace, ForecastEvaluation, ForecastFighter, ForecastOrigin } from "../api/types";
+import { Badge, RankBadge } from "../components/Badges";
+import { ThemedTooltip, useAxisProps } from "../components/charts";
+import { Card, FighterLink, PageHeader, Tabs } from "../components/Common";
+import { DataTable, type Column } from "../components/DataTable";
+import { ErrorPanel } from "../components/ErrorPanel";
+import { IconAlert, IconBelt, IconChevron, IconCrown, IconSearch } from "../components/Icons";
+import { ProbBar } from "../components/ProbBar";
+import { EmptyState, SkeletonCard } from "../components/States";
+import { DIVISIONS } from "../lib/constants";
+import { date, dateTime, fixed, num, pct, prob } from "../lib/format";
+import { useChartColors } from "../lib/theme";
+
+const TABS = [
+  { key: "races", label: "Division races" },
+  { key: "prospects", label: "Prospects (DWCS / TUF / new)" },
+  { key: "ranked", label: "Top-ranked contenders" },
+  { key: "all", label: "All fighters" },
+] as const;
+type TabKey = (typeof TABS)[number]["key"];
+
+/** Horizons shown in the reliability strip. */
+const STRIP_HORIZONS = [1, 3, 5, 10];
+/** Rows shown before "Show all". */
+const PAGE_ROWS = 100;
+/** Colour of the 10-year bar (the 3-year bar uses the accent). */
+const LONG_BAR = "var(--text-primary)";
+
+/** P(title within `h` years) or null when the forecast has no value for that horizon. */
+export function pWithin(x: { p_within: Record<string, number> }, h: number): number | null {
+  const v = x.p_within?.[String(h)];
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+const yearsLabel = (h: number) => `${h} year${h === 1 ? "" : "s"}`;
+
+/** Bar scale shared by every bar on the page: the largest 10-year probability, rounded up to 5 points. */
+function barScale(d: ChampionForecastResponse): number {
+  const all = [
+    ...d.fighters.map((f) => pWithin(f, 10)),
+    ...d.division_races.flatMap((r) => r.contenders.map((c) => pWithin(c, 10))),
+  ].filter((v): v is number => v !== null);
+  const max = Math.max(0, ...all);
+  return Math.min(1, Math.max(0.05, Math.ceil(max * 20) / 20));
+}
+
+/** Canonical division order first, then anything else alphabetically. */
+function divisionOrder(a: string, b: string): number {
+  const ia = (DIVISIONS as readonly string[]).indexOf(a);
+  const ib = (DIVISIONS as readonly string[]).indexOf(b);
+  if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+  return a.localeCompare(b);
+}
+
+// ------------------------------------------------------------------------------------------------ small pieces
+
+const ORIGIN_BADGE: Record<ForecastOrigin, { label: string; title: string; tone: string }> = {
+  dwcs_winner: { label: "DWCS win", title: "Won a UFC contract on Dana White's Contender Series", tone: "dark" },
+  dwcs: { label: "DWCS", title: "Appeared on Dana White's Contender Series", tone: "outline" },
+  tuf_winner: { label: "TUF winner", title: "Won The Ultimate Fighter", tone: "dark" },
+  tuf_finalist: { label: "TUF finalist", title: "Reached The Ultimate Fighter finale", tone: "outline" },
+};
+const ORIGIN_ORDER: ForecastOrigin[] = ["dwcs_winner", "dwcs", "tuf_winner", "tuf_finalist"];
+
+function OriginBadges({ origin }: { origin: ForecastOrigin[] }) {
+  // a Contender Series winner also appeared on the show - one badge is enough
+  const shown = ORIGIN_ORDER.filter((o) => origin.includes(o) && !(o === "dwcs" && origin.includes("dwcs_winner")));
+  if (shown.length === 0) return <span className="muted">—</span>;
+  return (
+    <span className="row nowrap" style={{ gap: 4, flexWrap: "nowrap" }}>
+      {shown.map((o) => <Badge key={o} tone={ORIGIN_BADGE[o].tone} title={ORIGIN_BADGE[o].title}>{ORIGIN_BADGE[o].label}</Badge>)}
+    </span>
+  );
+}
+
+function PCell({ p, scale, color }: { p: number | null; scale: number; color?: string }) {
+  if (p === null) return <span className="muted">—</span>;
+  return (
+    <span className="pcell">
+      <ProbBar p={p} scaleMax={scale} color={color} />
+      <span className="tabular">{prob(p)}</span>
+    </span>
+  );
+}
+
+function BarLegend({ scale }: { scale: number }) {
+  return (
+    <div className="legend" style={{ marginBottom: 0 }}>
+      <span className="legend-item"><span className="legend-swatch" style={{ background: "var(--accent)" }} /> Title within 3 years</span>
+      <span className="legend-item"><span className="legend-swatch" style={{ background: LONG_BAR }} /> Title within 10 years</span>
+      <span className="legend-item muted">Full bar = {pct(scale, 0)}</span>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------------------------------------ reliability
+
+function ReliabilityStrip({ d }: { d: ChampionForecastResponse }) {
+  const byH = new Map(d.evaluation.map((e) => [e.horizon_years, e]));
+  const rows = STRIP_HORIZONS.map((h) => byH.get(h)).filter((e): e is ForecastEvaluation => !!e);
+  const first = d.evaluation.reduce<ForecastEvaluation | null>((a, e) => (!a || e.horizon_years < a.horizon_years ? e : a), null);
+  const last = d.evaluation.reduce<ForecastEvaluation | null>((a, e) => (!a || e.horizon_years > a.horizon_years ? e : a), null);
+  return (
+    <Card
+      className="card-feature"
+      title="How reliable is it?"
+      sub="Scored on forecasts made in past years with models trained only on what was known at the time"
+    >
+      {rows.length === 0 ? (
+        <div className="small muted">No historical evaluation is available for this forecast.</div>
+      ) : (
+        <>
+          <div
+            className={`acc-grid${rows.length === 4 ? " four" : ""}`}
+            style={rows.length < 3 ? { gridTemplateColumns: `repeat(${rows.length}, minmax(0, 1fr))` } : undefined}
+          >
+            {rows.map((e) => (
+              <div className="acc-tile" key={e.horizon_years}>
+                <div className="acc-label">Title within {yearsLabel(e.horizon_years)}</div>
+                <div className="acc-value" aria-label={`Top-10 hit rate ${pct(e.top10_hit_rate, 0)}`}>{pct(e.top10_hit_rate, 0)}</div>
+                <div className="acc-ci">of the model's top-10 picks won a title <span className="muted">(top-10 hit rate)</span></div>
+                <div className="acc-sub tabular">
+                  Base rate {pct(e.base_rate)} · AUC <strong>{fixed(e.auc, 2)}</strong> · {num(e.n_snapshots)} past years
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="acc-foot">
+            <span>
+              <strong>Top-10 hit rate</strong>: share of the model's ten highest-rated fighters each year who really won a title within that time.{" "}
+              <strong>Base rate</strong>: share of all fighters who did. <strong>AUC</strong>: chance the model rates a future champion above a
+              fighter who did not win one (0.5 = coin flip, 1 = perfect).
+            </span>
+          </div>
+        </>
+      )}
+      <div className="alert alert-warning mt-16" role="note">
+        <IconAlert />
+        <div className="alert-body">
+          <div className="alert-title">Forecasts are uncertain</div>
+          <div>
+            {d.caveat ? `${d.caveat} ` : ""}
+            Beyond about 5 years the model mostly cannot separate fighters
+            {first && last && first.auc !== null && last.auc !== null && first !== last
+              ? ` (AUC ${fixed(first.auc, 2)} at ${yearsLabel(first.horizon_years)}, ${fixed(last.auc, 2)} at ${yearsLabel(last.horizon_years)})`
+              : ""}
+            , so the long-range numbers flatten out.
+          </div>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+// ------------------------------------------------------------------------------------------------ division races
+
+function RaceCard({ race, champId, scale }: { race: DivisionRace; champId: string | null; scale: number }) {
+  return (
+    <section className="card race" aria-label={`${race.division} title race`}>
+      <div className="race-head">
+        <h3>{race.division}</h3>
+        <div className="race-champ">
+          <IconBelt size={15} />
+          <span className="eyebrow">Champion</span>
+          {race.current_champion ? (
+            <span className="strong ellipsis"><FighterLink id={champId} name={race.current_champion} /></span>
+          ) : (
+            <span className="muted">Vacant / unknown</span>
+          )}
+        </div>
+      </div>
+      {race.contenders.length === 0 ? (
+        <div className="small muted" style={{ padding: "14px 18px" }}>No contenders in the forecast.</div>
+      ) : (
+        <ol className="race-list">
+          {race.contenders.map((c, i) => {
+            const p3 = pWithin(c, 3);
+            const p10 = pWithin(c, 10);
+            return (
+              <li className="race-row" key={c.fighter_id}>
+                <span className="race-pos">{i + 1}</span>
+                <div style={{ minWidth: 0 }}>
+                  <div className="race-name">
+                    <span className="row" style={{ gap: 6, minWidth: 0, flexWrap: "nowrap" }}>
+                      <span className="strong ellipsis"><FighterLink id={c.fighter_id} name={c.name} /></span>
+                      {c.group === "prospect" && <Badge tone="outline" title="Five or fewer UFC fights">Prospect</Badge>}
+                    </span>
+                    <span className="tiny secondary nowrap" title="Most likely year of the title win">
+                      {c.most_likely_year ? <>likely <strong>{c.most_likely_year}</strong></> : "—"}
+                    </span>
+                  </div>
+                  <div className="race-bars">
+                    <span className="lbl">3 yrs</span>
+                    {p3 === null ? <span /> : <ProbBar p={p3} scaleMax={scale} />}
+                    <span className="val">{prob(p3)}</span>
+                    <span className="lbl">10 yrs</span>
+                    {p10 === null ? <span /> : <ProbBar p={p10} scaleMax={scale} color={LONG_BAR} />}
+                    <span className="val">{prob(p10)}</span>
+                  </div>
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+function RacesTab({ d, scale }: { d: ChampionForecastResponse; scale: number }) {
+  const champIds = new Map(d.current_champions.map((c) => [c.division, c]));
+  const races = [...d.division_races].sort((a, b) => divisionOrder(a.division, b.division));
+  if (races.length === 0) return <div className="card"><EmptyState title="No division races in this forecast" /></div>;
+  return (
+    <div className="stack" style={{ gap: 14 }}>
+      <div className="spread small secondary">
+        <span>Each division's current champion and the fighters most likely to win its title next.</span>
+        <BarLegend scale={scale} />
+      </div>
+      <div className="race-grid">
+        {races.map((r) => {
+          // current_champions carries the ids; link only when it names the same fighter as the race
+          const champ = champIds.get(r.division);
+          const name = r.current_champion ?? champ?.name ?? null;
+          const id = champ && name && foldText(champ.name) === foldText(name) ? champ.fighter_id : null;
+          return <RaceCard key={r.division} race={{ ...r, current_champion: name }} champId={id} scale={scale} />;
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------------------------------------ fighter tables
+
+function YearChart({ f, years, horizons }: { f: ForecastFighter; years: number[]; horizons: number[] }) {
+  const c = useChartColors();
+  const axis = useAxisProps();
+  const data = years.map((y) => ({ year: String(y), p: f.p_by_year[String(y)] ?? null }));
+  const max = Math.max(0, ...data.map((r) => r.p ?? 0));
+  // even ticks on a rounded top (1/2/5 steps), so small yearly chances stay readable
+  const step = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.25].find((s) => max / s <= 4) ?? 0.25;
+  const top = Math.max(step, Math.ceil((max * 1.05) / step) * step);
+  const ticks = Array.from({ length: Math.round(top / step) + 1 }, (_, i) => Math.round(i * step * 1e6) / 1e6);
+  const fmtTick = (v: number) => pct(v, step < 0.01 ? 1 : 0);
+  const narrow = typeof window !== "undefined" && window.innerWidth < 640;
+  return (
+    <div className="fc-detail">
+      <div style={{ minWidth: 0 }}>
+        <div className="eyebrow" style={{ marginBottom: 6 }}>Chance the title win comes in each year</div>
+        {data.every((r) => r.p === null) ? (
+          <div className="small muted">No year-by-year forecast for this fighter.</div>
+        ) : (
+          <div className="chart-box" style={{ height: 190 }}>
+            <ResponsiveContainer>
+              <BarChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }} barCategoryGap="18%">
+                <CartesianGrid vertical={false} stroke={c.grid} />
+                <XAxis dataKey="year" {...axis} interval={0} tick={{ ...axis.tick, fontSize: 10.5 }} tickFormatter={(y: string) => (narrow ? `'${y.slice(2)}` : y)} />
+                <YAxis width={44} tickFormatter={fmtTick} domain={[0, top]} ticks={ticks} {...axis} />
+                <Tooltip cursor={{ fill: c.grid, opacity: 0.5 }} content={<ThemedTooltip fmt={(v) => prob(v)} />} />
+                <Bar dataKey="p" name="P(title win this year)" radius={[2, 2, 0, 0]} maxBarSize={34} isAnimationActive={false}>
+                  {data.map((r) => (
+                    <Cell key={r.year} fill={String(f.most_likely_year) === r.year ? c.series[0] : c.series[2]} />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+        <div className="tiny muted">
+          {f.most_likely_year ? <>Red bar = most likely year ({f.most_likely_year}). </> : null}The yearly chances add up to the 10-year figure.
+        </div>
+      </div>
+      <div style={{ minWidth: 0 }}>
+        <div className="eyebrow" style={{ marginBottom: 6 }}>Title within</div>
+        <dl className="kv" style={{ marginTop: 0 }}>
+          {horizons.map((h) => (
+            <div key={h} style={{ display: "contents" }}>
+              <dt>{yearsLabel(h)}</dt>
+              <dd className="tabular strong">{prob(pWithin(f, h))}</dd>
+            </div>
+          ))}
+        </dl>
+        <div className="tiny muted mt-8">
+          {[f.nationality, f.elo !== null ? `Elo ${num(f.elo)}` : null, f.win_streak > 0 ? `${f.win_streak}-fight win streak` : null, `${num(f.ufc_fights)} UFC fights`]
+            .filter(Boolean)
+            .join(" · ")}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function FighterTable({ rows, d, scale, q, division, empty }: {
+  rows: ForecastFighter[]; d: ChampionForecastResponse; scale: number; q: string; division: string; empty: string;
+}) {
+  const [open, setOpen] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const filtered = useMemo(() => {
+    const tokens = foldText(q).split(" ").filter(Boolean);
+    return rows.filter((f) => {
+      if (division && f.division !== division) return false;
+      if (tokens.length === 0) return true;
+      const name = foldText(f.name);
+      return tokens.every((t) => name.includes(t));
+    });
+  }, [rows, q, division]);
+  const toggle = (id: string) => setOpen((o) => (o === id ? null : id));
+
+  const columns: Column<ForecastFighter>[] = [
+    {
+      key: "name",
+      header: "Fighter",
+      sortValue: (f) => f.name,
+      render: (f) => (
+        <span className="row" style={{ gap: 6, flexWrap: "nowrap" }}>
+          <button
+            type="button"
+            className="btn btn-ghost icon-btn chev-btn"
+            aria-expanded={open === f.fighter_id}
+            aria-label={`${open === f.fighter_id ? "Hide" : "Show"} year-by-year forecast for ${f.name}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              toggle(f.fighter_id);
+            }}
+          >
+            <IconChevron size={14} open={open === f.fighter_id} />
+          </button>
+          <span className="stack" style={{ gap: 0, minWidth: 0 }}>
+            <span className="strong nowrap"><FighterLink id={f.fighter_id} name={f.name} /></span>
+            <span className="tiny muted nowrap">{f.nationality ?? "nationality unknown"}</span>
+          </span>
+        </span>
+      ),
+    },
+    { key: "division", header: "Division", sortValue: (f) => f.division, render: (f) => <span className="small">{f.division ?? "—"}</span> },
+    { key: "age", header: "Age", numeric: true, sortValue: (f) => f.age, render: (f) => (f.age === null ? "—" : Math.floor(f.age)) },
+    { key: "record", header: "UFC record", title: "UFC wins-losses(-draws)", sortValue: (f) => f.ufc_fights, render: (f) => <span className="tabular nowrap">{f.ufc_record}</span> },
+    {
+      key: "rank",
+      header: "Rank",
+      sortValue: (f) => f.rank,
+      render: (f) => (
+        <span className="row nowrap" style={{ gap: 4, flexWrap: "nowrap" }}>
+          <RankBadge rank={f.rank} />
+          {f.former_champion && f.rank !== 0 && <Badge tone="gold" title="Former UFC champion">Ex-champ</Badge>}
+        </span>
+      ),
+    },
+    { key: "origin", header: "Origin", title: "Dana White's Contender Series / The Ultimate Fighter", render: (f) => <OriginBadges origin={f.origin} /> },
+    { key: "p3", header: "Within 3 yrs", numeric: true, title: "P(wins a UFC title within 3 years)", sortValue: (f) => pWithin(f, 3), render: (f) => <PCell p={pWithin(f, 3)} scale={scale} /> },
+    { key: "p5", header: "Within 5 yrs", numeric: true, title: "P(wins a UFC title within 5 years)", sortValue: (f) => pWithin(f, 5), render: (f) => <PCell p={pWithin(f, 5)} scale={scale} color={LONG_BAR} /> },
+    { key: "p10", header: "Within 10 yrs", numeric: true, title: "P(wins a UFC title within 10 years)", sortValue: (f) => pWithin(f, 10), render: (f) => <PCell p={pWithin(f, 10)} scale={scale} color={LONG_BAR} /> },
+    {
+      key: "year",
+      header: "Likely year",
+      numeric: true,
+      title: "Most likely year of the title win (blank when the 10-year chance is small)",
+      sortValue: (f) => f.most_likely_year,
+      render: (f) => (f.most_likely_year ? <span className="strong">{f.most_likely_year}</span> : <span className="muted">—</span>),
+    },
+  ];
+
+  return (
+    <>
+      <div className="small muted" style={{ padding: "0 16px 10px" }}>
+        {filtered.length === rows.length ? `${num(rows.length)} fighters` : `${num(filtered.length)} of ${num(rows.length)} fighters`} · click a row for the
+        year-by-year forecast · full bar = {pct(scale, 0)}
+      </div>
+      <DataTable<ForecastFighter>
+        rows={filtered}
+        compact
+        rowKey={(f) => f.fighter_id}
+        initialSort={{ key: "p10", dir: "desc" }}
+        onRowClick={(f) => toggle(f.fighter_id)}
+        rowClassName={(f) => (open === f.fighter_id ? "selected" : undefined)}
+        expandedRow={(f) => (open === f.fighter_id ? <YearChart f={f} years={d.years} horizons={d.horizons} /> : null)}
+        limit={showAll ? undefined : PAGE_ROWS}
+        empty={<EmptyState title="No fighters match">{empty}</EmptyState>}
+        columns={columns}
+      />
+      {!showAll && filtered.length > PAGE_ROWS && (
+        <div style={{ padding: "12px 16px", borderTop: "1px solid var(--border)" }}>
+          <button type="button" className="btn btn-sm" onClick={() => setShowAll(true)}>
+            Show all {num(filtered.length)}
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
+function TableTab({ tab, d, scale }: { tab: Exclude<TabKey, "races">; d: ChampionForecastResponse; scale: number }) {
+  const [q, setQ] = useState("");
+  const [division, setDivision] = useState("");
+  const rows = tab === "prospects" ? d.prospects : tab === "ranked" ? d.ranked : d.fighters;
+  const divisions = useMemo(
+    () => [...new Set(d.fighters.concat(d.prospects, d.ranked).map((f) => f.division).filter((x): x is string => !!x))].sort(divisionOrder),
+    [d],
+  );
+  const intro =
+    tab === "prospects"
+      ? "Fighters early in their UFC career (five or fewer UFC fights, at most three years in the UFC) - Contender Series and TUF signings and other newcomers."
+      : tab === "ranked"
+        ? "Established fighters currently in their division's official top 15 (current champions are not forecast)."
+        : "Every fighter in the forecast, highest 10-year chance first.";
+  return (
+    <Card flush>
+      <div style={{ padding: "14px 16px 0" }}>
+        <p className="small secondary" style={{ margin: "0 0 12px" }}>{intro}</p>
+        <div className="toolbar">
+          <label className="field" style={{ flex: "1 1 220px" }}>
+            <span>Search</span>
+            <span style={{ position: "relative", display: "flex" }}>
+              <IconSearch size={15} style={{ position: "absolute", left: 10, top: 11, color: "var(--text-muted)" }} />
+              <input className="input" style={{ paddingLeft: 32, width: "100%" }} placeholder="Fighter name" value={q} onChange={(e) => setQ(e.target.value)} />
+            </span>
+          </label>
+          <label className="field" style={{ flex: "0 1 220px" }}>
+            <span>Division</span>
+            <select className="select" value={division} onChange={(e) => setDivision(e.target.value)}>
+              <option value="">All divisions</option>
+              {divisions.map((x) => <option key={x} value={x}>{x}</option>)}
+            </select>
+          </label>
+        </div>
+      </div>
+      <FighterTable
+        key={tab}
+        rows={rows}
+        d={d}
+        scale={scale}
+        q={q}
+        division={division}
+        empty={tab === "all" ? "Try another spelling or division." : "Try another spelling or division, or look in All fighters."}
+      />
+    </Card>
+  );
+}
+
+// ------------------------------------------------------------------------------------------------ method
+
+function MethodBox({ d }: { d: ChampionForecastResponse }) {
+  const evals = [...d.evaluation].sort((a, b) => a.horizon_years - b.horizon_years);
+  return (
+    <details className="disclosure card">
+      <summary style={{ marginTop: 0, fontWeight: 650, color: "var(--text-primary)" }}>How the forecast works</summary>
+      <div className="stack mt-16" style={{ gap: 14 }}>
+        {d.method && <p className="secondary" style={{ margin: 0 }}>{d.method}</p>}
+        {d.adjustments && <p className="secondary" style={{ margin: 0 }}><strong>Adjustments.</strong> {d.adjustments}</p>}
+        {evals.length > 0 && (
+          <div className="card card-flush">
+            <DataTable<ForecastEvaluation>
+              compact
+              rows={evals}
+              rowKey={(e) => e.horizon_years}
+              columns={[
+                { key: "h", header: "Title within", render: (e) => yearsLabel(e.horizon_years) },
+                { key: "n", header: "Forecasts", numeric: true, render: (e) => num(e.n_forecasts) },
+                { key: "s", header: "Past years", numeric: true, render: (e) => num(e.n_snapshots) },
+                { key: "br", header: "Base rate", numeric: true, title: "Share of all fighters who won a title", render: (e) => pct(e.base_rate) },
+                { key: "mp", header: "Mean predicted", numeric: true, render: (e) => pct(e.mean_predicted) },
+                { key: "auc", header: "AUC", numeric: true, render: (e) => fixed(e.auc, 3) },
+                { key: "brier", header: "Brier", numeric: true, title: "Lower is better", render: (e) => fixed(e.brier, 4) },
+                { key: "top10", header: "Top-10 hit rate", numeric: true, render: (e) => pct(e.top10_hit_rate) },
+              ]}
+            />
+          </div>
+        )}
+        <div className="tiny muted">
+          Forecast generated {dateTime(d.generated_at)}{d.as_of ? ` · data as of ${date(d.as_of)}` : ""}.
+        </div>
+      </div>
+    </details>
+  );
+}
+
+// ------------------------------------------------------------------------------------------------ page
+
+export function FutureChampions() {
+  const st = useApi((s) => api.championForecast(s), []);
+  const [params, setParams] = useSearchParams();
+  const raw = params.get("tab");
+  const tab: TabKey = TABS.some((t) => t.key === raw) ? (raw as TabKey) : "races";
+  const d = st.data;
+  const scale = useMemo(() => (d && d.available ? barScale(d) : 1), [d]);
+
+  return (
+    <>
+      <PageHeader title="Future Champions">
+        Who will win a UFC title in the next 10 years - and when. Statistical forecasts learned from every UFC fighter's path since 2002.
+      </PageHeader>
+      {st.error && <ErrorPanel error={st.error} onRetry={st.reload} title="Could not load the champion forecast" />}
+      {!d && !st.error && (
+        <div className="stack">
+          <SkeletonCard height={150} />
+          <div className="race-grid">{[0, 1, 2].map((i) => <SkeletonCard key={i} height={260} />)}</div>
+        </div>
+      )}
+      {d && !d.available && (
+        <div className="card">
+          <EmptyState title="No champion forecast yet" icon={<IconCrown size={28} />}>
+            {d.message || "The future-champions forecast has not been computed yet."}
+          </EmptyState>
+        </div>
+      )}
+      {d && d.available && (
+        <div className="stack">
+          {(d.as_of || d.generated_at) && (
+            <div className="small secondary" style={{ marginTop: -8 }}>
+              Forecast as of <strong>{d.as_of ? date(d.as_of) : dateTime(d.generated_at)}</strong>
+              {d.years.length > 0 && <> · covers {d.years[0]}–{d.years[d.years.length - 1]}</>}
+            </div>
+          )}
+          <ReliabilityStrip d={d} />
+          <div>
+            <Tabs label="Forecast views" tabs={[...TABS]} value={tab} onChange={(k) => setParams(k === "races" ? {} : { tab: k }, { replace: true })} />
+            {tab === "races" ? <RacesTab d={d} scale={scale} /> : <TableTab key={tab} tab={tab} d={d} scale={scale} />}
+          </div>
+          <MethodBox d={d} />
+        </div>
+      )}
+    </>
+  );
+}
+
+// ------------------------------------------------------------------------------------------------ dashboard teaser
+
+/** Dashboard card: the three division favourites with the highest 3-year title chance. Renders nothing without data. */
+export function FutureChampionsTeaser() {
+  const st = useApi((s) => api.championForecast(s), []);
+  const d = st.data;
+  if (!d || !d.available) return null;
+  const favs = d.division_races
+    .map((r) => {
+      const best = r.contenders
+        .map((c) => ({ c, p: pWithin(c, 3) }))
+        .filter((x): x is { c: (typeof r.contenders)[number]; p: number } => x.p !== null)
+        .sort((a, b) => b.p - a.p)[0];
+      return best ? { division: r.division, ...best } : null;
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null)
+    .sort((a, b) => b.p - a.p)
+    .slice(0, 3);
+  if (favs.length === 0) return null;
+  return (
+    <Card
+      title={<span className="row"><IconCrown size={16} /> Future champions</span>}
+      sub="Division favourites with the best chance of winning the title within 3 years"
+      actions={<Link className="small" to="/champions">All division races →</Link>}
+    >
+      <div className="grid grid-3" style={{ gap: 10 }}>
+        {favs.map((x) => (
+          <div className="champ" key={x.division}>
+            <span className="div">{x.division}</span>
+            <span className="name" title={x.c.name}><FighterLink id={x.c.fighter_id} name={x.c.name} /></span>
+            <span className="row" style={{ gap: 8, flexWrap: "nowrap" }}>
+              <span style={{ flex: 1, minWidth: 0 }}><ProbBar p={x.p} /></span>
+              <span className="tabular strong small">{prob(x.p)}</span>
+            </span>
+            <span className="tiny secondary">
+              within 3 years{x.c.most_likely_year ? ` · most likely ${x.c.most_likely_year}` : ""}
+            </span>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
