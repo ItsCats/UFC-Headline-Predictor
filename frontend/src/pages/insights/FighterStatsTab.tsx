@@ -1,10 +1,10 @@
 /** Stat leaders: per-fighter career-rate leaderboards (striking, grappling, pace) with minimum-sample rules. */
 import { useState } from "react";
-import { Card, Segmented } from "../../components/Common";
+import { Card } from "../../components/Common";
 import { Async, EmptyState, SkeletonCard } from "../../components/States";
 import { num } from "../../lib/format";
 import { ResponseMeta } from "./shared";
-import { arr, fighterCell, fmtv, HBars, Kpis, Table, useDeep, useDeepFilters, type Fmt, type Row } from "./deep";
+import { arr, fighterCell, fmtv, HBars, Kpis, Pick, Table, useDeep, useDeepFilters, type Fmt, type Row } from "./deep";
 
 const fmtOf = (m: Row): Fmt => (m.format === "pct" ? "pct" : m.format === "min" ? "dec2" : "dec2");
 
@@ -30,7 +30,7 @@ export function FighterStatsTab() {
               <Card
                 title="Fighter stat leaders"
                 sub="Career rates over UFC bouts with UFCStats totals · minimum samples stated under each board"
-                actions={<Segmented label="Metric group" value={group} onChange={(g) => { setGroup(g); setMetric(metrics.find((x) => x.group === g)?.key ?? ""); }} options={groups.map((g) => ({ key: g, label: g }))} />}
+                actions={<Pick label="Metric group" value={group} onChange={(g) => { setGroup(g); setMetric(metrics.find((x) => x.group === g)?.key ?? ""); }} options={groups.map((g) => ({ key: g, label: g }))} />}
               >
                 <div className="toolbar" style={{ marginBottom: 8 }}>
                   <label className="field" style={{ width: 340, maxWidth: "100%" }}>
