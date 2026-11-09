@@ -292,7 +292,8 @@ def test_cli_refresh_scores_the_prediction_log(tmp_db, monkeypatch):
     monkeypatch.setattr(backtest, "run_backtest", lambda **k: calls.append("backtest") or {"comparison": [], "selected_model": "x"})
     monkeypatch.setattr(training, "train_production", lambda *a, **k: calls.append("train") or {"version": "v", "selected_model": "x"})
     assert cli.main(["--data-dir", str(tmp_db), "refresh", "--quick"]) == 0
-    assert calls == ["update", "score", "backtest", "train"]
+    # refresh = update -> score -> backtest -> train -> live-accuracy tracking (which scores the log again)
+    assert calls == ["update", "score", "backtest", "train", "score"]
 
 
 # ============================================================================ live prediction on a trained synthetic world
