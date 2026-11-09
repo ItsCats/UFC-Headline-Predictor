@@ -21,7 +21,7 @@ from . import db
 from .backtest import label, load_report
 from .config import get_settings
 from .errors import DataValidationError, EventResolutionError, ModelError, NotTrainedError
-from .features.builder import BOOKING_KNOWN_DAYS, BOOKING_WINDOW_AFTER, EventSpec, FeatureContext, stage_a_matrix
+from .features.builder import BOOKING_WINDOW_AFTER, EventSpec, FeatureContext, stage_a_matrix
 from .features.candidates import generate_pairs
 from .features.dataset import fingerprint
 from .ingest import normalize as N
@@ -269,13 +269,16 @@ def known_bookings(event: dict | None, ctx: FeatureContext) -> dict[str, dict]:
 
 
 def booking_features(bookings: dict[str, dict], event_date: str, cutoff: str) -> dict[str, dict]:
-    """The subset of known bookings the model may see as 'booked': the same window the training-time proxy uses
-    (FeatureContext.booking_proxy: bouts between the cutoff and min(event + BOOKING_WINDOW_AFTER,
-    cutoff + BOOKING_KNOWN_DAYS)). A fighter booked months after the target event was never 'booked' in training.
-    Bookings without a date (rankings 'next fight' text for a card not in the schedule) are kept. The full dict is
-    still used for display."""
-    end = min(date.fromisoformat(event_date) + timedelta(days=BOOKING_WINDOW_AFTER),
-              date.fromisoformat(cutoff) + timedelta(days=BOOKING_KNOWN_DAYS)).isoformat()
+    """The subset of known bookings the model may see as 'booked': bouts on another card between the cutoff and
+    the target event + BOOKING_WINDOW_AFTER days (the training-time proxy's window, FeatureContext.booking_proxy).
+    A fighter booked months after the target event was never 'booked' in training, so those are dropped.
+
+    The proxy's second bound (only bouts within BOOKING_KNOWN_DAYS of the cutoff) models which cards were already
+    announced in the past; live, the announced cards are known exactly, so it is not applied. Otherwise an event
+    more than 56 days away would ignore the bookings closest to it (UFC 337 would still rank the UFC 336 main
+    event, four weeks earlier, as its favourite). Bookings without a date (rankings 'next fight' text for a card
+    not in the schedule) are kept. The full dict is still used for display."""
+    end = (date.fromisoformat(event_date) + timedelta(days=BOOKING_WINDOW_AFTER)).isoformat()
     start = (date.fromisoformat(cutoff) - timedelta(days=1)).isoformat()      # live cutoff is tomorrow; today's cards count
     return {f: b for f, b in bookings.items() if not b.get("date") or start <= b["date"] <= end}
 

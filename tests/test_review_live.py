@@ -435,3 +435,14 @@ def test_live_booking_flags_use_the_training_window(live, monkeypatch):
     shown = {f["fighter"]["fighter_id"]: f["fighter"]["booked"] for f in res["fighters"]}
     if "li00" in shown:                                               # ... but still displayed as a booking
         assert shown["li00"] and shown["li00"]["event"] == "UFC Fight Night: Late"
+
+
+def test_live_booking_window_covers_cards_just_before_a_distant_event():
+    """Regression: a hypothetical numbered event 110 days out ignored the main event of the numbered event four
+    weeks before it (the backtest-only 'cards known within 56 days' cap was applied live)."""
+    from ufcpredictor.predict import booking_features
+
+    bookings = {"van": {"date": "2027-01-30", "event": "UFC 336"}, "late": {"date": "2027-04-30", "event": "x"},
+                "nodate": {"event": "next fight listed"}, "past": {"date": "2026-11-01", "event": "old"}}
+    got = booking_features(bookings, event_date="2027-02-27", cutoff="2026-11-10")
+    assert set(got) == {"van", "nodate"}
