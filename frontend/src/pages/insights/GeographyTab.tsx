@@ -101,7 +101,7 @@ export function GeographyTab() {
                 </Card>
               </div>
               {home && (
-                <div className="grid grid-2">
+                <div className="stack">
                   <Card title="Home advantage by result" sub="Host-country fighter vs a foreign opponent">
                     <Table rows={arr(home.by_method)} specs={[{ key: "method", header: "Result" }, ...WL_SPECS]} />
                     <Explain>Elo-expected rates show whether home fighters were simply better rated.</Explain>
@@ -112,7 +112,7 @@ export function GeographyTab() {
                 </div>
               )}
               {(home || travel) && (
-                <div className="grid grid-2">
+                <div className="stack">
                   {home && (
                     <Card title="Home advantage by era">
                       <Table rows={arr(home.by_era)} specs={[{ key: "era", header: "Era" }, ...WL_SPECS]} />
