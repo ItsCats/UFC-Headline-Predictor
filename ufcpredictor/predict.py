@@ -455,19 +455,24 @@ def predict_event(query: str, *, date_override: str | None = None, country: str 
     if same_card:
         warnings.append(f"{len(same_card)} fighter(s) already booked in other bouts on this card were excluded.")
     cutoff = live_cutoff()
+    from .features.builder import article_for_features
+
+    art, _ = article_for_features(ctx.articles.get((event.get("event_id"), 0)) if event.get("event_id") else None)
     ff = ctx.fighter_frame(spec, cutoff, bookings=booking_features(bookings, event["date"], cutoff),
-                           exclude=set(same_card))
+                           exclude=set(same_card), article=art)
     XA = stage_a_matrix(ff, spec, h).reindex(columns=meta["stage_a_columns"])
     sc = bundle["stage_a"].score(XA)
     pairs = generate_pairs(ff, sc, cfg, max_pairs=cfg.max_pairs)
     P = ctx.pair_frame(ff, pairs, spec, cutoff, h, retrieval_scores=sc)
     X = P.reindex(columns=meta["columns"]).astype(float)
     groups = np.zeros(len(P), dtype=int)
-    probs = score_all(bundle, X, groups)
+    probs = score_all(bundle, X, groups, event_type=spec.event_type)
     if not probs:
         raise ModelError("Every model in the trained bundle failed to score this event's candidates.",
                          hint="Retrain the model (Data Sources -> 'Train') and check data/logs/ufcpredictor.log.")
     sel = meta["selected_model"] if meta["selected_model"] in probs else next(iter(probs))
+    if "segmented" in probs:        # numbered event + backtest showed the numbered specialists are better there
+        sel = "segmented"
     p, po = probs[sel]
     p_other = float(po[0])
     learned = [n for n in probs if n not in ("rank_heuristic", "elo_baseline")]

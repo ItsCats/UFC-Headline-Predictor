@@ -226,6 +226,22 @@ CREATE TABLE IF NOT EXISTS scheduled_bouts (
     PRIMARY KEY (event_id, source, fighter1_name, fighter2_name)
 );
 
+-- Point-in-time state of numbered-event Wikipedia articles (rumour/report signal), per horizon.
+CREATE TABLE IF NOT EXISTS event_article_state (
+    event_id TEXT NOT NULL,
+    horizon INTEGER NOT NULL,          -- days before the event (0 = current article, live)
+    cutoff TEXT NOT NULL,              -- revision published strictly before this date
+    title TEXT,
+    revid INTEGER,                     -- NULL = no article existed yet
+    rev_timestamp TEXT,
+    main_f1 TEXT, main_f2 TEXT,        -- fighter ids of the main event stated in the article (if any)
+    main_source TEXT,                  -- card | announced | background
+    card_ids TEXT,                     -- JSON list of fighter ids on other announced bouts
+    mentioned_ids TEXT,                -- JSON list of fighter ids linked anywhere in the article
+    retrieved_at TEXT,
+    PRIMARY KEY (event_id, horizon)
+);
+
 CREATE TABLE IF NOT EXISTS data_issues (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at TEXT,

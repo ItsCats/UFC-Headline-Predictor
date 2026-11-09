@@ -27,11 +27,11 @@ from .. import db
 from ..config import ModelConfig, get_settings
 from ..errors import InsufficientDataError
 from ..logging_setup import get_logger
-from .builder import EventSpec, FeatureContext, pair_feature_columns, stage_a_matrix
+from .builder import EventSpec, FeatureContext, article_for_features, pair_feature_columns, stage_a_matrix
 from .candidates import FighterScorer, generate_pairs
 
 log = get_logger("features.dataset")
-FEATURE_VERSION = "f6"   # f6: as-of nationality/popularity availability, champion overrides
+FEATURE_VERSION = "f7"   # f6: as-of nationality/popularity availability, champion overrides
 HARD_NEGATIVES = 30
 STAGE_A_NEGATIVES = 100
 STAGE_A_START = "2005-01-01"
@@ -57,6 +57,8 @@ class GroupMeta:
     true2_retrieved: bool
     n_pool: int
     n_pairs: int
+    announced_at_cutoff: bool = False   # the event article already stated the main event at the cutoff
+    has_article: bool = False
 
 
 def effective_embargo(cfg: ModelConfig) -> int:
@@ -87,7 +89,7 @@ def fingerprint(cfg: ModelConfig) -> str:
     for sql in ("SELECT COUNT(*), MAX(date) FROM events WHERE status='completed'", "SELECT COUNT(*) FROM bouts",
                 "SELECT COUNT(*), MAX(published_at) FROM rankings_snapshots", "SELECT COUNT(*) FROM pageviews",
                 "SELECT COUNT(*), SUM(status IN ('ok','missing')) FROM pageviews_fetch",   # popularity on/off gate
-                "SELECT COUNT(*) FROM nationality_evidence", "SELECT COUNT(*) FROM wiki_titles"):
+                "SELECT COUNT(*) FROM nationality_evidence", "SELECT COUNT(*), SUM(revid IS NOT NULL) FROM event_article_state", "SELECT COUNT(*) FROM wiki_titles"):
         with db.reader() as conn:
             parts.append(str(tuple(conn.execute(sql).fetchone())))
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:16]
@@ -205,7 +207,8 @@ def build(ctx: FeatureContext | None = None, cfg: ModelConfig | None = None,
             t1, t2 = ctx.main_pair[ev.event_id]
             for h in cfg.horizons:
                 cutoff = (pd.Timestamp(ev.date) - pd.Timedelta(days=h)).strftime("%Y-%m-%d")
-                ff = ctx.fighter_frame(ev, cutoff)
+                art, announced = article_for_features(ctx.articles.get((ev.event_id, h)))
+                ff = ctx.fighter_frame(ev, cutoff, article=art)
                 if len(ff) < 10:
                     continue
                 XA = stage_a_matrix(ff, ev, h)
@@ -260,7 +263,8 @@ def build(ctx: FeatureContext | None = None, cfg: ModelConfig | None = None,
                     gid=gid, event_id=ev.event_id, event_name=ev.name, event_date=ev.date, event_type=ev.event_type,
                     country=ev.country, year=year, horizon=h, cutoff=cutoff, true1=t1, true2=t2,
                     has_positive=pos is not None, true1_in_pool=t1 in ids, true2_in_pool=t2 in ids,
-                    true1_retrieved=t1 in retrieved, true2_retrieved=t2 in retrieved, n_pool=len(ff), n_pairs=len(P))))
+                    true1_retrieved=t1 in retrieved, true2_retrieved=t2 in retrieved, n_pool=len(ff), n_pairs=len(P),
+                    announced_at_cutoff=bool(announced), has_article=bool(art and art.get("article")))))
                 ra = recall_acc[h]
                 ra[0] += pos is not None
                 ra[1] += (t1 in retrieved) + (t2 in retrieved)

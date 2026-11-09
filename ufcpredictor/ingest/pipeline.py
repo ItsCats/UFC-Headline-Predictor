@@ -863,6 +863,12 @@ def step_wikipedia_events(progress: Progress = _noop, full: bool = False) -> dic
                 log.info("no card for %s: %s", ev["wiki_title"], exc)
         cards.append(rec)
     n = _store_scheduled(cards, "wikipedia", index)
+    try:   # point-in-time article states (rumour/report signal) for numbered events: new history + current articles
+        from ..sources import wiki_event_history as H
+
+        H.backfill(get_settings().model.horizons, client, progress=lambda p, m: progress(0.9 + 0.1 * p, m))
+    except UFCPError as exc:
+        log.warning("event article history failed: %s", exc)
     S.record_status(W.INFO.name, S.OK if failures == 0 else S.DEGRADED, records=n, data_as_of=date.today().isoformat(),
                     notes=f"{n} scheduled events from 'List of UFC events'; {failures} event pages without a parsable card")
     return {"scheduled": n, "card_failures": failures}

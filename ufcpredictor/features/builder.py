@@ -44,6 +44,7 @@ FIGHTER_FEATURES = [
     "rank_official", "ranked", "rank_change", "p4p_rank", "rank_eff", "rank_next_fight_listed", "rank_unavailable_note",
     "pv_3m", "pv_12m_max", "pv_trend",
     "host_match", "region_match", "cis_at_gulf_event", "booked", "booked_gap_days", "is_womens",
+    "last_win_vs_ranked", "last_win_vs_top5", "last_main_win", "art_mentioned",
 ]
 
 PAIR_SYMMETRIC = [
@@ -85,6 +86,9 @@ class FeatureContext:
             self.event_fighters[r.event_id].update((r.fighter1_id, r.fighter2_id))
         main = b[b["bout_order"] == 0]
         self.main_pair = {r.event_id: (r.fighter1_id, r.fighter2_id) for r in main.itertuples(index=False)}
+        from ..sources.wiki_event_history import load_states
+
+        self.articles = load_states()       # (event_id, horizon) -> point-in-time article state
         # division rotation: dates of main events / title fights per division (sorted) for as-of counts
         mb = self.history.bouts[self.history.bouts["bout_order"] == 0]
         self.div_main_dates = {d: sorted(g["date"].tolist()) for d, g in mb.groupby("weight_class")}
@@ -102,13 +106,18 @@ class FeatureContext:
         return sorted(active)
 
     def fighter_frame(self, event: EventSpec, cutoff: str, *, bookings: dict[str, dict] | None = None,
-                      exclude: set[str] | None = None, pool: list[str] | None = None) -> pd.DataFrame:
+                      exclude: set[str] | None = None, pool: list[str] | None = None,
+                      article: dict | None = None) -> pd.DataFrame:
         """One row per pool fighter with point-in-time features (index = fighter_id).
 
         ``bookings``: fighter_id -> {"date": event date, "event": name}; when None (backtest),
         the booking proxy (next real bout on another card within the window) is used.
         """
         pool = pool if pool is not None else self.pool(cutoff)
+        if article:
+            # fighters already placed in another bout of this card (per the article at the cutoff) cannot headline
+            # it - the same rule the live predictor applies to announced cards
+            exclude = set(exclude or ()) | set(article.get("card") or ())
         if exclude:
             pool = [f for f in pool if f not in exclude]
         h = self.history
@@ -172,6 +181,23 @@ class FeatureContext:
             f[c] = st[c].astype(float)
         f["last_was_main"] = st["is_main"].astype(float)
         f["last_was_title"] = st["is_title_bout"].astype(float)
+        # "earned a title shot": quality of the last win, judged with the rankings published before that fight
+        lw, lw5 = [], []
+        for fid, r in zip(pool, st.itertuples(index=False)):
+            won = r.res == "W"
+            opp = r.opp_id if isinstance(r.opp_id, str) else None
+            snap_then = self.ranks.at(r.date) if won and opp else None
+            if snap_then is None:
+                lw.append(math.nan if won and opp else 0.0)
+                lw5.append(math.nan if won and opp else 0.0)
+                continue
+            champ_then = opp in snap_then.champion.values() or opp in snap_then.interim.values()
+            orank = 0 if champ_then else (snap_then.rank.get(opp, (None, None))[1])
+            lw.append(1.0 if orank is not None else 0.0)
+            lw5.append(1.0 if orank is not None and orank <= 5 else 0.0)
+        f["last_win_vs_ranked"] = lw
+        f["last_win_vs_top5"] = lw5
+        f["last_main_win"] = (st["res"].eq("W") & st["is_main"].astype(bool)).astype(float).to_numpy()
         wins = st["wins"].astype(float)
         f["ko_rate"] = st["ko_wins"] / n
         f["sub_rate"] = st["sub_wins"] / n
@@ -244,6 +270,12 @@ class FeatureContext:
         f["booked_gap_days"] = [abs((pd.Timestamp(bookings[x]["date"]) - ev_date).days) if x in bookings and bookings[x].get("date")
                                 else math.nan for x in pool]
         f["is_womens"] = f["division"].isin(WOMEN_DIVISIONS).astype(float)
+        # rumour/report signal: linked in the event's Wikipedia article at the cutoff (numbered events only)
+        if article is None or article.get("mentioned") is None:
+            f["art_mentioned"] = math.nan
+        else:
+            men = article.get("mentioned") or set()
+            f["art_mentioned"] = [1.0 if x in men else 0.0 for x in pool]
         return f
 
     def booking_proxy(self, event: EventSpec, cutoff: str) -> dict[str, dict]:
@@ -357,6 +389,14 @@ class FeatureContext:
         P["booked_both"] = bk_a * bk_b
         P["booked_gap_min"] = np.fmin(A["booked_gap_days"].to_numpy(dtype=float), B["booked_gap_days"].to_numpy(dtype=float))
         P["both_won_last"] = A["last_won"].to_numpy(dtype=float) * B["last_won"].to_numpy(dtype=float)
+        for c in ("last_win_vs_ranked", "last_win_vs_top5", "last_main_win", "art_mentioned"):
+            xa, xb = A[c].to_numpy(dtype=float), B[c].to_numpy(dtype=float)
+            P[f"{c}_count"] = np.where(np.isnan(xa) & np.isnan(xb), np.nan, np.nansum(np.vstack([xa, xb]), axis=0))
+        P["challenger_earned"] = np.where(P["is_title_fight"] > 0,
+                                          np.fmax(np.where((ca + ia) > 0, np.nan, A["last_win_vs_top5"].to_numpy(dtype=float)),
+                                                  np.where((cb + ib) > 0, np.nan, B["last_win_vs_top5"].to_numpy(dtype=float))),
+                                          np.nan)
+        P["art_mention_x_numbered"] = np.nan_to_num(P["art_mentioned_count"], nan=0.0) * float(event.event_type == "numbered")
         P["any_last_main"] = np.fmax(A["last_was_main"].to_numpy(dtype=float), B["last_was_main"].to_numpy(dtype=float))
         P["any_unavailable_note"] = np.fmax(A["rank_unavailable_note"].to_numpy(dtype=float), B["rank_unavailable_note"].to_numpy(dtype=float))
         P["any_next_fight_listed"] = np.fmax(A["rank_next_fight_listed"].to_numpy(dtype=float), B["rank_next_fight_listed"].to_numpy(dtype=float))
@@ -433,6 +473,16 @@ class FeatureContext:
 
 
 PAIR_META_COLS = ["fighter1_id", "fighter2_id", "division"]
+
+
+def article_for_features(article: dict | None) -> tuple[dict | None, bool]:
+    """(article state usable as features, announced?). When the article already states the main event, the
+    'mentioned' signal would reveal the answer, so it is withheld (NaN); the undercard exclusion stays."""
+    if not article:
+        return None, False
+    if article.get("main"):
+        return {**article, "mentioned": None}, True
+    return article, False
 
 
 def pair_feature_columns(P: pd.DataFrame) -> list[str]:

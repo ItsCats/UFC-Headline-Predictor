@@ -95,7 +95,13 @@ def train_production(progress: Callable[[float, str], None] | None = None, quick
         "feature_fingerprint": store.root.name, "config": asdict(cfg), "validation_ok": validation["ok"],
         "backtest_generated_at": report.get("generated_at") if report else None,
     }
-    bundle = {"models": models, "calibrators": calibrators, "pool": pool, "stage_a": scorer, "meta": meta}
+    specialists = None
+    if report and report.get("route_numbered"):
+        progress(0.95, "Training numbered-event specialists")
+        specialists = _train_specialists(G, tr, cal, cal_train, cols, weight, factories)
+    meta["numbered_specialists"] = None if specialists is None else specialists["members"]
+    bundle = {"models": models, "calibrators": calibrators, "pool": pool, "stage_a": scorer, "meta": meta,
+              "specialists": specialists}
     save_model(bundle, bundle_path(), meta)
     with db.session() as conn:
         conn.execute("INSERT INTO model_runs(created_at, kind, model_version, status, config, summary, artifact_path) "
@@ -120,9 +126,52 @@ def load_bundle() -> dict[str, Any]:
     return _bundle_cache["bundle"]
 
 
-def score_all(bundle: dict[str, Any], X: pd.DataFrame, groups: np.ndarray) -> dict[str, tuple[np.ndarray, np.ndarray]]:
-    """Calibrated probabilities from every model in the bundle (+ 'ensemble')."""
+def _train_specialists(G, tr, cal, cal_train, cols, weight, factories) -> dict[str, Any] | None:
+    """Numbered-event specialists (same recipe as the backtest's 'segmented' model)."""
+    from .backtest import SPECIALIST_MODELS
+
+    num = set(G.loc[G["event_type"] == "numbered", "gid"].tolist())
+    sub = lambda d: _subset(d, np.array(sorted(num & set(np.unique(d["group"]).tolist()))))   # noqa: E731
+    tr_n, cal_n, ct_n = sub(tr), sub(cal), sub(cal_train)
+    if not tr_n or not cal_n:
+        return None
+    Xc = pd.DataFrame(cal_n["X"], columns=cols)
+    models, calibs, cps = {}, {}, {}
+    for name in SPECIALIST_MODELS:
+        if name not in factories:
+            continue
+        try:
+            m1 = _fit(name, factories[name], tr_n, cols, cal_n, weight)
+            c = SoftmaxCalibrator().fit(m1.score(Xc), cal_n["y"].astype(int), cal_n["group"])
+            cps[name] = c.transform(m1.score(Xc), cal_n["group"])
+            models[name] = _fit(name, factories[name], _merge(tr_n, ct_n), cols, cal_n, weight, fixed_trees=n_trees(m1))
+            calibs[name] = c
+        except Exception as exc:
+            log.error("numbered specialist %s failed: %s", name, exc, exc_info=True)
+    if not models:
+        return None
+    members = list(models)
+    pool = LinearPool().fit([cps[n] for n in members], cal_n["y"].astype(int), cal_n["group"]) if len(members) >= 2 else None
+    return {"models": models, "calibrators": calibs, "pool": pool, "members": members}
+
+
+def score_all(bundle: dict[str, Any], X: pd.DataFrame, groups: np.ndarray,
+              event_type: str | None = None) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Calibrated probabilities from every model in the bundle (+ 'ensemble'); for numbered events also
+    'segmented' (the numbered-event specialists) when the backtest showed they are better there."""
     out = {}
+    spec = bundle.get("specialists")
+    if spec and event_type == "numbered":
+        sp = {}
+        for name, m in spec["models"].items():
+            try:
+                sp[name] = spec["calibrators"][name].transform(m.score(X), groups)
+            except Exception as exc:
+                log.error("scoring with specialist %s failed: %s", name, exc, exc_info=True)
+        if sp:
+            out["segmented"] = (spec["pool"].combine([sp[n] for n in spec["members"]])
+                                if spec.get("pool") is not None and all(n in sp for n in spec["members"])
+                                else next(iter(sp.values())))
     for name, m in bundle["models"].items():
         try:
             out[name] = bundle["calibrators"][name].transform(m.score(X), groups)

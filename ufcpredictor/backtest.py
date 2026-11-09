@@ -238,6 +238,52 @@ def _merge(a: dict, b: dict) -> dict:
     return {k: np.concatenate([a[k], b[k]]) for k in a if k in b}
 
 
+SPECIALIST_MODELS = ("conditional_logit", "lightgbm_ranker")
+
+
+def _fit_family(names, factories, tr, cal, cal_train, te, cols, weight, label: str = ""):
+    """Fit each model on ``tr``, calibrate on ``cal``, refit on train+calib and score ``te`` (the production recipe)."""
+    Xcal = pd.DataFrame(cal["X"], columns=cols)
+    Xte = pd.DataFrame(te["X"], columns=cols)
+    cal_probs: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    test_probs: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    for name in names:
+        fac = factories[name]
+        ts = time.time()
+        try:
+            m1 = _fit(name, fac, tr, cols, cal, weight)
+            calib = SoftmaxCalibrator().fit(m1.score(Xcal), cal["y"].astype(int), cal["group"])
+            cal_probs[name] = calib.transform(m1.score(Xcal), cal["group"])
+            m2 = m1 if name in BASELINES else _fit(name, fac, _merge(tr, cal_train), cols, cal, weight,
+                                                   fixed_trees=n_trees(m1))
+            test_probs[name] = calib.transform(m2.score(Xte), te["group"])
+        except Exception as exc:   # one failing model must not kill the backtest
+            log.error("model %s%s failed: %s", name, label, exc, exc_info=True)
+            continue
+        log.info("%s%s: %.1fs", name, label, time.time() - ts)
+    return cal_probs, test_probs
+
+
+def _gids_in_order(groups: np.ndarray) -> np.ndarray:
+    _, first = np.unique(groups, return_index=True)
+    return groups[np.sort(first)]
+
+
+def route(general: tuple[np.ndarray, np.ndarray], special: tuple[np.ndarray, np.ndarray],
+          groups: np.ndarray, special_mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Use the specialist's probabilities for the rows/groups selected by ``special_mask`` (rows of whole groups)."""
+    p = general[0].copy()
+    p[special_mask] = special[0]
+    po = general[1].copy()
+    order = _gids_in_order(groups)
+    spec_order = _gids_in_order(groups[special_mask])
+    spec_po = dict(zip(spec_order.tolist(), special[1].tolist()))
+    for i, g in enumerate(order.tolist()):
+        if g in spec_po:
+            po[i] = spec_po[g]
+    return p, po
+
+
 def run_backtest(cfg: ModelConfig | None = None, progress: Callable[[float, str], None] | None = None,
                  quick: bool = False, years: list[int] | None = None, ablations: bool = True,
                  store: ProblemStore | None = None, write_docs: bool = True) -> dict[str, Any]:
@@ -272,29 +318,33 @@ def run_backtest(cfg: ModelConfig | None = None, progress: Callable[[float, str]
         cal = _subset(store.load([Y - 2, Y - 1], "full"), g_cal)
         cal_train = _subset(store.load([Y - 2, Y - 1], "train"), g_cal)
         te = _subset(store.load([Y], "full"), g_te)
-        Xcal = pd.DataFrame(cal["X"], columns=cols)
-        Xte = pd.DataFrame(te["X"], columns=cols)
-        cal_probs: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-        test_probs: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-        for name, fac in factories.items():
-            ts = time.time()
-            try:
-                m1 = _fit(name, fac, tr, cols, cal, weight)
-                calib = SoftmaxCalibrator().fit(m1.score(Xcal), cal["y"].astype(int), cal["group"])
-                cal_probs[name] = calib.transform(m1.score(Xcal), cal["group"])
-                # refit on train + calibration window (production procedure), keep the calibrator
-                m2 = m1 if name in BASELINES else _fit(name, fac, _merge(tr, cal_train), cols, cal, weight,
-                                                       fixed_trees=n_trees(m1))
-                test_probs[name] = calib.transform(m2.score(Xte), te["group"])
-            except Exception as exc:   # one failing model must not kill the backtest
-                log.error("model %s failed in fold %s: %s", name, Y, exc, exc_info=True)
-                continue
-            log.info("fold %s %s: %.1fs", Y, name, time.time() - ts)
+        cal_probs, test_probs = _fit_family(list(factories), factories, tr, cal, cal_train, te, cols, weight,
+                                            f" (fold {Y})")
         learned = [n for n in cal_probs if n not in BASELINES]
         if len(learned) >= 2:
             pool = LinearPool().fit([cal_probs[n] for n in learned], cal["y"].astype(int), cal["group"])
             test_probs["ensemble"] = pool.combine([test_probs[n] for n in learned])
             ens_weights[Y] = {n: float(w) for n, w in zip(learned, pool.weights_)}
+        # numbered-event specialists: same recipe on numbered events only, routed for numbered test events
+        num = set(G.loc[G["event_type"] == "numbered", "gid"].tolist())
+        g_tr_n = np.array(sorted(num & set(g_tr.tolist())))
+        g_cal_n = np.array(sorted(num & set(g_cal.tolist())))
+        te_mask = np.isin(te["group"], list(num))
+        if len(g_tr_n) >= 60 and len(g_cal_n) >= 8 and te_mask.any():
+            spec_names = [n for n in SPECIALIST_MODELS if n in factories]
+            cp_n, tp_n = _fit_family(spec_names, factories, _subset(tr, g_tr_n), _subset(cal, g_cal_n),
+                                     _subset(cal_train, g_cal_n), _subset(te, np.unique(te["group"][te_mask])),
+                                     cols, weight, f" [numbered specialist, fold {Y}]")
+            if cp_n:
+                cal_n = _subset(cal, g_cal_n)
+                if len(cp_n) >= 2:
+                    pn = LinearPool().fit([cp_n[n] for n in cp_n], cal_n["y"].astype(int), cal_n["group"])
+                    spec = pn.combine([tp_n[n] for n in cp_n])
+                else:
+                    spec = next(iter(tp_n.values()))
+                base = test_probs.get("ensemble") or test_probs.get("conditional_logit")
+                if base is not None:
+                    test_probs["segmented"] = route(base, spec, te["group"], te_mask)
         for name, (p_rows, p_other) in test_probs.items():
             go = group_outcomes(p_rows, p_other, te["y"].astype(int), te["group"])
             go["model"] = name
@@ -328,7 +378,7 @@ def _report(PG: pd.DataFrame, FM: pd.DataFrame, reliab, store: ProblemStore, cfg
     from .models.metrics import evaluate_choice as _ec  # noqa: F401  (documented equivalence)
 
     prim = cfg.primary_horizon
-    comparison, by_h, by_era, by_type, by_year = [], [], [], [], []
+    comparison, by_h, by_era, by_type, by_year, by_announcement = [], [], [], [], [], []
     truth = {int(r.gid): {r.true1, r.true2} for r in store.groups.itertuples()}
     for name, g in PG.groupby("model"):
         gp = g[g["horizon"] == prim]
@@ -352,11 +402,23 @@ def _report(PG: pd.DataFrame, FM: pd.DataFrame, reliab, store: ProblemStore, cfg
                 by_era.append({"era": era, "model": name, **summarize(ge)})
         for et, ge in gp.groupby("event_type"):
             by_type.append({"event_type": et, "model": name, **summarize(ge)})
+        if "announced_at_cutoff" in gp:
+            ann = gp["announced_at_cutoff"].fillna(False).astype(bool)
+            for et in ("numbered", "fight_night"):
+                for flag, lab in ((False, "not yet announced at prediction time"), (True, "already announced (article)")):
+                    ge = gp[(gp["event_type"] == et) & (ann == flag)]
+                    if len(ge):
+                        by_announcement.append({"event_type": et, "announced": flag, "label": lab, "model": name,
+                                                **summarize(ge)})
         for yv, ge in gp.groupby("year"):
             by_year.append({"year": int(yv), "model": name, **summarize(ge)})
     comp = pd.DataFrame(comparison)
     learned = comp[~comp["is_baseline"]]
-    selected = learned.sort_values("log_loss").iloc[0]["model"] if len(learned) else comp.sort_values("log_loss").iloc[0]["model"]
+    general = learned[learned["model"] != "segmented"]
+    selected = general.sort_values("log_loss").iloc[0]["model"] if len(general) else comp.sort_values("log_loss").iloc[0]["model"]
+    # numbered events: use the specialists (segmented) only if they beat the selected general model there
+    num_ll = {r["model"]: r["log_loss"] for r in by_type if r["event_type"] == "numbered"}
+    route_numbered = bool("segmented" in num_ll and selected in num_ll and num_ll["segmented"] < num_ll[selected])
     calibration = []
     for name, parts in reliab.items():
         p_all = np.concatenate([p for p, _ in parts])
@@ -373,6 +435,8 @@ def _report(PG: pd.DataFrame, FM: pd.DataFrame, reliab, store: ProblemStore, cfg
         "available": True, "selected_model": selected, "config": asdict(cfg), "folds": fold_info,
         "comparison": comp.sort_values("log_loss").to_dict("records"),
         "by_horizon": by_h, "by_era": by_era, "by_event_type": by_type, "by_year": by_year,
+        "by_announcement": by_announcement, "route_numbered": route_numbered,
+        "numbered_model": "segmented" if route_numbered else selected,
         "calibration": calibration, "fighter_calibration": fighter_cal, "candidate_recall": recall,
         "ensemble_weights": {str(k): v for k, v in ens_weights.items()},
         "factor_analysis": factor_analysis(store),
@@ -585,6 +649,17 @@ def results_markdown(rep: dict[str, Any]) -> str:
     for r in rep.get("by_event_type", []):
         if r["model"] == sel:
             L.append(f"| {r['event_type']} | {r['n_events']} | {_p(r['top1'])} | {_p(r['top3'])} | {_p(r['top5'])} | {r['log_loss']:.3f} |")
+    nm = rep.get("numbered_model") or sel
+    L += ["", f"## Numbered events (model used for numbered events: `{nm}`)", "",
+          "| Subset | Events | Top-1 | Top-3 | Top-5 | Log loss |", "|---|---|---|---|---|---|"]
+    for r in rep.get("by_event_type", []):
+        if r["model"] == nm and r["event_type"] == "numbered":
+            L.append(f"| all numbered events | {r['n_events']} | {_p(r['top1'])} | {_p(r['top3'])} | {_p(r['top5'])} | {r['log_loss']:.3f} |")
+    for r in rep.get("by_announcement", []):
+        if r["model"] == nm and r["event_type"] == "numbered":
+            L.append(f"| {r['label']} | {r['n_events']} | {_p(r['top1'])} | {_p(r['top3'])} | {_p(r['top5'])} | {r['log_loss']:.3f} |")
+    L += ["", "*Not yet announced at prediction time* = the event's Wikipedia article did not yet state a main event "
+          "at the cutoff: the honest measure of predicting a headliner before it is announced (what the live tracker scores)."]
     L += ["", "## Selected model by era", "", "| Era | Events | Top-1 | Top-3 | Top-5 | Log loss |", "|---|---|---|---|---|---|"]
     for r in rep.get("by_era", []):
         if r["model"] == sel:
