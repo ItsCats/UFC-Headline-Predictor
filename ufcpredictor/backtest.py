@@ -547,8 +547,6 @@ ABLATION_GROUPS = {
                                                                     "region_match_count", "cis_at_gulf_count"]),
     "no_article_signal": ("Without the event-article rumour/report signal",
                           ["art_mentioned_count", "art_on_card_count", "art_mention_x_numbered"]),
-    "no_roster_history": ("Without roster history (no longer listed / recent injury or withdrawal notes)",
-                          ["roster_off_count", "recent_setback_count"]),
     "no_apex": ("Without UFC Apex venue features", ["apex_event", "apex_x_rankbest", "apex_x_mains", "apex_x_title"]),
     "no_earned_shot": ("Without 'earned the title shot' features",
                        ["last_win_vs_ranked_count", "last_win_vs_top5_count", "last_main_win_count", "challenger_earned"]),

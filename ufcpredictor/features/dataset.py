@@ -98,13 +98,22 @@ def fingerprint(cfg: ModelConfig) -> str:
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:16]
 
 
+# Matchup features that are built (and kept in the store) but not given to the models: measured in the
+# 2026-11-09 backtest, the roster-history counts (no longer listed / recent injury or withdrawal notes) did not help
+# - the conditional-logit ablation scored better without them. Roster status is still used live as a hard rule.
+EXCLUDED_PAIR_FEATURES = ("roster_off_count", "recent_setback_count")
+
+
 class ProblemStore:
     """Disk-backed per-year matrices."""
 
     def __init__(self, root: Path):
         self.root = root
         meta = json.loads((root / "meta.json").read_text(encoding="utf-8"))
-        self.columns: list[str] = meta["columns"]
+        stored = meta["columns"]
+        self._keep = np.array([i for i, c in enumerate(stored) if c not in EXCLUDED_PAIR_FEATURES], dtype=int)
+        self._all_kept = len(self._keep) == len(stored)
+        self.columns: list[str] = [stored[i] for i in self._keep]
         self.stage_a_columns: list[str] = meta["stage_a_columns"]
         self.years: list[int] = meta["years"]
         self.groups = pd.DataFrame(meta["groups"])
@@ -120,7 +129,10 @@ class ProblemStore:
                     parts.append({k: z[k] for k in z.files})
         if not parts:
             return {}
-        return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+        out = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+        if "X" in out and not self._all_kept:
+            out["X"] = out["X"][:, self._keep]
+        return out
 
     def stage_a(self) -> dict[str, np.ndarray]:
         with np.load(self.root / "stage_a.npz", allow_pickle=True) as z:
