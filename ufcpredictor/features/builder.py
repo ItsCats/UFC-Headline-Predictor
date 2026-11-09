@@ -22,7 +22,7 @@ import pandas as pd
 
 from .. import db
 from ..config import ModelConfig, get_settings
-from ..ingest.normalize import DIVISION_INDEX, DIVISIONS, WOMEN_DIVISIONS
+from ..ingest.normalize import DIVISION_INDEX, DIVISIONS, WOMEN_DIVISIONS, country_region
 from .context import ChampionTimeline, Popularity, RankingsHistory, nationalities
 from .elo import win_probability
 from .history import FighterHistory
@@ -43,7 +43,7 @@ FIGHTER_FEATURES = [
     "slpm_last3", "sapm_last3",
     "rank_official", "ranked", "rank_change", "p4p_rank", "rank_eff", "rank_next_fight_listed", "rank_unavailable_note",
     "pv_3m", "pv_12m_max", "pv_trend",
-    "host_match", "booked", "booked_gap_days", "is_womens",
+    "host_match", "region_match", "cis_at_gulf_event", "booked", "booked_gap_days", "is_womens",
 ]
 
 PAIR_SYMMETRIC = [
@@ -224,6 +224,15 @@ class FeatureContext:
         else:
             f["host_match"] = math.nan
         f["nationality"] = [self.nat.get(x) for x in pool]
+        ev_region = country_region(event.country)
+        regions = [country_region(self.nat.get(x)) for x in pool]
+        if ev_region:
+            f["region_match"] = [(1.0 if r == ev_region else 0.0) if r else math.nan for r in regions]
+        else:
+            f["region_match"] = math.nan
+        # Gulf events (Abu Dhabi, Riyadh, Doha) have consistently featured fighters from Russia / the Caucasus / Central Asia
+        f["cis_at_gulf_event"] = [(1.0 if r == "CIS & Caucasus" else 0.0) if r else math.nan for r in regions] \
+            if ev_region == "Middle East & North Africa" else 0.0
         # bookings
         if bookings is None:
             bookings = self.booking_proxy(event, cutoff)
@@ -336,6 +345,10 @@ class FeatureContext:
         hm_a, hm_b = A["host_match"].to_numpy(dtype=float), B["host_match"].to_numpy(dtype=float)
         both_nan = np.isnan(hm_a) & np.isnan(hm_b)
         P["host_match_count"] = np.where(both_nan, np.nan, np.nansum(np.vstack([hm_a, hm_b]), axis=0))
+        rm_a, rm_b = A["region_match"].to_numpy(dtype=float), B["region_match"].to_numpy(dtype=float)
+        P["region_match_count"] = np.where(np.isnan(rm_a) & np.isnan(rm_b), np.nan, np.nansum(np.vstack([rm_a, rm_b]), axis=0))
+        P["cis_at_gulf_count"] = np.nansum(np.vstack([A["cis_at_gulf_event"].to_numpy(dtype=float),
+                                                      B["cis_at_gulf_event"].to_numpy(dtype=float)]), axis=0)
         bk_a, bk_b = A["booked"].to_numpy(dtype=float), B["booked"].to_numpy(dtype=float)
         P["booked_any"] = np.fmax(bk_a, bk_b)
         P["booked_both"] = bk_a * bk_b

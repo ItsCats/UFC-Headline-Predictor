@@ -31,7 +31,7 @@ from .builder import EventSpec, FeatureContext, pair_feature_columns, stage_a_ma
 from .candidates import FighterScorer, generate_pairs
 
 log = get_logger("features.dataset")
-FEATURE_VERSION = "f4"
+FEATURE_VERSION = "f5"
 HARD_NEGATIVES = 30
 STAGE_A_NEGATIVES = 100
 STAGE_A_START = "2005-01-01"

@@ -523,3 +523,33 @@ def parse_landed_of(text: str | None) -> tuple[int | None, int | None]:
     if not m:
         return None, None
     return int(m.group(1)), int(m.group(2))
+
+
+# ---------------------------------------------------------------------- regions (for "regional draw" features)
+_REGIONS: dict[str, list[str]] = {
+    "North America": ["United States", "Canada", "Puerto Rico", "Guam"],
+    "Latin America": ["Mexico", "Brazil", "Argentina", "Chile", "Peru", "Colombia", "Venezuela", "Ecuador", "Bolivia",
+                      "Paraguay", "Uruguay", "Panama", "Costa Rica", "Guatemala", "Honduras", "El Salvador", "Nicaragua",
+                      "Cuba", "Dominican Republic", "Jamaica", "Haiti", "Trinidad and Tobago", "Suriname", "Guyana", "Belize"],
+    "Europe": ["United Kingdom", "Ireland", "France", "Germany", "Netherlands", "Belgium", "Luxembourg", "Switzerland", "Austria",
+               "Italy", "Spain", "Portugal", "Malta", "Denmark", "Sweden", "Norway", "Finland", "Iceland", "Poland",
+               "Czech Republic", "Slovakia", "Hungary", "Romania", "Bulgaria", "Serbia", "Croatia", "Bosnia and Herzegovina",
+               "Slovenia", "Montenegro", "North Macedonia", "Albania", "Kosovo", "Greece", "Cyprus", "Lithuania", "Latvia",
+               "Estonia", "Ukraine", "Belarus", "Moldova"],
+    "CIS & Caucasus": ["Russia", "Georgia", "Armenia", "Azerbaijan", "Kazakhstan", "Kyrgyzstan", "Uzbekistan", "Tajikistan",
+                       "Turkmenistan"],
+    "Middle East & North Africa": ["United Arab Emirates", "Saudi Arabia", "Qatar", "Bahrain", "Kuwait", "Oman", "Jordan",
+                                   "Lebanon", "Iraq", "Iran", "Syria", "Palestine", "Israel", "Turkey", "Egypt", "Morocco",
+                                   "Algeria", "Tunisia", "Libya"],
+    "Africa": ["Nigeria", "Cameroon", "Ghana", "Senegal", "Ivory Coast", "DR Congo", "Republic of the Congo", "Angola",
+               "South Africa", "Zimbabwe", "Kenya", "Uganda", "Ethiopia", "Somalia", "Tanzania", "Rwanda", "Gabon"],
+    "Asia": ["China", "Japan", "South Korea", "Taiwan", "Hong Kong", "Macau", "Mongolia", "Philippines", "Thailand",
+             "Indonesia", "Singapore", "Malaysia", "Vietnam", "Myanmar", "Cambodia", "India", "Pakistan", "Bangladesh",
+             "Nepal", "Sri Lanka", "Afghanistan"],
+    "Oceania": ["Australia", "New Zealand", "Samoa", "Tonga", "Fiji", "Papua New Guinea"],
+}
+COUNTRY_REGION = {c: r for r, cs in _REGIONS.items() for c in cs}
+
+
+def country_region(country: str | None) -> str | None:
+    return COUNTRY_REGION.get(country) if country else None

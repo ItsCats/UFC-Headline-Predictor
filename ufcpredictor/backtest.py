@@ -71,6 +71,20 @@ FEATURE_LABELS = {
     "rankbest_x_numbered": "Rank on a numbered event", "pvmax_x_numbered": "Popularity on a numbered event",
     "mains_x_numbered": "Numbered-event headliner experience on a numbered event", "both_ranked": "Both fighters ranked",
     "booked_gap_min": "Days between other booking and this event", "any_womens": "Women's division",
+    "retrieval_rank_best": "Headliner-likeness (better fighter, rank in event pool)",
+    "retrieval_rank_worst": "Headliner-likeness (weaker fighter, rank in event pool)",
+    "retrieval_divrank_best": "Headliner-likeness within division (better fighter)",
+    "retrieval_divrank_worst": "Headliner-likeness within division (weaker fighter)",
+    "layoff_at_event_max": "Longer layoff at fight time", "layoff_at_event_min": "Shorter layoff at fight time",
+    "n_layoff_ideal": "Fighters in their usual 4-10 month turnaround window", "n_layoff_short": "Quick turnaround (< 90 days)",
+    "n_layoff_long": "Long layoff (> 15 months)", "n_layoff_very_long": "Very long layoff (> 2 years)",
+    "rank_gap": "Gap between the two fighters' ranks", "elo_rank_gap": "Gap between Elo ranks in division",
+    "div_mains_180d": "Division's main events in the last 6 months", "div_days_since_main": "Days since the division last headlined",
+    "div_days_since_title": "Days since the division's last title fight", "is_tuf_finale": "TUF Finale",
+    "is_special": "Special event", "event_country_known": "Event location known",
+    "champions_ever": "Former champions", "opp_elo_last5_min": "Strength of recent opposition (lower)",
+    "opp_elo_last5_max": "Strength of recent opposition (higher)",
+    "region_match_count": "Fighters from the host region", "cis_at_gulf_count": "Russia/Caucasus/Central Asia fighters at a Gulf event",
 }
 
 
@@ -153,14 +167,25 @@ def summarize(go: pd.DataFrame) -> dict[str, float]:
     }
 
 
-def _fit(name: str, factory, tr: dict, cols: list[str], cal: dict, weight: float):
+def n_trees(m) -> int | None:
+    """Number of boosting rounds a fitted GBM actually uses (after early stopping)."""
+    return getattr(m, "best_iteration_", None) or getattr(m, "n_trees_", None)
+
+
+def _fit(name: str, factory, tr: dict, cols: list[str], cal: dict, weight: float, fixed_trees: int | None = None):
+    """Fit one model. GBMs early-stop on the calibration window; a *refit* (train + calibration data) must not
+    early-stop on data it trains on, so it reuses the first fit's number of trees (``fixed_trees``) - otherwise
+    the refit grows more trees, its scores sharpen and the calibrator fitted on the first model is overconfident."""
     m = factory()
     Xtr = pd.DataFrame(tr["X"], columns=cols)
     Xcal = pd.DataFrame(cal["X"], columns=cols) if cal else None
     kw: dict[str, Any] = {}
     if name == "conditional_logit":
         kw = {"offset": tr["offset"].astype(float), "weight": np.full(len(Xtr), weight)}
-    if (name.startswith("lightgbm") or name.startswith("xgboost")) and cal:
+    is_gbm = name.startswith("lightgbm") or name.startswith("xgboost")
+    if is_gbm and fixed_trees:
+        m.params["n_estimators"] = int(fixed_trees)
+    elif is_gbm and cal:
         kw = {"X_val": Xcal, "y_val": cal["y"].astype(int), "groups_val": cal["group"]}
     m.fit(Xtr, tr["y"].astype(int), tr["group"], **kw)
     return m
@@ -176,7 +201,7 @@ def _merge(a: dict, b: dict) -> dict:
 
 def run_backtest(cfg: ModelConfig | None = None, progress: Callable[[float, str], None] | None = None,
                  quick: bool = False, years: list[int] | None = None, ablations: bool = True,
-                 store: ProblemStore | None = None) -> dict[str, Any]:
+                 store: ProblemStore | None = None, write_docs: bool = True) -> dict[str, Any]:
     cfg = cfg or get_settings().model
     progress = progress or (lambda p, m: log.info("[%3.0f%%] %s", 100 * p, m))
     t0 = time.time()
@@ -220,7 +245,8 @@ def run_backtest(cfg: ModelConfig | None = None, progress: Callable[[float, str]
                 calib = SoftmaxCalibrator().fit(m1.score(Xcal), cal["y"].astype(int), cal["group"])
                 cal_probs[name] = calib.transform(m1.score(Xcal), cal["group"])
                 # refit on train + calibration window (production procedure), keep the calibrator
-                m2 = m1 if name in BASELINES else _fit(name, fac, _merge(tr, cal_train), cols, cal, weight)
+                m2 = m1 if name in BASELINES else _fit(name, fac, _merge(tr, cal_train), cols, cal, weight,
+                                                       fixed_trees=n_trees(m1))
                 test_probs[name] = calib.transform(m2.score(Xte), te["group"])
             except Exception as exc:   # one failing model must not kill the backtest
                 log.error("model %s failed in fold %s: %s", name, Y, exc, exc_info=True)
@@ -253,6 +279,8 @@ def run_backtest(cfg: ModelConfig | None = None, progress: Callable[[float, str]
     report["runtime_seconds"] = round(time.time() - t0, 1)
     report["generated_at"] = db.utcnow_iso()
     save_report(report)
+    if write_docs:
+        write_results_md(sanitize(report))
     progress(1.0, f"Backtest finished: selected {report['selected_model']}")
     return report
 
@@ -377,7 +405,8 @@ ABLATION_GROUPS = {
     "no_headlining_history": ("Without previous headlining history",
                               ["main_events_max", "main_events_min", "numbered_mains_max", "numbered_mains_min", "fn_mains_max",
                                "fn_mains_min", "mains_3y_max", "mains_3y_min", "mains_x_numbered", "any_last_main", "co_mains_max", "co_mains_min"]),
-    "no_host_country": ("Without host-country features", ["host_match_count", "host_x_fn", "host_x_numbered"]),
+    "no_host_country": ("Without host-country / region features", ["host_match_count", "host_x_fn", "host_x_numbered",
+                                                                    "region_match_count", "cis_at_gulf_count"]),
 }
 
 
@@ -458,3 +487,79 @@ def _json_default(o):
     if isinstance(o, np.ndarray):
         return o.tolist()
     return str(o)
+
+
+# ----------------------------------------------------------------------------- RESULTS.md
+def _p(x) -> str:
+    return "n/a" if x is None else f"{100 * x:.1f}%"
+
+
+def results_markdown(rep: dict[str, Any]) -> str:
+    """Human-readable summary of a backtest report (written to docs/RESULTS.md)."""
+    sel = rep.get("selected_model")
+    prim = rep.get("primary_horizon")
+    L = [
+        "# Backtest results",
+        "",
+        f"Generated {rep.get('generated_at')} by `python -m ufcpredictor backtest` "
+        f"(runtime {rep.get('runtime_seconds')} s). Regenerated automatically by every backtest; the same numbers are "
+        "shown on the *Model Performance* page.",
+        "",
+        f"Out-of-sample, rolling-origin evaluation: each test year is predicted by models trained only on earlier events "
+        f"(90-day embargo), with predictions made **{prim} days before each event** unless stated otherwise. "
+        f"{rep.get('n_test_events_primary')} test events. Probabilities include an explicit *other* outcome. "
+        "Candidate sets contain up to 1,200 matchups per event, so a random guess has ~0.1% top-1 accuracy.",
+        "",
+        f"**Selected model (lowest log loss): `{sel}`**",
+        "",
+        "## Model comparison (matchup level)",
+        "",
+        "| Model | Top-1 | Top-3 | Top-5 | Log loss | Brier | ECE | Fighter top-1 | Fighter top-5 |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for c in rep.get("comparison", []):
+        name = f"**{c['model']}**" if c["model"] == sel else c["model"] + (" (baseline)" if c.get("is_baseline") else "")
+        L.append(f"| {name} | {_p(c.get('top1'))} | {_p(c.get('top3'))} | {_p(c.get('top5'))} | {c.get('log_loss', float('nan')):.3f} | "
+                 f"{c.get('brier', float('nan')):.3f} | {c.get('ece') or 0:.4f} | {_p(c.get('fighter_top1'))} | {_p(c.get('fighter_top5'))} |")
+    L += ["", "*Fighter top-k*: at least one of the two actual headliners is among the model's k most likely headliners.",
+          "", "## Selected model by event type", "", "| Event type | Events | Top-1 | Top-3 | Top-5 | Log loss |", "|---|---|---|---|---|---|"]
+    for r in rep.get("by_event_type", []):
+        if r["model"] == sel:
+            L.append(f"| {r['event_type']} | {r['n_events']} | {_p(r['top1'])} | {_p(r['top3'])} | {_p(r['top5'])} | {r['log_loss']:.3f} |")
+    L += ["", "## Selected model by era", "", "| Era | Events | Top-1 | Top-3 | Top-5 | Log loss |", "|---|---|---|---|---|---|"]
+    for r in rep.get("by_era", []):
+        if r["model"] == sel:
+            L.append(f"| {r['era']} | {r['n_events']} | {_p(r['top1'])} | {_p(r['top3'])} | {_p(r['top5'])} | {r['log_loss']:.3f} |")
+    L += ["", "## Selected model by prediction horizon", "", "| Days before event | Top-1 | Top-3 | Top-5 | Log loss |", "|---|---|---|---|---|"]
+    for r in rep.get("by_horizon", []):
+        if r["model"] == sel:
+            L.append(f"| {r['horizon_days']} | {_p(r['top1'])} | {_p(r['top3'])} | {_p(r['top5'])} | {r['log_loss']:.3f} |")
+    L += ["", "## Candidate recall", "", "Share of real main events whose exact pairing was in the candidate set "
+          "(the rest can only be scored through the *other* outcome).", "", "| Horizon | Pair recall | Fighter recall |", "|---|---|---|"]
+    for r in rep.get("candidate_recall", []):
+        L.append(f"| {r['horizon_days']} d | {_p(r.get('pair_recall'))} | {_p(r.get('fighter_recall'))} |")
+    if rep.get("ablations"):
+        L += ["", "## Ablations (conditional logit, most recent test years)", "", "| Variant | Top-1 | Top-3 | Log loss |", "|---|---|---|---|"]
+        for a in rep["ablations"]:
+            L.append(f"| {a['description']} | {_p(a.get('top1'))} | {_p(a.get('top3'))} | {a.get('log_loss', float('nan')):.3f} |")
+    fa = rep.get("factor_analysis") or []
+    if fa:
+        L += ["", "## What correlates with being booked as a headliner (fighter level)", "",
+              "| Factor | Correlation | Headliner rate, top 10% | bottom 10% |", "|---|---|---|---|"]
+        for f in fa[:15]:
+            L.append(f"| {f['label']} | {f['correlation']:+.3f} | {_p(f.get('headliner_rate_top_decile'))} | {_p(f.get('headliner_rate_bottom_decile'))} |")
+    L += ["", "These are historical, out-of-sample estimates of a statistical model, not guarantees about future bookings.", ""]
+    return "\n".join(L)
+
+
+def write_results_md(rep: dict[str, Any]) -> None:
+    from .config import PROJECT_ROOT
+
+    try:
+        target = PROJECT_ROOT / "docs" / "RESULTS.md"
+        # only the project's own dataset may overwrite the committed results (tests use temporary data dirs)
+        if target.parent.exists() and get_settings().data_dir.resolve() == (PROJECT_ROOT / "data").resolve():
+            target.write_text(results_markdown(rep), encoding="utf-8")
+        (get_settings().artifacts_dir / "RESULTS.md").write_text(results_markdown(rep), encoding="utf-8")
+    except Exception:
+        log.warning("could not write RESULTS.md", exc_info=True)

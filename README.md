@@ -1,0 +1,138 @@
+# UFC Headliner Prediction Engine
+
+Predicts **who will headline upcoming UFC events before the main event is announced**, from public data
+only, and explains why. It learns UFC booking patterns from every UFC card since 2005, is evaluated with a
+strictly chronological, leakage-safe backtest, and ships as a local web app (FastAPI + React) for Windows 11.
+
+* **Event Predictor** – choose an upcoming event (or type a future one such as `UFC 337`): ranked candidate
+  main events with calibrated probabilities, an explicit *other / not listed* probability, per-fighter headliner
+  probabilities, and explanations (rank, championship implications, recent results, headlining history,
+  availability, factors raising/lowering the probability).
+* **Dashboard** – upcoming events, announced vs predicted main events, current champions, data freshness.
+* **Fighters** – profiles with Elo history, rank history, performance trends, fight log, title reigns.
+* **Insights** – stats explorer: which countries produce the best fighters, which divisions have the most
+  KOs/submissions, finish-rate trends by year, all-time leaders, methods by round, biggest upsets.
+* **Model Performance** – out-of-sample accuracy (top-1/3/5), log loss, Brier score, calibration diagrams,
+  comparison of 7+ models and baselines, results by era / event type / horizon, feature importance, ablations.
+* **Data Sources** – live status of every source, last successful update, stale/missing data, errors with
+  tracebacks, network diagnostics, background jobs, log viewer.
+
+How it works (sources tested, algorithms, leakage controls): **[docs/METHODOLOGY.md](docs/METHODOLOGY.md)**.
+Latest measured accuracy: **[docs/RESULTS.md](docs/RESULTS.md)** (also on the *Model Performance* page).
+
+---
+
+## Install and run on Windows 11 (PowerShell)
+
+**Requirements:** Windows 11, an internet connection, and **Python 3.12** (3.10–3.13 also work) from
+<https://www.python.org/downloads/> — during installation tick **"Add python.exe to PATH"**.
+Node.js is *not* needed (the web interface is pre-built).
+
+Open **PowerShell** in the project folder (in File Explorer: open the folder, then *File → Open Windows
+PowerShell*, or right-click → *Open in Terminal*) and run:
+
+```powershell
+# 1) one-time setup
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+
+# 2) first data download + historical backtest + model training (one command; 30-90 minutes the first time)
+python -m ufcpredictor refresh
+
+# 3) start the web app (opens http://127.0.0.1:8000 in your browser)
+python -m ufcpredictor serve
+```
+
+If `Activate.ps1` is blocked ("running scripts is disabled on this system"), run this once and retry:
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
+```
+
+**Shortcut:** `run.ps1` does all of the above (creates the venv, installs packages, refreshes data on the first
+run, starts the server):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\run.ps1            # setup if needed + start
+powershell -ExecutionPolicy Bypass -File .\run.ps1 -Refresh   # update data + retrain, then start
+powershell -ExecutionPolicy Bypass -File .\run.ps1 -DebugMode # verbose logging + full tracebacks
+```
+
+Next time you only need:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+python -m ufcpredictor serve
+```
+
+Everything can also be triggered from the browser: **Data Sources → Update data / Backtest / Train / Full refresh**.
+
+### Keeping it up to date
+
+The model improves as new events, rankings and announcements appear. Click **Full refresh** in the app (or run
+`python -m ufcpredictor refresh`) once a week or after an event. Data downloads are incremental (unchanged files
+are not downloaded again), and every prediction you make is logged and automatically scored once the event happens,
+building a genuine out-of-sample track record (*Event Predictor → Prediction history*).
+
+## Command-line reference
+
+| Command | What it does |
+|---|---|
+| `python -m ufcpredictor init` | create the database (automatic in every other command) |
+| `python -m ufcpredictor update` | download / refresh all sources (`--full` to re-process everything) |
+| `python -m ufcpredictor backtest` | chronological out-of-sample evaluation of every model (`--quick` = fewer models) |
+| `python -m ufcpredictor train` | train the production model (uses the backtest's best model) |
+| `python -m ufcpredictor refresh` | update + backtest + train |
+| `python -m ufcpredictor predict "UFC 337"` | predictions in the terminal (`--date 2027-03-07 --country "United States"` for hypothetical events, `--json`) |
+| `python -m ufcpredictor serve` | web app on <http://127.0.0.1:8000> (`--port`, `--no-browser`) |
+| `python -m ufcpredictor status` | data-source and model status |
+| `python -m ufcpredictor diagnose` | network checks per source, environment, database counts |
+
+Add `--debug` before the command (e.g. `python -m ufcpredictor --debug update`) for debug logging and full
+tracebacks. Logs are written to `data\logs\ufcpredictor.log`. `--offline` uses cached data only.
+
+## Debugging / reliability
+
+* Each data source is isolated: if one fails (site down, HTML changed, blocked), the failure is recorded with the
+  component name, message, hint and traceback on the *Data Sources* page and the other sources still update.
+  Cached copies are used when the network fails and are flagged **stale**.
+* Before training, the dataset is validated (event/bout counts, identity resolution, main-event labels, dates,
+  duplicates). Training refuses to run on an empty or corrupted dataset and explains exactly what is missing.
+* `python -m ufcpredictor diagnose` (or *Data Sources → Diagnostics*) checks DNS, HTTP status, latency and
+  anti-bot challenges for every source.
+* The app respects `robots.txt`, rate limits and `Retry-After`, identifies itself with a descriptive User-Agent,
+  and never bypasses anti-bot challenges (UFCStats.com and Tapology currently use them, so the app uses other
+  sources – see METHODOLOGY.md).
+
+## Tests
+
+```powershell
+python -m pytest            # ~300 offline tests (parsers on real captured responses, leakage, models, API)
+$env:UFCP_NETWORK_TESTS = "1"; python -m pytest -m network   # optional live checks against the real sources
+```
+
+## Project layout
+
+```
+ufcpredictor/          Python package
+  sources/             one adapter per website/API (pure parsers + polite fetchers)
+  ingest/              pipeline, normalisation, entity resolution, validation
+  features/            point-in-time fighter history, Elo, champions, rankings, candidates, matchup features
+  models/              conditional logit, logistic regression, random forest, LightGBM, XGBoost, calibration, ensemble, metrics
+  backtest.py          rolling-origin evaluation + model selection
+  training.py          production training      predict.py   live predictions + explanations
+  insights.py          stats explorer            api/app.py   FastAPI app      cli.py   command line
+  web/                 pre-built React frontend
+frontend/              React + TypeScript source (only needed to modify the UI: npm ci && npm run build)
+tests/                 pytest suite + real captured responses in tests/fixtures
+docs/                  METHODOLOGY.md, RESULTS.md, CONTRACTS.md
+data/                  created at runtime: SQLite database, HTTP cache, models, logs (not committed)
+```
+
+## Honest limitations
+
+These are model estimates, not guarantees. Fight Night main events in particular depend on private
+negotiations, so even a good model spreads probability over many plausible matchups; numbered events (usually
+title fights) are far more predictable. See docs/RESULTS.md for measured accuracy and docs/METHODOLOGY.md §8.

@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 
 from . import db
-from .backtest import BASELINES, _fit, _merge, _subset, load_report, model_factories
+from .backtest import BASELINES, _fit, _merge, _subset, load_report, model_factories, n_trees
 from .config import get_settings
 from .errors import InsufficientDataError, NotTrainedError
 from .features.candidates import FighterScorer
@@ -68,7 +68,8 @@ def train_production(progress: Callable[[float, str], None] | None = None, quick
             m1 = _fit(name, fac, tr, cols, cal, weight)
             calib = SoftmaxCalibrator().fit(m1.score(Xcal), cal["y"].astype(int), cal["group"])
             cal_probs[name] = calib.transform(m1.score(Xcal), cal["group"])
-            m2 = m1 if name in BASELINES else _fit(name, fac, _merge(tr, cal_train), cols, cal, weight)
+            m2 = m1 if name in BASELINES else _fit(name, fac, _merge(tr, cal_train), cols, cal, weight,
+                                                   fixed_trees=n_trees(m1))
             models[name], calibrators[name] = m2, calib
         except Exception as exc:
             log.error("production model %s failed: %s", name, exc, exc_info=True)
@@ -112,10 +113,10 @@ def load_bundle() -> dict[str, Any]:
     p = bundle_path()
     if not p.exists():
         raise NotTrainedError("No trained model found.")
-    mtime = p.stat().st_mtime
-    if _bundle_cache.get("mtime") != mtime:
+    key = (str(p), p.stat().st_mtime)
+    if _bundle_cache.get("key") != key:
         obj, meta = load_model(p)
-        _bundle_cache.update({"mtime": mtime, "bundle": obj})
+        _bundle_cache.update({"key": key, "bundle": obj})
     return _bundle_cache["bundle"]
 
 
