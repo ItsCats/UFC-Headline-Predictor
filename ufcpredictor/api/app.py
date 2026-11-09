@@ -284,32 +284,42 @@ def create_app() -> FastAPI:
     return app
 
 
-def _importance(bundle: dict) -> list[dict[str, Any]]:
+def _importance(bundle: dict, top: int = 25) -> list[dict[str, Any]]:
+    """One feature ranking for the production model.
+
+    For the ensemble, each member's importances are normalised to sum to 1 and averaged with the ensemble weights
+    (members without importances are skipped and the weights renormalised)."""
     from ..backtest import label
 
-    out = []
     meta = bundle["meta"]
     name = meta["selected_model"]
     models = bundle["models"]
-    pick = [name] if name in models else []
     if name == "ensemble":
-        w = meta.get("ensemble_weights") or []
-        members = meta.get("ensemble_members") or []
-        pick = [m for m, _ in sorted(zip(members, w), key=lambda x: -x[1])[:2]]
-    for m in pick + [x for x in ("conditional_logit", "lightgbm_ranker") if x in models and x not in pick]:
+        members = list(zip(meta.get("ensemble_members") or [], meta.get("ensemble_weights") or []))
+    else:
+        members = [(name, 1.0)] if name in models else []
+    acc: dict[str, float] = {}
+    used: list[str] = []
+    wsum = 0.0
+    for m, w in members:
+        if w < 0.005 or m not in models:
+            continue
         try:
             fi = models[m].feature_importance()
         except Exception:
             continue
         if fi is None or len(fi) == 0:
             continue
-        fi = fi.sort_values("importance", ascending=False).head(30)
         tot = float(fi["importance"].abs().sum()) or 1.0
         for r in fi.itertuples(index=False):
-            out.append({"feature": r.feature, "label": label(str(r.feature)), "importance": float(r.importance) / tot,
-                        "method": f"{m}: {r.method}"})
-    return out
-
+            acc[str(r.feature)] = acc.get(str(r.feature), 0.0) + w * abs(float(r.importance)) / tot
+        used.append(f"{m} ({w:.0%})")
+        wsum += w
+    if not acc:
+        return []
+    method = ("ensemble-weighted: " if name == "ensemble" else "") + ", ".join(used)
+    items = sorted(acc.items(), key=lambda kv: -kv[1])[:top]
+    return [{"feature": f, "label": label(f), "importance": v / (wsum or 1.0), "method": method} for f, v in items]
 
 app = None
 
