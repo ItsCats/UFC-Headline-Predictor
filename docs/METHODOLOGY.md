@@ -210,6 +210,14 @@ custom/hypothetical predictions and the job controls.
 * **Evaluation** (rolling origin; forecasts made in past years, scored with models trained only on outcomes known at
   that time): AUC 0.89 at 1 year, 0.83 at 3 years, 0.79 at 5 years and 0.70 at 10 years; 12-21% of the model's
   ten highest-rated fighters each year really won a title within the horizon (base rates 1-4%).
+* **Booked title fights**: a fighter already booked against the current champion (or, for a vacant belt, in a
+  numbered main event between two top-5 fighters of a division without a champion) gets P(wins that fight) +
+  P(loses) × the model's usual estimate for every horizon that includes the fight date; the rest of the division
+  shrinks so its total stays within the cap. The win chance comes from Elo, recalibrated on every UFC title fight
+  since 2005: Elo alone gave challengers 43.5% on average while they won 31% of 277 title fights, so the
+  challenger's chance is logit⁻¹(a + b · logit(Elo)) with a, b fitted on those fights (about −0.67 and 0.51 on
+  2026-11-09). Vacant belts use the plain Elo expectation. Example: Manel Kape (UFC 336 vs Joshua Van) 30% to win
+  the fight, 39% to be champion within a year.
 * **Retired / released fighters**: fighters no longer on the UFC roster (Wikipedia, *List of current UFC
   fighters*, refreshed every day) are removed before the division caps, so the rest of their division absorbs the
   probability; the page lists them with what the model would have given them. Roster names are matched to fight

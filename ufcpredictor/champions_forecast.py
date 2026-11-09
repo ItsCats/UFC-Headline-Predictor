@@ -289,6 +289,76 @@ def _bins(p, y):
 
 
 # ------------------------------------------------------------------------------------------ forecast
+def title_win_calibration(ctx) -> tuple[float, float]:
+    """(a, b) of logit(P(challenger wins)) = a + b * logit(Elo expectation), fitted on every title fight since 2005
+    (challenger = the side that was not the champion before the fight). Elo alone overrates challengers: they won
+    31% of 277 title fights while Elo gave them 43.5% on average. Falls back to raw Elo (0, 1) without data."""
+    fb = ctx.history.fb
+    t = fb[(fb["is_title_bout"] == 1) & fb["res"].isin(["W", "L"]) & (fb["date"] >= "2005-01-01")]
+    xs, ys = [], []
+    for r in t.itertuples(index=False):
+        st = ctx.champs.state_at(r.date, ctx.ranks.at(r.date)).get(r.weight_class, {})
+        champ = st.get("undisputed") or st.get("interim")
+        if champ is not None and champ == r.opp_id and not pd.isna(r.pre_elo) and not pd.isna(r.opp_pre_elo):
+            p = 1 / (1 + 10 ** ((r.opp_pre_elo - r.pre_elo) / 400))
+            xs.append(np.log(p / (1 - p)))
+            ys.append(1 if r.res == "W" else 0)
+    if len(ys) < 50 or len(set(ys)) < 2:
+        return 0.0, 1.0
+    m = LogisticRegression(C=1e6).fit(np.array(xs).reshape(-1, 1), np.array(ys))
+    return float(m.intercept_[0]), float(m.coef_[0][0])
+
+
+def booked_title_fights(ctx, cur: pd.DataFrame, champs_now: pd.DataFrame, cand: pd.DataFrame, today: str) -> dict[str, dict]:
+    """Challengers with a scheduled UFC title fight: {fighter_id: {event, date, opponent, opponent_id, vacant, p_win,
+    years_until}}. A scheduled bout is a title fight when one side is the current (or interim) champion of the
+    division; for a vacant belt, when it is a numbered event's main event between two fighters ranked in that
+    division's top 5."""
+    rows = db.query(
+        """SELECT s.fighter1_id f1, s.fighter2_id f2, s.weight_class wc, s.is_main_event main, e.name event, e.date,
+                  e.event_type FROM scheduled_bouts s JOIN events e USING(event_id)
+           WHERE e.status='scheduled' AND e.date >= ? AND s.fighter1_id IS NOT NULL AND s.fighter2_id IS NOT NULL
+           ORDER BY e.date""", (today,))
+    if not rows:
+        return {}
+    a, b = title_win_calibration(ctx)
+    champ_div = {fid: champs_now.loc[fid, "division"] for fid in champs_now.index}
+    divs_with_champ = set(champ_div.values())
+    names = ctx.names
+    out: dict[str, dict] = {}
+
+    def p_win(fid, opp, vs_champion=True):
+        e1, e2 = float(cur.loc[fid, "elo"]), float(cur.loc[opp, "elo"])
+        p = 1 / (1 + 10 ** ((e2 - e1) / 400))
+        if not vs_champion:      # vacant belt: no champion's edge, plain (symmetric) Elo expectation
+            return float(p)
+        z = a + b * np.log(p / (1 - p))
+        return float(1 / (1 + np.exp(-z)))
+
+    for r in rows:
+        f1, f2 = r["f1"], r["f2"]
+        if f1 not in cur.index or f2 not in cur.index:
+            continue
+        years = (date.fromisoformat(r["date"]) - date.fromisoformat(today)).days / 365.25
+        for chal, opp in ((f1, f2), (f2, f1)):
+            if chal not in cand.index or chal in out:
+                continue
+            vacant = False
+            if opp in champ_div and champ_div[opp] == cand.loc[chal, "division"]:
+                pw = p_win(chal, opp)
+            elif (r["main"] and r["event_type"] == "numbered" and cand.loc[chal, "division"] not in divs_with_champ
+                  and opp in cand.index and cand.loc[opp, "division"] == cand.loc[chal, "division"]
+                  and not pd.isna(cand.loc[chal, "rank_official"]) and not pd.isna(cand.loc[opp, "rank_official"])
+                  and cand.loc[chal, "rank_official"] <= 5 and cand.loc[opp, "rank_official"] <= 5):
+                vacant = True
+                pw = p_win(chal, opp, vs_champion=False)
+            else:
+                continue
+            out[chal] = {"event": r["event"], "date": r["date"], "opponent": names.get(opp, opp), "opponent_id": opp,
+                         "vacant": vacant, "p_win": round(pw, 4), "years_until": max(years, 0.0)}
+    return out
+
+
 def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, Any]:
     from .features.builder import FeatureContext
 
@@ -326,15 +396,29 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
                              "p10_if_active": float(p)})
     cum = np.zeros((len(cand), len(HORIZONS)))
     divs = cand["division"].to_numpy(dtype=object)
+    # booked title fights: the challenger's chance of winning that fight (Elo, recalibrated on past title fights)
+    booked = booked_title_fights(ctx, cur, champs_now, cand, today)
+    pos = {fid: i for i, fid in enumerate(cand.index)}
     for j, k in enumerate(HORIZONS):
         pk = _apply_cal(calibrators, k, model.predict_proba(_design(cand, k))[:, 1])
+        fixed = np.zeros(len(cand), dtype=bool)
+        for fid, b in booked.items():
+            i = pos[fid]
+            if b["years_until"] <= k:   # wins the booked fight, or (if not) the model's usual chance afterwards
+                pk[i] = b["p_win"] + (1 - b["p_win"]) * pk[i]
+                fixed[i] = True
         # a division can only crown so many new champions: cap each division's total at its historical average
+        # (fighters with a booked title fight keep their probability; the rest of the division shrinks)
         for d in pd.unique(divs):
             m = divs == d
             cap = expected.get((d, k))
             tot = pk[m].sum()
             if cap is not None and tot > cap > 0:
-                pk[m] = pk[m] * (cap / tot)
+                fixed_sum = pk[m & fixed].sum()
+                rest = m & ~fixed
+                room = max(cap - fixed_sum, 0.0)
+                if pk[rest].sum() > room:
+                    pk[rest] = pk[rest] * (room / pk[rest].sum()) if pk[rest].sum() > 0 else 0.0
         cum[:, j] = pk
     cum = np.maximum.accumulate(np.nan_to_num(cum, nan=0.0), axis=1)   # monotone in the horizon
     # yearly probabilities: interpolate the cumulative curve to every year 1..10, then take increments
@@ -351,6 +435,9 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
         n = int(r["n_fights"])
         group = "prospect" if (n <= 5 and r["tenure_years"] <= 3) else ("ranked" if r["rank_eff"] <= 15 else "other")
         best = int(np.argmax(inc[i]))
+        likely = this_year + 1 + best if cum_y[i, -1] >= 0.02 else None
+        if fid in booked and booked[fid]["p_win"] >= inc[i].max():   # the booked fight is the likeliest route
+            likely = int(booked[fid]["date"][:4])
         fighters.append({
             "fighter_id": fid, "name": names.get(fid, fid), "division": r["division"] if isinstance(r["division"], str) else None,
             "nationality": ctx.nat.get(fid), "age": None if pd.isna(r["age"]) else round(float(r["age"]), 1),
@@ -360,7 +447,8 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
             "origin": orig, "former_champion": bool(r["former_champion"]),
             "p_within": {str(k): float(cum[i, j]) for j, k in enumerate(HORIZONS)},
             "p_by_year": {str(this_year + 1 + t): float(inc[i, t]) for t in range(10)},
-            "most_likely_year": this_year + 1 + best if cum_y[i, -1] >= 0.02 else None,
+            "most_likely_year": likely,
+            "title_fight": ({k: v for k, v in booked[fid].items() if k != "years_until"} if fid in booked else None),
         })
     # record = W-L from state (precise)
     st = ctx.history.state_at(today, [f["fighter_id"] for f in fighters])
@@ -375,7 +463,7 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
             by_div.setdefault(f["division"], []).append(f)
     division_races = [{"division": d, "current_champion": next((names.get(c) for c in champs_now.index
                                                                 if champs_now.loc[c, "division"] == d), None),
-                       "contenders": [{k: f[k] for k in ("fighter_id", "name", "p_within", "most_likely_year", "group")}
+                       "contenders": [{k: f[k] for k in ("fighter_id", "name", "p_within", "most_likely_year", "group", "title_fight")}
                                       for f in lst[:6]]}
                       for d, lst in sorted(by_div.items(), key=lambda kv: N.DIVISIONS.index(kv[0]) if kv[0] in N.DIVISIONS else 99)]
     result = {

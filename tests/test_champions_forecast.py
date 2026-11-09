@@ -35,3 +35,30 @@ def test_design_has_horizon_terms():
 def test_expected_new_champions_per_division():
     e = CF._expected_new_champions(_panel())
     assert e[("Lightweight", 3)] == 1.0             # one future champion per snapshot within 3 years
+
+
+def test_booked_title_fights_detection(monkeypatch):
+    """Challenger vs current champion -> booked title fight with a calibrated win chance; vacant belt only for a
+    numbered main event between two top-5 fighters of a division without a champion; other bouts ignored."""
+    import pandas as pd
+    from ufcpredictor import champions_forecast as CF
+
+    cur = pd.DataFrame({"division": ["Flyweight", "Flyweight", "Lightweight", "Lightweight", "Heavyweight", "Heavyweight"],
+                        "elo": [1700.0, 1600.0, 1550.0, 1540.0, 1500.0, 1500.0],
+                        "rank_official": [0, 1, 2, 3, 1, 9]},
+                       index=["champ", "chal", "lw2", "lw3", "hw1", "hw9"])
+    champs_now = cur.loc[["champ"]]
+    cand = cur.drop(index="champ")
+    rows = [{"f1": "champ", "f2": "chal", "wc": "Flyweight", "main": 1, "event": "UFC 336: Van vs. Kape", "date": "2027-01-30", "event_type": "numbered"},
+            {"f1": "lw2", "f2": "lw3", "wc": "Lightweight", "main": 1, "event": "UFC 337", "date": "2027-02-27", "event_type": "numbered"},
+            {"f1": "hw1", "f2": "hw9", "wc": "Heavyweight", "main": 1, "event": "UFC 338", "date": "2027-03-27", "event_type": "numbered"}]
+    monkeypatch.setattr(CF.db, "query", lambda *a, **k: rows)
+    monkeypatch.setattr(CF, "title_win_calibration", lambda ctx: (-0.666, 0.512))
+    ctx = type("C", (), {"names": {"champ": "Joshua Van", "chal": "Manel Kape"}})()
+    out = CF.booked_title_fights(ctx, cur, champs_now, cand, "2026-11-10")
+    assert set(out) == {"chal", "lw2", "lw3"}                      # heavyweight #9 is not a vacant-title bout
+    k = out["chal"]
+    assert k["opponent"] == "Joshua Van" and not k["vacant"] and k["date"] == "2027-01-30"
+    # Elo alone gives the underdog ~36%; recalibrated toward the historical challenger rate it is lower
+    assert 0.2 < k["p_win"] < 0.36 and 0.2 < k["years_until"] < 0.25
+    assert out["lw2"]["vacant"] and abs(out["lw2"]["p_win"] + out["lw3"]["p_win"] - 1) < 1e-3
