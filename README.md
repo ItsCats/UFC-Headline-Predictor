@@ -14,7 +14,9 @@ strictly chronological, leakage-safe backtest, and ships as a local web app (Fas
   released fighters (no longer on the UFC roster) are left out and listed separately.
 * **Fighters** – profiles with Elo history, rank history, performance trends, fight log, title reigns.
 * **Insights** – stats explorer: which countries produce the best fighters, which divisions have the most
-  KOs/submissions, finish-rate trends by year, all-time leaders, methods by round, biggest upsets.
+  KOs/submissions, finish-rate trends by year, all-time leaders, methods by round, biggest upsets - plus deep dives:
+  per-fighter stat leaderboards, countries & regions (home advantage, head-to-head, fighters per million), striking,
+  grappling, round-by-round fatigue, events & venues (UFC Apex, altitude, layoffs, rematches), physical & age, judging & Elo.
 * **Model Performance** – out-of-sample accuracy (top-1/3/5), log loss, Brier score, calibration diagrams,
   comparison of 7+ models and baselines, results by era / event type / horizon, feature importance, ablations.
 * **Data Sources** – live status of every source, last successful update, stale/missing data, errors with
@@ -183,7 +185,7 @@ ufcpredictor/          Python package
   models/              conditional logit, logistic regression, random forest, LightGBM, XGBoost, calibration, ensemble, metrics
   backtest.py          rolling-origin evaluation + model selection
   training.py          production training      predict.py   live predictions + explanations
-  insights.py          stats explorer            api/app.py   FastAPI app      cli.py   command line
+  insights.py          stats explorer (+ insights_deep.py deep dives)   api/app.py   FastAPI app      cli.py   command line
   web/                 pre-built React frontend
 frontend/              React + TypeScript source (only needed to modify the UI: npm ci && npm run build)
 tests/                 pytest suite + real captured responses in tests/fixtures

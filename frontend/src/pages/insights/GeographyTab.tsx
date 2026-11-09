@@ -88,7 +88,7 @@ export function GeographyTab() {
                 <Table rows={countries} specs={COUNTRY_SPECS} initialSort={{ key: "bouts", dir: "desc" }} maxHeight={560} />
               </Card>
               <Card title="Regions" sub="Same metrics per region (country grouping used across the app)" flush>
-                <Table rows={regions} specs={[{ key: "region", header: "Region", strong: true }, ...COUNTRY_SPECS.slice(2).filter((s) => s.key !== "fighters_per_million")]} initialSort={{ key: "bouts", dir: "desc" }} />
+                <Table rows={regions} specs={[{ key: "region", header: "Region", strong: true }, ...COUNTRY_SPECS.slice(1).filter((s) => s.key !== "fighters_per_million")]} initialSort={{ key: "bouts", dir: "desc" }} />
               </Card>
               <div className="stack">
                 <Card title="Region vs region" sub="Row region's win % against the column region (green = row wins more)">

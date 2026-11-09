@@ -92,3 +92,46 @@ def truncate_after(cutoff: str) -> None:
         conn.execute("DELETE FROM ranking_entries WHERE snapshot_id IN (SELECT snapshot_id FROM rankings_snapshots WHERE published_at >= ?)", (cutoff,))
         conn.execute("DELETE FROM rankings_snapshots WHERE published_at >= ?", (cutoff,))
         conn.execute("DELETE FROM pageviews WHERE month >= ?", (cutoff[:7],))
+
+
+def add_detail_stats(seed: int = 5) -> None:
+    """Fill the detail columns make_world leaves empty: strike targets / positions, per-round stats, fighter
+    height / reach / stance, finish descriptions and host cities (all derived deterministically from ``seed``)."""
+    rnd = random.Random(seed)
+    stances = ["Orthodox", "Orthodox", "Southpaw", "Switch"]
+    cities = {"United States": "Las Vegas", "Brazil": "Rio de Janeiro", "Russia": "Moscow", "United Kingdom": "London"}
+    with db.session() as conn:
+        for (fid,) in conn.execute("SELECT fighter_id FROM fighters").fetchall():
+            h = rnd.randint(66, 76)
+            conn.execute("UPDATE fighters SET height_in=?, reach_in=?, stance=? WHERE fighter_id=?",
+                         (h, h + rnd.randint(-2, 5), rnd.choice(stances), fid))
+        for (eid, country) in conn.execute("SELECT event_id, country FROM events").fetchall():
+            conn.execute("UPDATE events SET city=? WHERE event_id=?", (cities.get(country), eid))
+        bouts = conn.execute("SELECT bout_id, method, round, scheduled_rounds FROM bouts").fetchall()
+        rows = []
+        for bid, method, rd, sched in bouts:
+            conn.execute("UPDATE bouts SET time_format=?, details=?, referee=? WHERE bout_id=?",
+                         ("5 Rnd (5-5-5-5-5)" if sched == 5 else "3 Rnd (5-5-5)",
+                          {"KO/TKO": "Punch to Head At Distance", "SUB": "Rear Naked Choke From Back Control"}.get(method),
+                          "Ref A" if rnd.random() < 0.5 else "Ref B", bid))
+            for (fid,) in conn.execute("SELECT fighter_id FROM bout_stats WHERE bout_id=?", (bid,)).fetchall():
+                tot = {"kd": 0, "sig_landed": 0, "sig_attempted": 0, "td_landed": 0, "td_attempted": 0, "sub_att": 0,
+                       "ctrl_sec": 0, "head_landed": 0, "body_landed": 0, "leg_landed": 0, "distance_landed": 0,
+                       "clinch_landed": 0, "ground_landed": 0, "rev": 0, "total_landed": 0, "total_attempted": 0}
+                for r in range(1, int(rd) + 1):
+                    head, body, leg = rnd.randint(2, 15), rnd.randint(0, 5), rnd.randint(0, 6)
+                    sig = head + body + leg
+                    clinch, ground = rnd.randint(0, sig // 4), rnd.randint(0, sig // 4)
+                    rec = {"bout_id": bid, "fighter_id": fid, "round": r, "kd": int(rnd.random() < 0.08),
+                           "sig_landed": sig, "sig_attempted": sig + rnd.randint(5, 25), "total_landed": sig + 3,
+                           "total_attempted": sig + 30, "td_landed": rnd.randint(0, 1), "td_attempted": 2,
+                           "sub_att": int(rnd.random() < 0.15), "rev": int(rnd.random() < 0.05),
+                           "ctrl_sec": rnd.randint(0, 120), "head_landed": head, "body_landed": body,
+                           "leg_landed": leg, "distance_landed": sig - clinch - ground, "clinch_landed": clinch,
+                           "ground_landed": ground}
+                    rows.append(rec)
+                    for k in tot:
+                        tot[k] += rec[k]
+                conn.execute("UPDATE bout_stats SET " + ", ".join(f"{k}=?" for k in tot) +
+                             " WHERE bout_id=? AND fighter_id=?", (*tot.values(), bid, fid))
+        db.upsert_many(conn, "bout_round_stats", rows, ["bout_id", "fighter_id", "round"])

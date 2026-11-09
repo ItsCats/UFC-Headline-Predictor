@@ -274,6 +274,15 @@ def methods_by_round(division=None, since_year=None) -> dict   # matrix method x
 def upsets(limit=20, since_year=None) -> dict   # biggest Elo upsets: winner's pre-fight win prob lowest
 ```
 API routes will be `/api/insights/{overview|countries|divisions|trends|leaders|methods|upsets}` with the same query params.
+
+Deep-dive sections live in `ufcpredictor/insights_deep.py` (same conventions: `filters`, `definitions`, `note`, `warnings`,
+`data_as_of`, sample sizes on every number, minimum-sample rules; filters `since_year`, `until_year`, `division`):
+`fighter_stats` (per-fighter career-rate leaderboards, `min_fights`, `limit`), `geography` (countries / regions, home vs away,
+debuts, titles, head-to-head, fighters per million via the World Bank API cached 30 days; `min_fighters`), `striking`, `grappling`,
+`rounds` (uses `bout_round_stats`), `events` (card position, Apex, altitude, layoffs, rematches), `physical` (reach / height,
+stance, age) and `judging` (decision types, Elo favourites, home decisions, referees, `not_available`). Routes:
+`/api/insights/{fighter_stats|geography|striking|grappling|rounds|events|physical|judging}`; the static export writes
+`data/insights/<kind>.json`.
 Tests: build a temporary DB (`configure(data_dir=tmp_path)` + `db.init_db()`), insert a small hand-made set of events/bouts/fighters,
 and check numbers by hand.
 

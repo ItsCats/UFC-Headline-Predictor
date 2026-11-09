@@ -1,5 +1,5 @@
 /** Layout primitives: cards, stat tiles, tabs, page headers, definitions lists, fighter links. */
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Definitions } from "../api/types";
 
@@ -47,8 +47,17 @@ export function PageHeader({ title, children, actions }: { title: string; childr
 export function Tabs<K extends string>({ tabs, value, onChange, label, className }: {
   tabs: { key: K; label: string }[]; value: K; onChange: (k: K) => void; label: string; className?: string;
 }) {
+  const ref = useRef<HTMLDivElement>(null);
+  // keep the selected tab visible when the row scrolls horizontally (phones, many tabs)
+  useEffect(() => {
+    const el = ref.current;
+    const sel = el?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!el || !sel || el.scrollWidth <= el.clientWidth) return;
+    const left = sel.getBoundingClientRect().left - el.getBoundingClientRect().left + el.scrollLeft;
+    if (left < el.scrollLeft || left + sel.offsetWidth > el.scrollLeft + el.clientWidth) el.scrollLeft = Math.max(0, left - 16);
+  }, [value]);
   return (
-    <div className={`tabs${className ? ` ${className}` : ""}`} role="tablist" aria-label={label}>
+    <div ref={ref} className={`tabs${className ? ` ${className}` : ""}`} role="tablist" aria-label={label}>
       {tabs.map((t) => (
         <button key={t.key} type="button" role="tab" className="tab" aria-selected={t.key === value} onClick={() => onChange(t.key)}>
           {t.label}
