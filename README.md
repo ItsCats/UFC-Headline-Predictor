@@ -17,6 +17,13 @@ strictly chronological, leakage-safe backtest, and ships as a local web app (Fas
 * **Data Sources** – live status of every source, last successful update, stale/missing data, errors with
   tracebacks, network diagnostics, background jobs, log viewer.
 
+**Measured accuracy (out-of-sample, 540 UFC events 2014-2026, predicting 60 days before each event, ~1,200
+candidate pairings per event):** the real main event is in the model's top 5 for **15%** of events overall and
+**33% of numbered (title) events**; at least one real headliner is among the model's 5 most likely fighters for
+**33%** of events. A "champion vs. highest-ranked contender" rule of thumb manages 1.6% and 15%. Fight Night
+headliners are much harder to foresee (top-5: 8%). Full breakdown: [docs/RESULTS.md](docs/RESULTS.md). The website
+also shows a live track record that updates automatically as new main events are announced.
+
 How it works (sources tested, algorithms, leakage controls): **[docs/METHODOLOGY.md](docs/METHODOLOGY.md)**.
 Latest measured accuracy: **[docs/RESULTS.md](docs/RESULTS.md)** (also on the *Model Performance* page).
 

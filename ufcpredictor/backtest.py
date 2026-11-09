@@ -84,6 +84,29 @@ FEATURE_LABELS = {
     "is_special": "Special event", "event_country_known": "Event location known",
     "champions_ever": "Former champions", "opp_elo_last5_min": "Strength of recent opposition (lower)",
     "opp_elo_last5_max": "Strength of recent opposition (higher)",
+    # fighter-level attributes (factor analysis)
+    "rank_eff": "Divisional rank (0 = champion, unranked = 20)", "ranked": "Officially ranked",
+    "rank_official": "Official UFC rank", "is_champion": "Current champion", "is_interim": "Interim champion",
+    "former_champion": "Former champion", "reign_defenses": "Defenses in current reign",
+    "title_defenses_career": "Career title defenses", "n_fights": "UFC fights", "win_rate": "UFC win rate",
+    "win_streak": "Win streak", "loss_streak": "Losing streak", "last_won": "Won last fight",
+    "last_finish_win": "Finished last opponent", "wins_last5": "Wins in last 5 fights",
+    "days_since_last": "Days since last fight", "fights_2y": "Fights in last 2 years", "age": "Age",
+    "tenure_years": "Years in the UFC", "elo": "Elo rating", "elo_peak": "Peak Elo", "elo_rank_div": "Elo rank in division",
+    "opp_elo_last5": "Strength of recent opposition", "main_events": "Previous main events",
+    "numbered_mains": "Numbered-event main events", "fn_mains": "Fight Night main events", "co_mains": "Co-main events",
+    "mains_3y": "Main events in last 3 years", "title_fights": "Title fights", "title_wins": "Title fight wins",
+    "five_round_fights": "5-round fights", "last_was_main": "Last fight was a main event",
+    "last_was_title": "Last fight was a title fight", "ko_rate": "KO/TKO wins per fight", "sub_rate": "Submission wins per fight",
+    "finish_rate": "Finish rate", "finished_losses": "Times finished", "slpm": "Sig. strikes landed / min",
+    "sapm": "Sig. strikes absorbed / min", "str_diff": "Striking differential / min", "sig_acc": "Striking accuracy",
+    "sig_def": "Striking defence", "td_avg": "Takedowns / 15 min", "td_acc": "Takedown accuracy", "td_def": "Takedown defence",
+    "kd_per_fight": "Knockdowns per fight", "slpm_last3": "Recent striking output", "sapm_last3": "Recent strikes absorbed",
+    "rank_change": "Rank movement (60 days)", "p4p_rank": "Pound-for-pound rank", "rank_next_fight_listed": "Next fight listed",
+    "rank_unavailable_note": "Injury / inactivity note", "pv_3m": "Wikipedia popularity", "pv_12m_max": "Peak popularity",
+    "pv_trend": "Popularity trend", "host_match": "From the host country", "region_match": "From the host region",
+    "cis_at_gulf_event": "Russia/Caucasus/Central Asia fighter at a Gulf event", "booked": "Booked elsewhere",
+    "booked_gap_days": "Days between other booking and event", "is_womens": "Women's division",
     "region_match_count": "Fighters from the host region", "cis_at_gulf_count": "Russia/Caucasus/Central Asia fighters at a Gulf event",
 }
 
@@ -550,13 +573,13 @@ def results_markdown(rep: dict[str, Any]) -> str:
         "",
         "## Model comparison (matchup level)",
         "",
-        "| Model | Top-1 | Top-3 | Top-5 | Log loss | Brier | ECE | Fighter top-1 | Fighter top-5 |",
+        "| Model | Top-1 | Top-3 | Top-5 | Log loss | Brier | ECE ×1000 | Fighter top-1 | Fighter top-5 |",
         "|---|---|---|---|---|---|---|---|---|",
     ]
     for c in rep.get("comparison", []):
         name = f"**{c['model']}**" if c["model"] == sel else c["model"] + (" (baseline)" if c.get("is_baseline") else "")
         L.append(f"| {name} | {_p(c.get('top1'))} | {_p(c.get('top3'))} | {_p(c.get('top5'))} | {c.get('log_loss', float('nan')):.3f} | "
-                 f"{c.get('brier', float('nan')):.3f} | {c.get('ece') or 0:.4f} | {_p(c.get('fighter_top1'))} | {_p(c.get('fighter_top5'))} |")
+                 f"{c.get('brier', float('nan')):.3f} | {1000 * (c.get('ece') or 0):.3f} | {_p(c.get('fighter_top1'))} | {_p(c.get('fighter_top5'))} |")
     L += ["", "*Fighter top-k*: at least one of the two actual headliners is among the model's k most likely headliners.",
           "", "## Selected model by event type", "", "| Event type | Events | Top-1 | Top-3 | Top-5 | Log loss |", "|---|---|---|---|---|---|"]
     for r in rep.get("by_event_type", []):
