@@ -661,8 +661,11 @@ def geography(since_year: int | None = None, until_year: int | None = None, divi
         "avg_fight_minutes": "Mean fight length of the group's scored bouts (a bout of two compatriots counts twice).",
         "title_record": "Wins / losses in UFC title bouts (undisputed or interim).",
         "debut_record": "Result of each fighter's first UFC bout.",
-        "home_record / away_record": ("Record in events held in the fighter's own country / in another country "
-                                      "(events with a known host country)."),
+        "foreign_win_rate": ("Record against opponents of another known nationality (regions: another region) - "
+                             "the fairest country comparison, since bouts between compatriots always add one win and "
+                             "one loss."),
+        "home_record / away_record": ("Record against foreign opponents in events held in the fighter's own country "
+                                      "(region) / elsewhere (events with a known host country)."),
         "champions": "Distinct fighters who won a UFC title bout (undisputed or interim) in the selected years.",
         "champion_age": "Mean age at each champion's first title-bout win in the selected years (date of birth known).",
         "fighters_per_million": ("Distinct UFC fighters of the country in the selected years per million inhabitants "
@@ -745,7 +748,11 @@ def _geo_rows(k: pd.DataFrame, col: str, pop: dict | None) -> list[dict]:
             home_mask = known_host & (gd["event_region"] == gd["region"])
         else:
             home_mask = known_host & (gd["event_country"] == gd["nationality"])
-        hm, aw = gd[home_mask], gd[known_host & ~home_mask]
+        # home / away records leave out bouts between compatriots (always one win and one loss)
+        foreign = gd["opp_nationality"].notna() & (gd["opp_nationality"] != gd["nationality"]) if col != "region" \
+            else gd["opp_region"].notna() & (gd["opp_region"] != gd["region"])
+        hm, aw = gd[home_mask & foreign], gd[known_host & ~home_mask & foreign]
+        fx = gd[foreign]
         tw = g[(g["w"] == 1) & (g["is_title_bout"] == 1)].sort_values("seq")
         first_tw = tw.drop_duplicates("fighter_id")
         fighters = int(g["fighter_id"].nunique())
@@ -753,6 +760,7 @@ def _geo_rows(k: pd.DataFrame, col: str, pop: dict | None) -> list[dict]:
             "group": key, "fighters": fighters, "bouts": int(len(g)), "wins": wins, "losses": losses,
             "draws": int(g["d"].sum()), "win_rate": I._rate(wins, wins + losses),
             "vs_elo": round(float(gd.loc[e.index, "w"].mean() - e.mean()), 4) if len(e) else None,
+            "foreign_n": int(len(fx)), "foreign_win_rate": I._rate(fx["w"].sum(), len(fx)),
             "ko_wins": int(g["ko_w"].sum()), "sub_wins": int(g["sub_w"].sum()), "dec_wins": int(g["dec_w"].sum()),
             "ko_share": I._rate(g["ko_w"].sum(), wins), "sub_share": I._rate(g["sub_w"].sum(), wins),
             "finish_share": I._rate(g["finish_w"].sum(), wins),
@@ -1138,8 +1146,9 @@ def rounds(since_year: int | None = None, until_year: int | None = None, divisio
         "championship_rounds": ("Scheduled 5-round bouts: rounds 1-3 vs rounds 4-5 (decisions only for output; all "
                                 "5-round bouts for the finish hazard = finishes in the round / bouts reaching it)."),
         "late_finishes": ("Finishes (KO/TKO + submission) of standard-format bouts by the minute of the round in "
-                          "which they happened; 'last 10 seconds' = 4:50-5:00. A uniform spread would put 20% in "
-                          "each minute."),
+                          "which they happened; 'last 10 seconds' = 4:50-4:59 (a uniform spread would put 3.3% there). "
+                          "A uniform spread would put 20% in each minute. Stoppages recorded at exactly 5:00 "
+                          "(at_bell: mostly doctor / corner stoppages between rounds) count in minute 5."),
         "coasting": ("Bouts that reached round 3 with round data: the fighter who out-landed the opponent (sig. "
                      "strikes) in BOTH rounds 1 and 2. r3_output_change = their round-3 sig. strikes per minute vs "
                      "their round 1-2 average; won_r3 = share who also out-landed the opponent in round 3; "
@@ -1246,7 +1255,9 @@ def _late_finishes(b: pd.DataFrame) -> dict | None:
                          "first_minute_share": I._rate((tt <= 60).sum(), len(g))})
     return {"n": int(len(f)), "by_minute": rows, "last_minute": int((t > 240).sum()),
             "last_minute_share": I._rate((t > 240).sum(), len(f)),
-            "last_10_seconds": int((t >= 290).sum()), "first_minute_share": I._rate((t <= 60).sum(), len(f)),
+            "last_10_seconds": int(((t >= 290) & (t < 300)).sum()),
+            "last_10_seconds_share": I._rate(((t >= 290) & (t < 300)).sum(), len(f)),
+            "at_bell": int((t >= 300).sum()), "first_minute_share": I._rate((t <= 60).sum(), len(f)),
             "ko_last_minute_share": I._rate(((t > 240) & (f["is_ko"] == 1)).sum(), (f["is_ko"] == 1).sum()),
             "sub_last_minute_share": I._rate(((t > 240) & (f["is_sub"] == 1)).sum(), (f["is_sub"] == 1).sum()),
             "by_round": by_round}
