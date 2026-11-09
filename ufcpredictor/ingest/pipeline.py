@@ -280,6 +280,16 @@ def _db_aliases(valid_ids: set[str]) -> list[tuple[str, str]]:
     return out
 
 
+def _own_article(fighter_id: str, title: str, owners: dict[str, set[str]]) -> bool:
+    """False for a resolved Wikipedia title that is not this fighter's article: a TUF season / list page (the
+    'is MMA' description check accepts those), or the exact name of a *different* UFCStats fighter
+    (e.g. 'Joe Ellenberger' redirects to his twin brother's article 'Jake Ellenberger')."""
+    if _JUNK_TITLE_RE.search(title):
+        return False
+    named = owners.get(N.normalize_name(title), set())
+    return not named or fighter_id in named
+
+
 def _rescue_profile(key: str, on_date: str | None, division: str | None, unused: dict[str, dict]) -> str | None:
     """For a bout name with no matching profile: the unique *bout-less* UFCStats profile whose name is a close variant
     (same surname + given-name prefix/near-spelling, or one name's tokens contained in the other's), with a weight
@@ -669,6 +679,10 @@ def step_espn(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
     return {"calendar": len(cal), "linked": linked, "upcoming": n_up, "failures": failures}
 
 
+def _pair_key(a: str, b: str) -> frozenset:
+    return frozenset((N.normalize_name(a), N.normalize_name(b)))
+
+
 SCHEDULED_GRACE_DAYS = 7    # a past 'scheduled' event is only declared cancelled after this many days without results
 
 
@@ -701,6 +715,9 @@ def _store_scheduled(cards: list[dict], source: str, index: FighterIndex) -> int
                 m = _match_event(c["name"], d, by_date)
             if m and m["status"] == "completed":
                 continue
+            # ESPN keeps cancelled / postponed cards in its schedule with a status flag; Wikipedia's list marks
+            # them "Cancelled" / "Postponed" (EventRecord status 'cancelled')
+            cancelled = bool(c.get("cancelled")) or c.get("status") == "cancelled"
             if m:
                 eid = m["event_id"]
             else:
@@ -712,7 +729,8 @@ def _store_scheduled(cards: list[dict], source: str, index: FighterIndex) -> int
                 "location_raw": c.get("location_raw") or ", ".join(x for x in (c.get("city"), c.get("country")) if x) or None,
                 "city": c.get("city") or loc.get("city"), "region": c.get("region") or loc.get("region"),
                 "country": c.get("country") or loc.get("country"), "venue": c.get("venue"),
-                "event_type": N.event_type(c["name"]), "event_number": N.event_number(c["name"]), "status": "scheduled",
+                "event_type": N.event_type(c["name"]), "event_number": N.event_number(c["name"]),
+                "status": "cancelled" if cancelled else "scheduled",
                 "espn_id": c.get("espn_id"), "wiki_title": c.get("wiki_title"), "source": source, "retrieved_at": now,
             }
             if m:
@@ -731,7 +749,13 @@ def _store_scheduled(cards: list[dict], source: str, index: FighterIndex) -> int
                     merged["name"] = c["name"]
                     merged["event_type"] = N.event_type(c["name"])
                     merged["event_number"] = merged.get("event_number") or N.event_number(c["name"])
-                merged["status"] = "scheduled"      # listed again as upcoming (it may have been marked cancelled)
+                # Status: a source flagging the card cancelled wins; it is listed as upcoming again only when the
+                # source that cancelled it lists it again (another source's stale listing does not revive it).
+                cancelled_by = conn.execute("SELECT value FROM meta WHERE key=?", ("cancelled_by:" + eid,)).fetchone()
+                if cancelled:
+                    merged["status"] = "cancelled"
+                elif merged.get("status") != "cancelled" or not cancelled_by or cancelled_by["value"] == source:
+                    merged["status"] = "scheduled"
                 merged["retrieved_at"] = now
                 db.upsert_many(conn, "events", [merged], ["event_id"])
                 if merged["date"] != m["date"]:
@@ -746,11 +770,15 @@ def _store_scheduled(cards: list[dict], source: str, index: FighterIndex) -> int
                 by_espn.setdefault(m["espn_id"], m)
             if m.get("wiki_title"):
                 by_wiki.setdefault(m["wiki_title"], m)
-            n += 1
+            if cancelled:
+                conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("cancelled_by:" + eid, source))
+            elif m.get("status") == "scheduled":
+                conn.execute("DELETE FROM meta WHERE key=?", ("cancelled_by:" + eid,))
+            n += 0 if cancelled else 1
             bouts = c.get("bouts") or []
             if bouts:
                 # keep when each bout was first announced (used to tell predictions made before the announcement)
-                first_seen = {(r["fighter1_name"], r["fighter2_name"]): r["first_seen_at"] for r in conn.execute(
+                first_seen = {_pair_key(r["fighter1_name"], r["fighter2_name"]): r["first_seen_at"] for r in conn.execute(
                     "SELECT fighter1_name, fighter2_name, first_seen_at FROM scheduled_bouts WHERE event_id=? AND source=?",
                     (eid, source)).fetchall()}
                 conn.execute("DELETE FROM scheduled_bouts WHERE event_id=? AND source=?", (eid, source))
@@ -767,7 +795,7 @@ def _store_scheduled(cards: list[dict], source: str, index: FighterIndex) -> int
                     "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                     (eid, source, int(b.get("bout_order") or 0), int(bool(b.get("is_main_event"))), b["fighter1_name"],
                      b["fighter2_name"], ids[0], ids[1], b.get("weight_class"),
-                     first_seen.get((b["fighter1_name"], b["fighter2_name"])) or now, now))
+                     first_seen.get(_pair_key(b["fighter1_name"], b["fighter2_name"])) or now, now))
             if bouts:
                 _fill_from_other_sources(conn, eid, source, index)
         _supersede_placeholders(conn)
@@ -904,6 +932,17 @@ def step_wikipedia_pageviews(progress: Progress = _noop, full: bool = False, max
     S.ensure_registered(S.SourceInfo("wikimedia_pageviews", "Wikimedia REST API monthly article pageviews",
                                      "Popularity / drawing-power signal (views before each prediction date only)",
                                      "https://wikimedia.org/api/rest_v1/"))
+    # titles stored by earlier versions that are not the fighter's own article (TUF season / list pages, a
+    # redirect to a different fighter's article) would attribute someone else's popularity to the fighter
+    owners: dict[str, set[str]] = defaultdict(set)
+    for r in db.query("SELECT fighter_id, name_norm FROM fighters WHERE fighter_id NOT LIKE 'prov:%'"):
+        owners[r["name_norm"]].add(r["fighter_id"])
+    bad = [r["fighter_id"] for r in db.query("SELECT fighter_id, wiki_title FROM wiki_titles WHERE wiki_title IS NOT NULL")
+           if not _own_article(r["fighter_id"], r["wiki_title"], owners)]
+    if bad:
+        with db.session() as conn:
+            conn.executemany("UPDATE wiki_titles SET wiki_title=NULL, resolved_via='rejected (not own article)' "
+                             "WHERE fighter_id=?", [(f,) for f in bad])
     rows = db.query(
         """SELECT f.fighter_id, f.name FROM fighters f
            WHERE f.fighter_id IN (SELECT fighter1_id FROM bouts b JOIN events e ON e.event_id=b.event_id WHERE e.date>='2014-01-01'
@@ -930,6 +969,8 @@ def step_wikipedia_pageviews(progress: Progress = _noop, full: bool = False, max
                     hit = res2.get(f"{r['name']} (fighter)")
                     via = "name (fighter)"
                 title = hit["title"] if hit and hit.get("is_mma") else None
+                if title and not _own_article(r["fighter_id"], title, owners):
+                    title = None
                 resolved += title is not None
                 conn.execute("INSERT OR REPLACE INTO wiki_titles(fighter_id, wiki_title, resolved_via, checked_at) VALUES (?,?,?,?)",
                              (r["fighter_id"], title, via if title else "not found", db.utcnow_iso()))

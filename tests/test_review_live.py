@@ -398,3 +398,35 @@ def test_current_frame_is_rebuilt_when_the_day_changes(live, monkeypatch):
     assert ff2 is not ff1
     common = ff1.index.intersection(ff2.index)
     assert np.allclose(ff2.loc[common, "days_since_last"] - ff1.loc[common, "days_since_last"], 29, atol=1.01)
+
+
+def test_live_booking_flags_use_the_training_window(live, monkeypatch):
+    # training's booking proxy only flags bouts dated up to min(event + 28 d, cutoff + 56 d); live used every
+    # scheduled bout (e.g. a champion booked 3 months later counted as 'booked' for next week's card)
+    from ufcpredictor import db, predict
+
+    _events([
+        {"event_id": "t", "name": "UFC 9001", "date": _d(35), "status": "scheduled", "event_type": "numbered",
+         "event_number": 9001},
+        {"event_id": "soon", "name": "UFC Fight Night: Soon", "date": _d(40), "status": "scheduled", "event_type": "fight_night"},
+        {"event_id": "late", "name": "UFC Fight Night: Late", "date": _d(120), "status": "scheduled", "event_type": "fight_night"},
+    ])
+    with db.session() as conn:
+        for eid, a, b in (("soon", "mi01", "mi02"), ("late", "li00", "li03")):
+            conn.execute("INSERT INTO scheduled_bouts(event_id, source, bout_order, is_main_event, fighter1_name, fighter2_name, "
+                         "fighter1_id, fighter2_id) VALUES (?,?,?,?,?,?,?,?)", (eid, "espn", 0, 1, a, b, a, b))
+    seen = {}
+    ctx = predict.live_context()
+    orig = type(ctx).fighter_frame
+
+    def spy(self, event, cutoff, *, bookings=None, **kw):
+        seen["bookings"] = dict(bookings or {})
+        return orig(self, event, cutoff, bookings=bookings, **kw)
+
+    monkeypatch.setattr(type(ctx), "fighter_frame", spy)
+    res = predict.predict_event("UFC 9001", top_n=30, log_prediction=False)
+    assert {"mi01", "mi02"} <= set(seen["bookings"])                 # 40 days out: within the window
+    assert not {"li00", "li03"} & set(seen["bookings"])              # 120 days out: not a feature
+    shown = {f["fighter"]["fighter_id"]: f["fighter"]["booked"] for f in res["fighters"]}
+    if "li00" in shown:                                               # ... but still displayed as a booking
+        assert shown["li00"] and shown["li00"]["event"] == "UFC Fight Night: Late"

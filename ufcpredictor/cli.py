@@ -1,6 +1,6 @@
 """Command-line interface: ``python -m ufcpredictor <command>``.
 
-Commands: init, update, backtest, train, refresh, predict, serve, status, diagnose.
+Commands: init, update, backtest, train, refresh, predict, track, export, serve, status, diagnose.
 Add ``--debug`` to any command for DEBUG logging and full tracebacks.
 """
 from __future__ import annotations
@@ -28,7 +28,45 @@ def _print_error(exc: BaseException, debug: bool) -> None:
     if debug:
         print("\n" + info.get("traceback", ""), file=sys.stderr)
     else:
-        print("Run again with --debug for the full traceback (also written to data/logs/ufcpredictor.log).", file=sys.stderr)
+        from .logging_setup import log_file_path
+
+        print(f"Run again with --debug for the full traceback (also written to {log_file_path()}).", file=sys.stderr)
+
+
+def _check_port(host: str, port: int) -> None:
+    import socket
+
+    from .errors import UFCPError
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        try:
+            s.bind((host, port))
+        except OSError as exc:
+            raise UFCPError(f"Port {port} on {host} is already in use ({exc}).", component="server",
+                            hint=f"Another program (or another copy of this app) uses it. Start with --port 8080 "
+                                 f"(run.ps1 -Port 8080) or close the other program.") from exc
+
+
+def _open_browser_when_ready(host: str, port: int, url: str, timeout: float = 30.0) -> None:
+    """Open the browser once the server accepts connections (avoids a 'connection refused' first page)."""
+    import socket
+    import threading
+    import time
+
+    def wait_and_open() -> None:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                with socket.create_connection((host, port), timeout=1):
+                    break
+            except OSError:
+                time.sleep(0.3)
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+
+    threading.Thread(target=wait_and_open, daemon=True).start()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -59,6 +97,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8000)
     s.add_argument("--no-browser", action="store_true")
+    sub.add_parser("track", help="score announced main events against earlier predictions + predict unannounced events")
+    ex = sub.add_parser("export", help="write a static snapshot of the site (for Netlify) to a folder")
+    ex.add_argument("--out", default="site")
     sub.add_parser("status", help="data sources + model status")
     d = sub.add_parser("diagnose", help="network / environment / database diagnostics")
     d.add_argument("--no-network", action="store_true")
@@ -121,14 +162,28 @@ def main(argv: list[str] | None = None) -> int:
 
             from .api.app import create_app
 
+            _check_port(args.host, args.port)
             url = f"http://{args.host}:{args.port}"
+            app = create_app()
             print(f"UFC Headliner Prediction Engine running at {url}  (press Ctrl+C to stop)")
             if not args.no_browser:
-                try:
-                    webbrowser.open(url)
-                except Exception:
-                    pass
-            uvicorn.run(create_app(), host=args.host, port=args.port, log_level="debug" if args.debug else "info")
+                _open_browser_when_ready(args.host, args.port, url)
+            uvicorn.run(app, host=args.host, port=args.port, log_level="debug" if args.debug else "info")
+        elif args.cmd == "track":
+            from .tracking import live_accuracy, run_tracking
+
+            res = run_tracking()
+            print(json.dumps(res, indent=1, default=str))
+            acc = live_accuracy()
+            print(f"Live track record: {acc['n_scored_events']} scored events, {acc['pending_events']} pending; "
+                  f"estimated top-3 accuracy {acc['metrics']['top3']['estimate']:.1%}")
+        elif args.cmd == "export":
+            from pathlib import Path
+
+            from .export import export_site
+
+            man = export_site(Path(args.out), progress=_progress)
+            print(json.dumps(man, indent=1, default=str))
         elif args.cmd == "status":
             from . import services
 
@@ -148,7 +203,9 @@ def main(argv: list[str] | None = None) -> int:
     except BaseException as exc:  # noqa: BLE001 - top-level reporter
         from .logging_setup import get_logger
 
-        get_logger("cli").error("command %s failed", args.cmd, exc_info=True)
+        lg = get_logger("cli")
+        lg.error("command %s failed: %s", args.cmd, exc)
+        lg.debug("traceback of the failed command", exc_info=True)   # the log file always gets DEBUG records
         _print_error(exc, get_settings().debug)
         return 1
 

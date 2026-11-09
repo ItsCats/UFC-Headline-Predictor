@@ -47,7 +47,18 @@ def _status_for(exc: BaseException) -> int:
     return 500
 
 
+def _register_mime_types() -> None:
+    """On Windows, mimetypes reads the registry, where some software maps .js to text/plain - browsers then refuse
+    the module scripts and the page stays blank. Pin the types the frontend needs."""
+    import mimetypes
+
+    for ext, typ in ((".js", "text/javascript"), (".mjs", "text/javascript"), (".css", "text/css"),
+                     (".svg", "image/svg+xml"), (".json", "application/json"), (".woff2", "font/woff2")):
+        mimetypes.add_type(typ, ext)
+
+
 def create_app() -> FastAPI:
+    _register_mime_types()
     setup_logging()
     db.init_db()
     jobs.recover_stale_jobs()

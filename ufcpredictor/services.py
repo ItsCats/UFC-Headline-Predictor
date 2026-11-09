@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import locale
 import math
 import platform
 import sys
@@ -15,7 +16,7 @@ from . import db
 from .config import get_settings
 from .errors import NotTrainedError
 from .ingest.normalize import DIVISIONS, normalize_name
-from .logging_setup import get_logger
+from .logging_setup import get_logger, log_file_path
 
 log = get_logger("services")
 
@@ -241,27 +242,14 @@ def fighter_profile(fid: str) -> dict[str, Any] | None:
         "ko_wins": int(last["ko_wins"]) if last is not None else 0, "sub_wins": int(last["sub_wins"]) if last is not None else 0,
         "dec_wins": int(last["dec_wins"]) if last is not None else 0,
     }
-    # championship reigns from the title timeline
-    reigns = []
-    cur = None
-    for e in ctx.champs.events:
-        if e.kind not in ("undisputed", "interim"):
-            continue
-        if e.fighter_id == fid and (cur is None or cur["division"] != e.division or cur["interim"] != (e.kind == "interim")):
-            if cur:
-                reigns.append(cur)
-            cur = {"division": e.division, "start": e.date, "end": None, "defenses": 0, "interim": e.kind == "interim"}
-        elif cur and e.division == cur["division"] and e.kind == ("interim" if cur["interim"] else "undisputed"):
-            if e.fighter_id == fid and e.defense:
-                cur["defenses"] += 1
-            elif e.fighter_id != fid:
-                cur["end"] = e.date
-                reigns.append(cur)
-                cur = None
-    if cur:
-        if not (summ["is_champion"] or summ["is_interim_champion"]):
-            cur["end"] = "vacated/unknown"
-        reigns.append(cur)
+    # championship reigns from title-bout results (interim reigns end at the next undisputed title fight)
+    from .reigns import title_reigns
+
+    cut = (date.today() + timedelta(days=1)).isoformat()
+    st_now = ctx.champs.state_at(cut, ctx.ranks.at(cut))
+    reigns = title_reigns(ctx.history.bouts, fid,
+                          current_divisions={d for d, v in st_now.items() if v["undisputed"] == fid},
+                          current_interim_divisions={d for d, v in st_now.items() if v["interim"] == fid})
     head = {"main_events": int(last["main_events"]) if last is not None else 0,
             "numbered_main_events": int(last["numbered_mains"]) if last is not None else 0,
             "title_fights": int(last["title_fights"]) if last is not None else 0,
@@ -337,7 +325,10 @@ def diagnostics(network: bool = True) -> dict[str, Any]:
     return _clean({
         "network": net,
         "environment": {"python": sys.version.split()[0], "platform": platform.platform(), "packages": pkgs,
-                        "data_dir": str(s.data_dir), "debug": s.debug, "offline": s.offline},
+                        "data_dir": str(s.data_dir), "debug": s.debug, "offline": s.offline,
+                        "log_file": str(log_file_path()), "stdout_encoding": getattr(sys.stdout, "encoding", None),
+                        "preferred_encoding": locale.getpreferredencoding(False),
+                        "frozen": bool(getattr(sys, "frozen", False))},
         "database": {"path": str(s.db_path), "counts": db.table_counts(),
                      "size_bytes": s.db_path.stat().st_size if s.db_path.exists() else 0},
         "recent_fetches": recent,

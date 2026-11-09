@@ -6,7 +6,7 @@ raises :class:`InsufficientDataError` explaining exactly what is missing.
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from .. import db
@@ -42,8 +42,11 @@ def validate_core() -> dict[str, Any]:
     check("main_event_labels", len(no_main) <= 5,
           f"{len(no_main)} completed events without bouts/main event" + (f" (e.g. {no_main[0]['name']})" if no_main else ""),
           "warning")
-    future = db.query("SELECT COUNT(*) n FROM events WHERE status='completed' AND date>?", (today,))[0]["n"]
-    check("dates", future == 0, f"{future} 'completed' events dated in the future")
+    # event dates are local: a card in Australia/Asia is already "tomorrow" while it finishes on a US/UTC clock,
+    # so one day of tolerance (otherwise training is blocked for a day after every such event)
+    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+    future = db.query("SELECT COUNT(*) n FROM events WHERE status='completed' AND date>?", (tomorrow,))[0]["n"]
+    check("dates", future == 0, f"{future} 'completed' events dated more than one day in the future")
     old = db.query("SELECT COUNT(*) n FROM events WHERE date<'1993-11-01'")[0]["n"]
     check("dates_min", old == 0, f"{old} events before UFC 1 (1993-11-12)")
     dup = db.query("SELECT COUNT(*) n FROM (SELECT event_id, bout_order FROM bouts GROUP BY 1,2 HAVING COUNT(*)>1)")[0]["n"]

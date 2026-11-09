@@ -347,8 +347,13 @@ class HttpClient:
                 return self._stale_or_raise(entry, full, exc, allow_stale_on_error)
             if not ok:
                 self._log(full, started, None, 0, "robots_disallowed", note)
-                raise BlockedError(f"robots.txt disallows {full} ({note})", component=self.source,
+                exc = BlockedError(f"robots.txt disallows {full} ({note})", component=self.source,
                                    details={"url": full})
+                if note == "unreachable":
+                    # robots.txt answered 5xx (RFC 9309: assume disallow for now): no request is made, but the
+                    # copy fetched earlier is still served (flagged stale) rather than failing the source
+                    return self._stale_or_raise(entry, full, exc, allow_stale_on_error)
+                raise exc
 
         req_headers = dict(headers or {})
         if entry and not force_refresh:

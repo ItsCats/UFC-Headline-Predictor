@@ -21,7 +21,7 @@ from . import db
 from .backtest import label, load_report
 from .config import get_settings
 from .errors import DataValidationError, EventResolutionError, ModelError, NotTrainedError
-from .features.builder import EventSpec, FeatureContext, stage_a_matrix
+from .features.builder import BOOKING_KNOWN_DAYS, BOOKING_WINDOW_AFTER, EventSpec, FeatureContext, stage_a_matrix
 from .features.candidates import generate_pairs
 from .features.dataset import fingerprint
 from .ingest import normalize as N
@@ -268,6 +268,18 @@ def known_bookings(event: dict | None, ctx: FeatureContext) -> dict[str, dict]:
     return out
 
 
+def booking_features(bookings: dict[str, dict], event_date: str, cutoff: str) -> dict[str, dict]:
+    """The subset of known bookings the model may see as 'booked': the same window the training-time proxy uses
+    (FeatureContext.booking_proxy: bouts between the cutoff and min(event + BOOKING_WINDOW_AFTER,
+    cutoff + BOOKING_KNOWN_DAYS)). A fighter booked months after the target event was never 'booked' in training.
+    Bookings without a date (rankings 'next fight' text for a card not in the schedule) are kept. The full dict is
+    still used for display."""
+    end = min(date.fromisoformat(event_date) + timedelta(days=BOOKING_WINDOW_AFTER),
+              date.fromisoformat(cutoff) + timedelta(days=BOOKING_KNOWN_DAYS)).isoformat()
+    start = (date.fromisoformat(cutoff) - timedelta(days=1)).isoformat()      # live cutoff is tomorrow; today's cards count
+    return {f: b for f, b in bookings.items() if not b.get("date") or start <= b["date"] <= end}
+
+
 def same_card_bookings(event: dict) -> dict[str, dict]:
     if not event.get("event_id"):
         return {}
@@ -436,7 +448,8 @@ def predict_event(query: str, *, date_override: str | None = None, country: str 
     if same_card:
         warnings.append(f"{len(same_card)} fighter(s) already booked in other bouts on this card were excluded.")
     cutoff = live_cutoff()
-    ff = ctx.fighter_frame(spec, cutoff, bookings=bookings, exclude=set(same_card))
+    ff = ctx.fighter_frame(spec, cutoff, bookings=booking_features(bookings, event["date"], cutoff),
+                           exclude=set(same_card))
     XA = stage_a_matrix(ff, spec, h).reindex(columns=meta["stage_a_columns"])
     sc = bundle["stage_a"].score(XA)
     pairs = generate_pairs(ff, sc, cfg, max_pairs=cfg.max_pairs)
