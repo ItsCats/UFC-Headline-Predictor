@@ -133,6 +133,13 @@ def export_site(out: Path, progress: Callable[[float, str], None] | None = None,
             _write(d / "insights" / f"leaders_{c}.json", I.leaders(c, limit=25))
         except Exception as exc:
             warnings.append(f"Leaders '{c}' unavailable: {exc}")
+    from . import insights_deep as D
+
+    for kind, fn in D.VIEWS.items():   # deep-dive sections (fighter_stats, geography, striking, ...)
+        try:
+            _write(d / "insights" / f"{kind}.json", fn())
+        except Exception as exc:
+            warnings.append(f"Insights '{kind}' unavailable: {exc}")
     history = db.query("SELECT id, created_at, event_name, event_date, top_pair, top_prob, main_event_announced, "
                        "outcome_pair, outcome_rank, outcome_prob FROM predictions ORDER BY id DESC LIMIT 300")
     for h in history:

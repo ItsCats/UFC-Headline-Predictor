@@ -272,6 +272,14 @@ def create_app() -> FastAPI:
             return services._clean(I.methods_by_round(**kw()))
         if kind == "upsets":
             return services._clean(I.upsets(**kw(limit=limit)))
+        from .. import insights_deep as D
+
+        if kind == "fighter_stats":
+            return services._clean(D.fighter_stats(**kw(limit=min(limit, 100))))
+        if kind == "geography":
+            return services._clean(D.geography(**kw(min_fighters=min_fighters)))
+        if kind in D.VIEWS:
+            return services._clean(D.VIEWS[kind](**kw()))
         raise HTTPException(404, f"Unknown insights view '{kind}'")
 
     # ------------------------------------------------------------------ frontend
