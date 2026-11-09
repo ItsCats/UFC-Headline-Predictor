@@ -41,7 +41,9 @@ jobs:
       - name: Restore data (database, HTTP cache, models, prediction log)
         uses: actions/cache/restore@v4
         with:
-          path: data
+          path: |
+            data
+            !data/artifacts/features
           key: ufc-data-${{ github.run_id }}
           restore-keys: ufc-data-
 
@@ -71,7 +73,10 @@ jobs:
         if: always()
         uses: actions/cache/save@v4
         with:
-          path: data
+          # the ~1 GB feature store is rebuilt on retrain days, so it is not worth caching
+          path: |
+            data
+            !data/artifacts/features
           key: ufc-data-${{ github.run_id }}
 
       - name: Upload site + logs (for inspection)
