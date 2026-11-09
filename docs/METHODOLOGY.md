@@ -76,6 +76,22 @@ fighter×date index; verified by a test that deletes all post-cutoff data and ch
 * **Matchup**: title fight, unification, champion-vs-champion, rank best/worst, Elo sum/gap/competitiveness,
   rematch (meetings, last meeting inconclusive / title), same division / weight-class gap, division indicators,
   and event-type interactions (e.g. title fight × numbered event, home fighters × Fight Night).
+* **Earned title shot**: last win came against a ranked / top-5 opponent (rankings as of that fight), won their
+  last main event; "challenger earned the shot" for title fights.
+* **Rumour / report signal (numbered events)**: the event's own Wikipedia article as it read on the prediction
+  date, taken from its revision history (`ufcpredictor/sources/wiki_event_history.py`). Media reports ("X vs Y
+  targeted for UFC 300") are usually recorded there weeks before the official announcement. Features: fighters
+  linked in the article (`art_mentioned`) and fighters already placed in *another* bout of the card
+  (`art_on_card`). They are learned features, not hard rules: late changes promote undercard bouts (UFC 200).
+  When the article already states the main event, `art_mentioned` is withheld so the model never sees the answer;
+  the backtest reports those events separately from the "not yet announced at prediction time" subset. Article
+  states are only used when the stored revision predates the cutoff. Measured on 251 numbered events since 2008:
+  60 days out the article states a main event for 53% of them (77% correct); where it does not, the eventual
+  headliner is already named in the article 48% of the time. Over 10 test years the signal raised numbered-event
+  top-1 from 11.2% to 13.6% and top-3 from 21.6% to 24.0% (conditional-logit ablation).
+* **Numbered-event specialists** (models trained on numbered events only) are evaluated in every backtest and used
+  for numbered events only if they beat the general ensemble's numbered-event log loss. In the 2026-11-09 backtest
+  they did not (4.958 vs 4.776), so the general ensemble is used for every event type.
 
 ## 5. Models compared
 
@@ -169,3 +185,26 @@ custom/hypothetical predictions and the job controls.
   the model may lag new booking patterns. The era breakdown shows this explicitly.
 * Popularity is approximated by Wikipedia views (English Wikipedia skews to English-speaking audiences).
 * Debuts and returning legends (e.g. a champion coming back after 3+ years) are mostly "other".
+
+## 10. Future Champions forecast (1-10 years)
+
+`ufcpredictor/champions_forecast.py`, page *Future Champions*, CLI `python -m ufcpredictor forecast`.
+
+* **Question**: for every active UFC fighter who is not currently champion, the probability of winning a UFC title
+  (undisputed or interim) within 1, 2, 3, 5, 7 and 10 years, and the most likely year.
+* **Training data**: yearly snapshots (1 January, 2002 onwards) of every fighter active in the previous two years,
+  with point-in-time features (record, Elo and divisional Elo rank, official rank, age, activity, finishing /
+  striking / grappling rates, headlining and title history, division size and age) and their origin:
+  **Dana White's Contender Series** contract (ESPN DWCS cards) and **The Ultimate Fighter** winners / finalists
+  (TUF finale tournament bouts). Labels: did the fighter win a title within *h* years of the snapshot.
+* **Model**: one logistic regression shared by all horizons, with log(horizon) interactions for age, experience,
+  tenure, rank and division age (so long horizons borrow strength from short ones). Probabilities are then
+  recalibrated per horizon (Platt scaling on the model's own historical out-of-sample forecasts) and each
+  division's total is capped at the historical average number of new champions per division over that horizon
+  (only one belt per division).
+* **Evaluation** (rolling origin; forecasts made in past years, scored with models trained only on outcomes known at
+  that time): AUC 0.89 at 1 year, 0.83 at 3 years, 0.79 at 5 years and 0.70 at 10 years; 12-21% of the model's
+  ten highest-rated fighters each year really won a title within the horizon (base rates 1-4%).
+* **Limits**: injuries, weight changes, retirements, signings and matchmaking cannot be predicted from public
+  statistics. Beyond about five years the model mostly cannot separate fighters, so 7- and 10-year probabilities
+  are flat and should be read as "who is in the conversation", not as a prophecy.

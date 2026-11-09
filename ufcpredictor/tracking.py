@@ -121,6 +121,23 @@ def _beta_interval(hits: float, n: float, prior_rate: float | None, level: float
     return {"estimate": a / (a + b), "low": float(lo), "high": float(hi)}
 
 
+def _pre_announcement_rates(rep: dict | None, model: str | None) -> dict[str, float]:
+    """Backtest top-k rates over the events whose main event was NOT yet public at the prediction cutoff (all
+    event types, weighted by event count) - the situation live predictions are scored in. Empty when the report
+    has no announcement split (older reports); the overall backtest rates are used then."""
+    rows = [r for r in (rep or {}).get("by_announcement", []) or []
+            if r.get("model") == model and not r.get("announced") and r.get("n_events")]
+    n = sum(r["n_events"] for r in rows)
+    if not rows or n < 50:
+        return {}
+    out = {}
+    for k in KS:
+        vals = [(r["n_events"], r.get(f"top{k}")) for r in rows if r.get(f"top{k}") is not None]
+        if vals:
+            out[f"top{k}"] = sum(w * v for w, v in vals) / sum(w for w, _ in vals)
+    return out
+
+
 def live_accuracy() -> dict[str, Any]:
     """Live track record + Bayesian accuracy estimate (backtest prior updated with live results)."""
     from .backtest import load_report
@@ -141,6 +158,7 @@ def live_accuracy() -> dict[str, Any]:
     rep = load_report()
     sel = (rep or {}).get("selected_model")
     bt = next((c for c in (rep or {}).get("comparison", []) if c["model"] == sel), {}) if rep else {}
+    bt = {**bt, **_pre_announcement_rates(rep, sel)}
     metrics = {}
     for k in KS:
         hits = sum(1 for e in events if e["actual_rank"] is not None and e["actual_rank"] <= k)
@@ -158,7 +176,8 @@ def live_accuracy() -> dict[str, Any]:
         "live_log_loss": (sum(lls) / n) if n else None, "events": events[:100],
         "backtest_model": sel, "backtest_generated_at": (rep or {}).get("generated_at"),
         "method": (f"Each event counts once: the last prediction made before its main event was announced. "
-                   f"Estimates are Bayesian: a prior centred on the out-of-sample backtest accuracy (worth {PRIOR_EVENTS} "
+                   f"Estimates are Bayesian: a prior centred on the out-of-sample backtest accuracy on events whose main event "
+                   f"was not yet public at prediction time (worth {PRIOR_EVENTS} "
                    "events) is updated with every live hit or miss, so the estimate rises and falls as announcements arrive. "
                    "Intervals are 90% credible intervals."),
         "updated_at": db.utcnow_iso(),
