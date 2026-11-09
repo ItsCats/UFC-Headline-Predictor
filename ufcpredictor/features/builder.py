@@ -13,6 +13,7 @@ Only data dated strictly before the cutoff is used (see ``history.state_at``).
 """
 from __future__ import annotations
 
+import bisect
 import math
 from collections import defaultdict
 from dataclasses import dataclass
@@ -45,6 +46,7 @@ FIGHTER_FEATURES = [
     "pv_3m", "pv_12m_max", "pv_trend",
     "host_match", "region_match", "cis_at_gulf_event", "booked", "booked_gap_days", "is_womens",
     "last_win_vs_ranked", "last_win_vs_top5", "last_main_win", "art_mentioned", "art_on_card",
+    "roster_off", "recent_setback",
 ]
 
 PAIR_SYMMETRIC = [
@@ -61,6 +63,47 @@ class EventSpec:
     date: str               # YYYY-MM-DD
     event_type: str         # numbered | fight_night | tuf_finale | special
     country: str | None
+    city: str | None = None
+
+
+class RosterHistory:
+    """Point-in-time UFC roster ('List of current UFC fighters' revisions, see sources/roster.py).
+
+    ``at(cutoff)`` -> (listed fighter ids, {fighter_id: setback date}, has_status) of the latest usable snapshot
+    taken on or before the cutoff whose revision was published before it; None when there is none within
+    ``MAX_AGE_DAYS`` (features are then missing, never guessed)."""
+    MAX_AGE_DAYS = 45
+
+    def __init__(self) -> None:
+        try:
+            snaps = db.query("SELECT snapshot_date, rev_timestamp, has_status FROM roster_snapshots WHERE ok=1 "
+                             "ORDER BY snapshot_date")
+            rows = db.query("SELECT snapshot_date, fighter_id, setback_date FROM roster_history")
+        except Exception:      # tables missing in an old database
+            snaps, rows = [], []
+        by: dict[str, tuple[set, dict]] = {}
+        for r in rows:
+            listed, sb = by.setdefault(r["snapshot_date"], (set(), {}))
+            listed.add(r["fighter_id"])
+            if r["setback_date"]:
+                sb[r["fighter_id"]] = r["setback_date"]
+        self.snaps = [(s["snapshot_date"], s["rev_timestamp"] or "", bool(s["has_status"])) for s in snaps
+                      if s["snapshot_date"] in by]
+        self.dates = [s[0] for s in self.snaps]
+        self.by = by
+
+    def at(self, cutoff: str):
+        i = bisect.bisect_right(self.dates, cutoff) - 1
+        while i >= 0:
+            d, ts, has_status = self.snaps[i]
+            if ts and ts[:10] >= cutoff:        # revision not public yet at the cutoff
+                i -= 1
+                continue
+            if (pd.Timestamp(cutoff) - pd.Timestamp(d)).days > self.MAX_AGE_DAYS:
+                return None
+            listed, sb = self.by[d]
+            return listed, sb, has_status
+        return None
 
 
 class FeatureContext:
@@ -89,6 +132,7 @@ class FeatureContext:
         from ..sources.wiki_event_history import load_states
 
         self.articles = self._point_in_time_articles(load_states())   # (event_id, horizon) -> article state
+        self.roster = RosterHistory()
         # division rotation: dates of main events / title fights per division (sorted) for as-of counts
         mb = self.history.bouts[self.history.bouts["bout_order"] == 0]
         self.div_main_dates = {d: sorted(g["date"].tolist()) for d, g in mb.groupby("weight_class")}
@@ -300,6 +344,19 @@ class FeatureContext:
         else:
             men = article.get("mentioned") or set()
             f["art_mentioned"] = [1.0 if x in men else 0.0 for x in pool]
+        # roster at the cutoff: no longer listed (retired / released) and recent injury / withdrawal notes
+        ro = self.roster.at(cutoff)
+        if ro is None:
+            f["roster_off"] = math.nan
+            f["recent_setback"] = math.nan
+        else:
+            listed, setbacks, has_status = ro
+            f["roster_off"] = [0.0 if x in listed else 1.0 for x in pool]
+            if has_status:
+                lo = (pd.Timestamp(cutoff) - pd.Timedelta(days=SETBACK_DAYS)).strftime("%Y-%m-%d")
+                f["recent_setback"] = [1.0 if lo <= setbacks.get(x, "") < cutoff else 0.0 for x in pool]
+            else:
+                f["recent_setback"] = math.nan
         if not article or not article.get("article", True):
             f["art_on_card"] = math.nan
         else:
@@ -418,7 +475,8 @@ class FeatureContext:
         P["booked_both"] = bk_a * bk_b
         P["booked_gap_min"] = np.fmin(A["booked_gap_days"].to_numpy(dtype=float), B["booked_gap_days"].to_numpy(dtype=float))
         P["both_won_last"] = A["last_won"].to_numpy(dtype=float) * B["last_won"].to_numpy(dtype=float)
-        for c in ("last_win_vs_ranked", "last_win_vs_top5", "last_main_win", "art_mentioned", "art_on_card"):
+        for c in ("last_win_vs_ranked", "last_win_vs_top5", "last_main_win", "art_mentioned", "art_on_card",
+                  "roster_off", "recent_setback"):
             xa, xb = A[c].to_numpy(dtype=float), B[c].to_numpy(dtype=float)
             P[f"{c}_count"] = np.where(np.isnan(xa) & np.isnan(xb), np.nan, np.nansum(np.vstack([xa, xb]), axis=0))
         P["challenger_earned"] = np.where(P["is_title_fight"] > 0,
@@ -488,6 +546,12 @@ class FeatureContext:
         P["rankbest_x_numbered"] = P["rank_eff_best"] * P["is_numbered"]
         P["pvmax_x_numbered"] = np.nan_to_num(P["pv_3m_max"], nan=0.0) * P["is_numbered"]
         P["mains_x_numbered"] = P["numbered_mains_max"] * P["is_numbered"]
+        # UFC Apex (Las Vegas Fight Nights): smaller shows, lower-profile headliners
+        apex = ones * float(is_apex_event(event))
+        P["apex_event"] = apex
+        P["apex_x_rankbest"] = np.nan_to_num(P["rank_eff_best"], nan=20.0) * apex
+        P["apex_x_mains"] = np.nan_to_num(P["main_events_max"], nan=0.0) * apex
+        P["apex_x_title"] = P["is_title_fight"] * apex
         return pd.DataFrame(P)
 
     @staticmethod
@@ -502,6 +566,13 @@ class FeatureContext:
 
 
 PAIR_META_COLS = ["fighter1_id", "fighter2_id", "division"]
+SETBACK_DAYS = 120   # an injury / withdrawal note this recent counts as a setback
+
+
+def is_apex_event(event: EventSpec) -> bool:
+    """Fight Night in Las Vegas - since mid-2020 these are held at the UFC Apex (venue is not recorded for past
+    events, the city is)."""
+    return event.event_type == "fight_night" and (event.city or "").strip().lower() == "las vegas"
 
 
 def article_for_features(article: dict | None) -> tuple[dict | None, bool]:

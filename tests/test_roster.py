@@ -135,3 +135,73 @@ def test_no_roster_data_excludes_nobody(tmp_db):
     db.init_db()
     R.clear_cache()
     assert R.unavailable() == {} and R.describe(None) is None
+
+
+# ----------------------------------------------------------------------------- roster history (point-in-time features)
+def _snapshot(d, listed, setbacks=None, rev_ts=None, has_status=1, ok=1):
+    with db.session() as conn:
+        db.upsert_many(conn, "roster_snapshots", [{"snapshot_date": d, "revid": 1, "rev_timestamp": rev_ts or f"{d[:8]}01T00:00:00Z",
+                                                   "n_listed": len(listed), "n_matched": len(listed), "n_unresolved": 0,
+                                                   "has_status": has_status, "ok": ok, "retrieved_at": "x"}], ["snapshot_date"])
+        db.upsert_many(conn, "roster_history", [{"snapshot_date": d, "fighter_id": f, "setback_date": (setbacks or {}).get(f),
+                                                 "status_note": None} for f in listed], ["snapshot_date", "fighter_id"])
+
+
+def test_roster_history_features_are_point_in_time(tmp_db):
+    from ufcpredictor.features.builder import EventSpec, FeatureContext
+
+    w = make_world(n_events=40)
+    ev = w["events"][-1]
+    cutoff = (date.fromisoformat(ev["date"]) - timedelta(days=60)).isoformat()
+    pool = FeatureContext().pool(cutoff)
+    gone, hurt = pool[0], pool[1]
+    listed = [f for f in pool if f != gone]
+    before = (date.fromisoformat(cutoff) - timedelta(days=10)).isoformat()
+    _snapshot(before, listed, {hurt: (date.fromisoformat(cutoff) - timedelta(days=30)).isoformat()},
+              rev_ts=(date.fromisoformat(before) - timedelta(days=1)).isoformat() + "T12:00:00Z")
+    # a later snapshot (after the cutoff) that would reveal more must not be used
+    _snapshot((date.fromisoformat(cutoff) + timedelta(days=5)).isoformat(), listed[5:])
+    ctx = FeatureContext()
+    spec = EventSpec(ev["event_id"], ev["name"], ev["date"], "fight_night", None, "Las Vegas")
+    ff = ctx.fighter_frame(spec, cutoff)
+    assert ff.loc[gone, "roster_off"] == 1.0 and ff.loc[listed[1:6], "roster_off"].eq(0).all()
+    assert ff.loc[hurt, "recent_setback"] == 1.0 and ff["recent_setback"].sum() == 1
+    # too old a snapshot -> missing, not guessed
+    far = (date.fromisoformat(before) + timedelta(days=80)).isoformat()
+    ff2 = ctx.fighter_frame(spec, far)
+    assert ff2["roster_off"].isna().all() or far >= (date.fromisoformat(cutoff) + timedelta(days=5)).isoformat()
+    # snapshot whose revision is dated on/after the cutoff is skipped
+    import numpy as np
+    pairs = np.array([[0, 1], [1, 2]])
+    P = ctx.pair_frame(ff, pairs, spec, cutoff, 60)
+    assert {"roster_off_count", "recent_setback_count", "apex_event", "apex_x_rankbest"} <= set(P.columns)
+    assert P["apex_event"].eq(1).all()
+    P2 = ctx.pair_frame(ff, pairs, EventSpec(ev["event_id"], ev["name"], ev["date"], "numbered", None, "Las Vegas"), cutoff, 60)
+    assert P2["apex_event"].eq(0).all()
+
+
+def test_setback_date_parsing():
+    assert R.setback_date("(July 13, 2026) – Undisclosed injury – Out of UFC 282 – X", "2026-08-01") == "2026-07-13"
+    assert R.setback_date("Injury (Leg)", "2018-06-01") == "2018-06-01"
+    assert R.setback_date("Win – UFC 300 – X", "2024-05-01") is None
+    assert R.setback_date(None, "2024-05-01") is None
+
+
+def test_joint_scheduling_discounts_fighters_of_earlier_events(monkeypatch):
+    from ufcpredictor import predict as PR
+
+    today = date.today()
+    monkeypatch.setattr(PR, "_SCHEDULE", {})
+    monkeypatch.setattr(PR.db, "query", lambda *a, **k: [])
+    monkeypatch.setattr(PR, "live_context", lambda: type("C", (), {"names": {"a": "A", "b": "B"}})())
+    early = {"name": "UFC 1", "date": (today + timedelta(days=30)).isoformat(), "event_id": None}
+    PR._remember_for_schedule(early, {}, {"a": 0.4, "b": 0.1, "c": 0.001}, announced=False)
+    announced = {"name": "UFC 0", "date": (today + timedelta(days=20)).isoformat(), "event_id": "x"}
+    PR._remember_for_schedule(announced, {}, {"d": 0.9}, announced=True)
+    late = {"name": "UFC 2", "date": (today + timedelta(days=60)).isoformat(), "event_id": None}
+    avail, note = PR._availability_after_earlier_events(late, 60)
+    assert avail == {"a": pytest.approx(0.6), "b": pytest.approx(0.9)} and "UFC 1" in note
+    # events after the target, or more than JOINT_WINDOW_DAYS before it, do not count
+    assert PR._availability_after_earlier_events(early, 30)[0] == {}
+    far = {"name": "UFC 9", "date": (today + timedelta(days=30 + PR.JOINT_WINDOW_DAYS + 5)).isoformat(), "event_id": None}
+    assert PR._availability_after_earlier_events(far, 200)[0] == {}

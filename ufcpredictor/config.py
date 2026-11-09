@@ -102,7 +102,14 @@ class Settings:
 
 def _from_env() -> Settings:
     data_dir = Path(os.environ.get("UFCP_DATA_DIR", PROJECT_ROOT / "data")).expanduser().resolve()
+    extra = {}
+    cand = os.environ.get("UFCP_CANDIDATES")      # "k,k2,cross_k1,cross_k2,max_pairs" - candidate-rule experiments
+    if cand:
+        k, k2, c1, c2, mp = (int(x) for x in cand.split(","))
+        extra["model"] = replace(ModelConfig(), per_division_k=k, per_division_k2=k2, cross_k1=c1, cross_k2=c2,
+                                 max_pairs=mp)
     return Settings(
+        **extra,
         data_dir=data_dir,
         debug=_env_bool("UFCP_DEBUG"),
         offline=_env_bool("UFCP_OFFLINE"),

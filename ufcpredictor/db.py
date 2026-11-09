@@ -240,6 +240,22 @@ CREATE TABLE IF NOT EXISTS roster_status (
     source_revision TEXT,
     updated_at TEXT
 );
+CREATE TABLE IF NOT EXISTS roster_snapshots (
+    snapshot_date TEXT PRIMARY KEY,  -- grid date (1st / 15th of the month) or the live update date
+    revid INTEGER,
+    rev_timestamp TEXT,              -- the revision used was published before snapshot_date
+    n_listed INTEGER, n_matched INTEGER, n_unresolved INTEGER,
+    has_status INTEGER,              -- the revision has a result / next fight / status column (2018+)
+    ok INTEGER,                      -- parsed to a plausible roster (>= MIN_ROSTER fighters)
+    retrieved_at TEXT
+);
+CREATE TABLE IF NOT EXISTS roster_history (
+    snapshot_date TEXT NOT NULL,
+    fighter_id TEXT NOT NULL,        -- listed on the roster in that revision
+    setback_date TEXT,               -- injury / withdrawal / cancelled-bout note in the status cell (dated)
+    status_note TEXT,
+    PRIMARY KEY (snapshot_date, fighter_id)
+);
 CREATE TABLE IF NOT EXISTS event_article_state (
     event_id TEXT NOT NULL,
     horizon INTEGER NOT NULL,          -- days before the event (0 = current article, live)

@@ -459,7 +459,7 @@ def predict_event(query: str, *, date_override: str | None = None, country: str 
                         f"this event is {days_ahead} days away, so the estimate is less reliable.")
     spec = EventSpec(event.get("event_id"), event["name"], event["date"],
                      event.get("event_type") if event.get("event_type") in ("numbered", "fight_night", "tuf_finale", "special") else "fight_night",
-                     event.get("country"))
+                     event.get("country"), event.get("city"))
     bookings = known_bookings(event, ctx)
     same_card = same_card_bookings(event)
     if same_card:
@@ -492,6 +492,18 @@ def predict_event(query: str, *, date_override: str | None = None, country: str 
     sel = meta["selected_model"] if meta["selected_model"] in probs else next(iter(probs))
     if "segmented" in probs:        # numbered event + backtest showed the numbered specialists are better there
         sel = "segmented"
+    # joint scheduling: a fighter likely to headline an EARLIER unannounced event is unlikely to headline this one
+    avail, joint_note = _availability_after_earlier_events(event, days_ahead)
+    if avail:
+        f1 = P["fighter1_id"].to_numpy(dtype=object)
+        f2 = P["fighter2_id"].to_numpy(dtype=object)
+        w = np.array([avail.get(a, 1.0) * avail.get(b, 1.0) for a, b in zip(f1, f2)])
+        for name, (pn, pon) in list(probs.items()):
+            adj = pn * w
+            tot = adj.sum() + float(pon[0])
+            if tot > 0:
+                probs[name] = (adj / tot, np.full_like(pon, float(pon[0]) / tot))
+        warnings.append(joint_note)
     p, po = probs[sel]
     p_other = float(po[0])
     learned = [n for n in probs if n not in ("rank_heuristic", "elo_baseline")]
@@ -576,9 +588,75 @@ def predict_event(query: str, *, date_override: str | None = None, country: str 
         "fighters": fighters, "data_warnings": warnings, "disclaimer": DISCLAIMER,
         "n_candidates": int(len(P)),
     }
+    _remember_for_schedule(event, result, marg, announced=bool(ann_out))
     if log_prediction:
         _log(result)
     return result
+
+
+# ===================================================================== joint scheduling
+JOINT_WINDOW_DAYS = 120      # headlining an event this soon before the target makes headlining the target unlikely
+_SCHEDULE: dict[tuple[str, str], dict[str, Any]] = {}   # (event name, date) -> fighter headline probabilities
+
+
+def _remember_for_schedule(event: dict, result: dict, marg: dict[str, float], announced: bool) -> None:
+    key = (event["name"], event["date"])
+    _SCHEDULE[key] = {"date": event["date"], "name": event["name"], "announced": announced,
+                      "event_id": event.get("event_id"), "fighters": {f: float(q) for f, q in marg.items() if q >= 0.005},
+                      "day": date.today().isoformat()}
+
+
+def _earlier_events(event: dict) -> list[dict]:
+    """Unannounced events between today and the target (within JOINT_WINDOW_DAYS before it) with fighter headline
+    probabilities: predicted earlier in this process, else today's logged predictions."""
+    today = date.today().isoformat()
+    lo = (date.fromisoformat(event["date"]) - timedelta(days=JOINT_WINDOW_DAYS)).isoformat()
+    out: dict[tuple[str, str], dict] = {}
+    for key, e in _SCHEDULE.items():
+        if e["day"] == today and max(today, lo) <= e["date"] < event["date"] and key != (event["name"], event["date"]):
+            if not e["announced"] and (e["event_id"] is None or e["event_id"] != event.get("event_id")):
+                out[key] = e
+    try:
+        rows = db.query(
+            """SELECT p.event_name, p.event_date, p.payload FROM predictions p
+               JOIN (SELECT event_name, MAX(id) id FROM predictions WHERE created_at >= ? GROUP BY event_name) l
+                 ON l.id = p.id
+               WHERE p.main_event_announced = 0 AND p.event_date >= ? AND p.event_date < ? AND p.event_date >= ?""",
+            (today, today, event["date"], lo))
+    except Exception:
+        rows = []
+    for r in rows:
+        key = (r["event_name"], r["event_date"])
+        if key in out or r["event_name"] == event["name"]:
+            continue
+        try:
+            payload = json.loads(r["payload"])
+        except (TypeError, ValueError):
+            continue
+        fighters = {f["fighter"]["fighter_id"]: float(f["probability"]) for f in payload.get("fighters", [])}
+        out[key] = {"date": r["event_date"], "name": r["event_name"], "fighters": fighters}
+    return sorted(out.values(), key=lambda e: e["date"])
+
+
+def _availability_after_earlier_events(event: dict, days_ahead: int) -> tuple[dict[str, float], str]:
+    """{fighter_id: P(not headlining an earlier unannounced event)} and a note for the prediction's warnings."""
+    if event.get("date") is None or days_ahead < 0:
+        return {}, ""
+    earlier = _earlier_events(event)
+    avail: dict[str, float] = {}
+    for e in earlier:
+        for fid, q in e["fighters"].items():
+            avail[fid] = avail.get(fid, 1.0) * max(0.0, 1.0 - min(q, 1.0))
+    avail = {f: a for f, a in avail.items() if a < 0.995}
+    if not avail:
+        return {}, ""
+    top = sorted(avail.items(), key=lambda x: x[1])[:2]
+    ctx = live_context()
+    names = ", ".join(f"{ctx.names.get(f, f)} ({1 - a:.0%})" for f, a in top)
+    note = (f"Adjusted for {len(earlier)} earlier event(s) without an announced main event "
+            f"({', '.join(e['name'] for e in earlier[:3])}{'...' if len(earlier) > 3 else ''}): fighters likely to "
+            f"headline those are less likely to headline this one - e.g. {names} chance of headlining earlier.")
+    return avail, note
 
 
 def _data_warnings() -> list[str]:

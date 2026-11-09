@@ -649,7 +649,8 @@ def results_markdown(rep: dict[str, Any]) -> str:
         f"Out-of-sample, rolling-origin evaluation: each test year is predicted by models trained only on earlier events "
         f"(90-day embargo), with predictions made **{prim} days before each event** unless stated otherwise. "
         f"{rep.get('n_test_events_primary')} test events. Probabilities include an explicit *other* outcome. "
-        "Candidate sets contain up to 1,200 matchups per event, so a random guess has ~0.1% top-1 accuracy.",
+        f"Candidate sets contain up to {(rep.get('config') or {}).get('max_pairs', 1200):,} matchups per event, so a "
+        "random guess has ~0.1% top-1 accuracy or less.",
         "",
         f"**Selected model (lowest log loss): `{sel}`**",
         "",

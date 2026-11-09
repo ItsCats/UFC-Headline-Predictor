@@ -52,7 +52,11 @@ matchup probabilities and sum to 2·(1 − P(other))).
 3. **Matchups** – per division, each of the top-8 fighters ("anchors", plus champions) × the top-20 ("opponents");
    across adjacent divisions the top-5 × top-8 (moves up/down, superfights). Capped at 1,200 matchups per event by
    prior score (champion matchups always kept). The share of real main events captured ("candidate recall") is
-   measured and reported; misses are scored as "other".
+   measured and reported; misses are scored as "other". Measured on 540 past events 60 days out, these rules
+   capture the real main event 76% of the time (numbered events 92%, Fight Nights 70%). Most misses are caused by
+   the cap, which keeps the matchups with the highest combined score and so drops mid-ranked Fight Night pairings:
+   without it the same rules reach 83%, and 12 × 25 / 6 × 12 rules (~3,400 matchups) reach 89%. Wider candidate
+   sets can be backtested with ``UFCP_CANDIDATES=k,k2,cross_k1,cross_k2,max_pairs``.
 
 ## 4. Features (all point-in-time)
 

@@ -1169,9 +1169,16 @@ def step_finalize(progress: Progress = _noop, full: bool = False) -> dict[str, A
 
 def step_roster(progress: Progress, full: bool = False) -> dict[str, Any]:
     """Current UFC roster (retired / released fighters, suspensions) from 'List of current UFC fighters'."""
+    from ..errors import UFCPError
     from ..sources import roster
 
-    return roster.update(progress=progress)
+    out = roster.update(progress=lambda p, m: progress(0.3 * p, m))
+    try:   # point-in-time roster (semi-monthly since 2012) for the backtest; only new dates are fetched
+        out["history"] = roster.backfill_history(progress=lambda p, m: progress(0.3 + 0.7 * p, m))
+    except UFCPError as exc:
+        log.warning("roster history incomplete: %s", exc)
+        out["history"] = {"error": str(exc)}
+    return out
 
 
 STEPS: dict[str, Callable[..., dict]] = {

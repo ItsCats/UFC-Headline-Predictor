@@ -31,7 +31,7 @@ from .builder import EventSpec, FeatureContext, article_for_features, pair_featu
 from .candidates import FighterScorer, generate_pairs
 
 log = get_logger("features.dataset")
-FEATURE_VERSION = "f8"   # f6: as-of nationality/popularity availability, champion overrides
+FEATURE_VERSION = "f9"   # f6: as-of nationality/popularity availability, champion overrides
 HARD_NEGATIVES = 30
 STAGE_A_NEGATIVES = 100
 STAGE_A_START = "2005-01-01"
@@ -71,7 +71,7 @@ def effective_embargo(cfg: ModelConfig) -> int:
 
 def labelled_events(ctx: FeatureContext, start: str) -> list[EventSpec]:
     ev = db.query(
-        "SELECT event_id, name, date, event_type, country FROM events WHERE status='completed' AND date>=? ORDER BY date",
+        "SELECT event_id, name, date, event_type, country, city FROM events WHERE status='completed' AND date>=? ORDER BY date",
         (start,))
     out = []
     for e in ev:
@@ -80,7 +80,7 @@ def labelled_events(ctx: FeatureContext, start: str) -> list[EventSpec]:
         pair = ctx.main_pair.get(e["event_id"])
         if not pair or not all(isinstance(x, str) for x in pair):
             continue
-        out.append(EventSpec(e["event_id"], e["name"], e["date"], e["event_type"], e["country"]))
+        out.append(EventSpec(e["event_id"], e["name"], e["date"], e["event_type"], e["country"], e.get("city")))
     return out
 
 
@@ -90,7 +90,9 @@ def fingerprint(cfg: ModelConfig) -> str:
                 "SELECT COUNT(*), MAX(published_at) FROM rankings_snapshots", "SELECT COUNT(*) FROM pageviews",
                 "SELECT COUNT(*), SUM(status IN ('ok','missing')) FROM pageviews_fetch",   # popularity on/off gate
                 "SELECT COUNT(*) FROM nationality_evidence", "SELECT COUNT(*), SUM(revid IS NOT NULL), SUM(main_f1 IS NOT NULL), SUM(length(card_ids)), "
-                "SUM(length(mentioned_ids)) FROM event_article_state", "SELECT COUNT(*) FROM wiki_titles"):
+                "SUM(length(mentioned_ids)) FROM event_article_state",
+                "SELECT COUNT(*), SUM(ok) FROM roster_snapshots",
+                "SELECT COUNT(*), COUNT(setback_date) FROM roster_history", "SELECT COUNT(*) FROM wiki_titles"):
         with db.reader() as conn:
             parts.append(str(tuple(conn.execute(sql).fetchone())))
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:16]
