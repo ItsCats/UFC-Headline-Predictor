@@ -1,0 +1,443 @@
+"""SQLite persistence layer.
+
+* Automatic initialisation: :func:`init_db` is idempotent and is called by every
+  entry point (CLI, API startup, tests).
+* Short-lived connections (one per unit of work) so the FastAPI thread-pool and the
+  background job thread never share a connection. WAL mode lets readers proceed
+  while an update job writes.
+* Every row coming from the internet carries ``source`` and ``retrieved_at``.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable, Iterator, Sequence
+
+from .config import get_settings
+
+SCHEMA_VERSION = 1
+
+SCHEMA = r"""
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
+
+-- Health/status of every data source (one row per source).
+CREATE TABLE IF NOT EXISTS source_status (
+    source TEXT PRIMARY KEY,
+    description TEXT,
+    role TEXT,
+    status TEXT NOT NULL DEFAULT 'unknown',   -- ok | degraded | stale | blocked | down | disabled | unknown
+    last_attempt_at TEXT,
+    last_success_at TEXT,
+    last_error TEXT,
+    last_error_traceback TEXT,
+    records INTEGER,
+    data_as_of TEXT,                          -- newest date covered by the data
+    notes TEXT
+);
+
+-- Every HTTP request (cache hits included) for diagnostics.
+CREATE TABLE IF NOT EXISTS fetch_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT,
+    url TEXT,
+    started_at TEXT,
+    duration_ms INTEGER,
+    status_code INTEGER,
+    bytes INTEGER,
+    outcome TEXT,          -- ok | cache | not_modified | stale_cache | http_error | timeout | conn_error | challenge | robots_disallowed
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_fetch_log_source ON fetch_log(source, id);
+
+CREATE TABLE IF NOT EXISTS events (
+    event_id TEXT PRIMARY KEY,      -- UFCStats id for completed events; 'espn:<id>' / 'wiki:<title>' for scheduled ones
+    name TEXT NOT NULL,
+    date TEXT NOT NULL,             -- YYYY-MM-DD (local event date)
+    location_raw TEXT,
+    city TEXT,
+    region TEXT,
+    country TEXT,                   -- canonical country name (see ingest.normalize.canonical_country)
+    venue TEXT,
+    event_type TEXT,                -- numbered | fight_night | tuf_finale | special
+    event_number INTEGER,           -- e.g. 334 for 'UFC 334'
+    status TEXT NOT NULL DEFAULT 'completed',   -- completed | scheduled | cancelled
+    espn_id TEXT,
+    wiki_title TEXT,
+    ufcstats_url TEXT,
+    source TEXT,
+    retrieved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_events_date ON events(date);
+
+CREATE TABLE IF NOT EXISTS fighters (
+    fighter_id TEXT PRIMARY KEY,    -- UFCStats fighter id
+    name TEXT NOT NULL,
+    name_norm TEXT NOT NULL,
+    nickname TEXT,
+    dob TEXT,
+    height_in REAL,
+    reach_in REAL,
+    stance TEXT,
+    weight_lbs REAL,
+    nationality TEXT,               -- canonical country name
+    nationality_source TEXT,
+    espn_id TEXT,
+    wiki_title TEXT,
+    sherdog_url TEXT,
+    ufcstats_url TEXT,
+    source TEXT,
+    retrieved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_fighters_name_norm ON fighters(name_norm);
+
+CREATE TABLE IF NOT EXISTS fighter_aliases (
+    alias_norm TEXT NOT NULL,
+    fighter_id TEXT NOT NULL,
+    source TEXT,
+    PRIMARY KEY (alias_norm, fighter_id)
+);
+
+CREATE TABLE IF NOT EXISTS bouts (
+    bout_id TEXT PRIMARY KEY,       -- UFCStats fight id
+    event_id TEXT NOT NULL,
+    bout_order INTEGER NOT NULL,    -- 0 = main event, 1 = co-main, ...
+    is_main_event INTEGER NOT NULL DEFAULT 0,
+    fighter1_id TEXT,
+    fighter2_id TEXT,
+    fighter1_name TEXT NOT NULL,
+    fighter2_name TEXT NOT NULL,
+    winner_id TEXT,                 -- NULL for draw / no contest
+    result TEXT,                    -- win | draw | nc
+    method TEXT,                    -- KO/TKO | SUB | DEC_U | DEC_S | DEC_M | DQ | OVERTURNED | CNC | OTHER
+    method_raw TEXT,
+    round INTEGER,
+    time_sec INTEGER,               -- time in the final round
+    total_time_sec INTEGER,         -- total fight time
+    scheduled_rounds INTEGER,
+    time_format TEXT,
+    weight_class TEXT,              -- canonical division (see ingest.normalize.canonical_division)
+    weight_class_raw TEXT,
+    is_title_bout INTEGER NOT NULL DEFAULT 0,
+    is_interim_title INTEGER NOT NULL DEFAULT 0,
+    is_womens INTEGER NOT NULL DEFAULT 0,
+    referee TEXT,
+    details TEXT,
+    source TEXT,
+    retrieved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_bouts_event ON bouts(event_id);
+CREATE INDEX IF NOT EXISTS ix_bouts_f1 ON bouts(fighter1_id);
+CREATE INDEX IF NOT EXISTS ix_bouts_f2 ON bouts(fighter2_id);
+
+-- Per-fighter totals for a bout (summed over rounds).
+CREATE TABLE IF NOT EXISTS bout_stats (
+    bout_id TEXT NOT NULL,
+    fighter_id TEXT NOT NULL,
+    kd INTEGER, sig_landed INTEGER, sig_attempted INTEGER,
+    total_landed INTEGER, total_attempted INTEGER,
+    td_landed INTEGER, td_attempted INTEGER,
+    sub_att INTEGER, rev INTEGER, ctrl_sec INTEGER,
+    head_landed INTEGER, body_landed INTEGER, leg_landed INTEGER,
+    distance_landed INTEGER, clinch_landed INTEGER, ground_landed INTEGER,
+    PRIMARY KEY (bout_id, fighter_id)
+);
+
+-- Rankings snapshots (current + historical point-in-time revisions).
+CREATE TABLE IF NOT EXISTS rankings_snapshots (
+    snapshot_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL,           -- wikipedia | ufc.com | octagon
+    published_at TEXT NOT NULL,     -- ISO UTC: when this snapshot became public (wiki revision timestamp / fetch time)
+    revision_id TEXT,               -- wiki revid (unique per source)
+    as_of_label TEXT,               -- e.g. 'Rankings released on October 31, 2026'
+    system TEXT,                    -- media | meta
+    retrieved_at TEXT,
+    n_entries INTEGER,
+    UNIQUE (source, revision_id)
+);
+CREATE INDEX IF NOT EXISTS ix_rank_snap_pub ON rankings_snapshots(published_at);
+
+CREATE TABLE IF NOT EXISTS ranking_entries (
+    snapshot_id INTEGER NOT NULL,
+    division TEXT NOT NULL,         -- canonical division or 'P4P' / "Women's P4P"
+    rank INTEGER NOT NULL,          -- 0 = champion, 1..15 contenders
+    is_champion INTEGER NOT NULL DEFAULT 0,
+    is_interim INTEGER NOT NULL DEFAULT 0,
+    fighter_name TEXT NOT NULL,
+    fighter_id TEXT,                -- resolved UFCStats id (NULL if unresolved)
+    wiki_title TEXT,
+    nationality TEXT,
+    record_text TEXT,
+    next_fight_event TEXT,
+    next_fight_opponent TEXT,
+    note TEXT,
+    PRIMARY KEY (snapshot_id, division, rank, fighter_name)
+);
+CREATE INDEX IF NOT EXISTS ix_rank_entries_fighter ON ranking_entries(fighter_id);
+
+-- Wikipedia article resolution + monthly pageviews (popularity signal).
+CREATE TABLE IF NOT EXISTS wiki_titles (
+    fighter_id TEXT PRIMARY KEY,
+    wiki_title TEXT,                -- NULL = no article found
+    resolved_via TEXT,
+    checked_at TEXT
+);
+CREATE TABLE IF NOT EXISTS pageviews (
+    wiki_title TEXT NOT NULL,
+    month TEXT NOT NULL,            -- YYYY-MM
+    views INTEGER NOT NULL,
+    PRIMARY KEY (wiki_title, month)
+);
+CREATE TABLE IF NOT EXISTS pageviews_fetch (
+    wiki_title TEXT PRIMARY KEY,
+    fetched_through TEXT,           -- last complete month fetched (YYYY-MM)
+    fetched_at TEXT,
+    status TEXT                     -- ok | missing | error
+);
+
+-- Nationality evidence from several sources (resolved into fighters.nationality).
+CREATE TABLE IF NOT EXISTS nationality_evidence (
+    fighter_id TEXT NOT NULL,
+    source TEXT NOT NULL,
+    nationality TEXT NOT NULL,
+    retrieved_at TEXT,
+    PRIMARY KEY (fighter_id, source)
+);
+
+-- Announced bouts on scheduled events.
+CREATE TABLE IF NOT EXISTS scheduled_bouts (
+    event_id TEXT NOT NULL,
+    source TEXT NOT NULL,
+    bout_order INTEGER NOT NULL,    -- 0 = main event when the source marks it, otherwise card position
+    is_main_event INTEGER NOT NULL DEFAULT 0,
+    fighter1_name TEXT NOT NULL,
+    fighter2_name TEXT NOT NULL,
+    fighter1_id TEXT,
+    fighter2_id TEXT,
+    weight_class TEXT,
+    first_seen_at TEXT,
+    last_seen_at TEXT,
+    PRIMARY KEY (event_id, source, fighter1_name, fighter2_name)
+);
+
+CREATE TABLE IF NOT EXISTS data_issues (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT,
+    component TEXT,
+    severity TEXT,                  -- info | warning | error
+    code TEXT,
+    message TEXT,
+    details TEXT                    -- JSON
+);
+
+-- Prospective (live) prediction log, scored once the real main event is known.
+CREATE TABLE IF NOT EXISTS predictions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    event_id TEXT,
+    event_name TEXT,
+    event_date TEXT,
+    days_ahead INTEGER,
+    model_version TEXT,
+    main_event_announced INTEGER,   -- was it already announced when predicted?
+    top_pair TEXT,
+    top_prob REAL,
+    payload TEXT,                   -- JSON
+    outcome_pair TEXT,
+    outcome_rank INTEGER,
+    outcome_prob REAL,
+    scored_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS model_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT,
+    kind TEXT,                      -- backtest | train
+    model_version TEXT,
+    status TEXT,
+    config TEXT,
+    summary TEXT,                   -- JSON
+    artifact_path TEXT,
+    error TEXT
+);
+
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT,
+    status TEXT,                    -- queued | running | succeeded | failed
+    created_at TEXT,
+    started_at TEXT,
+    finished_at TEXT,
+    progress REAL,
+    message TEXT,
+    error TEXT,
+    traceback TEXT,
+    log TEXT
+);
+"""
+
+_init_lock = threading.Lock()
+_initialised: set[str] = set()
+
+
+def utcnow_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _connect_raw(path: Path) -> sqlite3.Connection:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), timeout=30, isolation_level=None)  # autocommit; explicit transactions
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=30000")
+    return conn
+
+
+def init_db(path: Path | None = None) -> Path:
+    """Create tables if needed (idempotent)."""
+    path = Path(path or get_settings().db_path)
+    key = str(path)
+    with _init_lock:
+        conn = _connect_raw(path)
+        try:
+            conn.executescript(SCHEMA)
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (str(SCHEMA_VERSION),),
+            )
+        finally:
+            conn.close()
+        _initialised.add(key)
+    return path
+
+
+def connect(path: Path | None = None) -> sqlite3.Connection:
+    path = Path(path or get_settings().db_path)
+    if str(path) not in _initialised:
+        init_db(path)
+    return _connect_raw(path)
+
+
+@contextmanager
+def session(path: Path | None = None) -> Iterator[sqlite3.Connection]:
+    """Connection whose statements run in one transaction (rolled back on error)."""
+    conn = connect(path)
+    try:
+        conn.execute("BEGIN")
+        yield conn
+        conn.execute("COMMIT")
+    except BaseException:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise
+    finally:
+        conn.close()
+
+
+@contextmanager
+def reader(path: Path | None = None) -> Iterator[sqlite3.Connection]:
+    conn = connect(path)
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def upsert_many(
+    conn: sqlite3.Connection,
+    table: str,
+    rows: Sequence[dict[str, Any]],
+    conflict_cols: Sequence[str],
+    update_cols: Iterable[str] | None = None,
+) -> int:
+    """INSERT ... ON CONFLICT DO UPDATE for a list of dicts sharing the same keys."""
+    if not rows:
+        return 0
+    cols = list(rows[0].keys())
+    if update_cols is None:
+        update_cols = [c for c in cols if c not in conflict_cols]
+    update_cols = list(update_cols)
+    placeholders = ",".join("?" for _ in cols)
+    sql = f"INSERT INTO {table} ({','.join(cols)}) VALUES ({placeholders}) "
+    if update_cols:
+        sets = ",".join(f"{c}=excluded.{c}" for c in update_cols)
+        sql += f"ON CONFLICT({','.join(conflict_cols)}) DO UPDATE SET {sets}"
+    else:
+        sql += f"ON CONFLICT({','.join(conflict_cols)}) DO NOTHING"
+    conn.executemany(sql, [tuple(r.get(c) for c in cols) for r in rows])
+    return len(rows)
+
+
+def query(sql: str, params: Sequence[Any] | dict | None = None, path: Path | None = None) -> list[dict[str, Any]]:
+    with reader(path) as conn:
+        cur = conn.execute(sql, params or ())
+        return [dict(r) for r in cur.fetchall()]
+
+
+def read_df(sql: str, params: Sequence[Any] | dict | None = None, path: Path | None = None):
+    import pandas as pd
+
+    with reader(path) as conn:
+        return pd.read_sql_query(sql, conn, params=params)
+
+
+def get_meta(key: str, default: str | None = None, path: Path | None = None) -> str | None:
+    rows = query("SELECT value FROM meta WHERE key=?", (key,), path)
+    return rows[0]["value"] if rows else default
+
+
+def set_meta(key: str, value: Any, path: Path | None = None) -> None:
+    if not isinstance(value, str):
+        value = json.dumps(value)
+    with session(path) as conn:
+        conn.execute(
+            "INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value),
+        )
+
+
+def record_issue(
+    component: str,
+    severity: str,
+    code: str,
+    message: str,
+    details: dict[str, Any] | None = None,
+    path: Path | None = None,
+) -> None:
+    """Persist a data-quality issue (missing / incomplete / suspicious data)."""
+    try:
+        with session(path) as conn:
+            conn.execute(
+                "INSERT INTO data_issues(created_at, component, severity, code, message, details) VALUES (?,?,?,?,?,?)",
+                (utcnow_iso(), component, severity, code, message, json.dumps(details or {}, default=str)),
+            )
+    except sqlite3.Error:  # never let issue-recording crash the caller
+        pass
+
+
+def clear_issues(component: str, path: Path | None = None) -> None:
+    with session(path) as conn:
+        conn.execute("DELETE FROM data_issues WHERE component=?", (component,))
+
+
+def table_counts(path: Path | None = None) -> dict[str, int]:
+    tables = [
+        "events", "fighters", "bouts", "bout_stats", "rankings_snapshots", "ranking_entries",
+        "pageviews", "wiki_titles", "nationality_evidence", "scheduled_bouts", "predictions", "data_issues",
+    ]
+    out = {}
+    with reader(path) as conn:
+        for t in tables:
+            out[t] = conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+    return out

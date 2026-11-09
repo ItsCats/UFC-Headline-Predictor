@@ -1,0 +1,15 @@
+[project]
+name = "ufcpredictor"
+version = "1.0.0"
+description = "UFC main-event (headliner) prediction engine with leakage-safe backtesting"
+requires-python = ">=3.10"
+
+[tool.setuptools.packages.find]
+include = ["ufcpredictor*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "network: test requires live internet access (skipped unless UFCP_NETWORK_TESTS=1)",
+]
