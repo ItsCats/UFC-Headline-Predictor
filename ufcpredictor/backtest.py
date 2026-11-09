@@ -541,6 +541,10 @@ ABLATION_GROUPS = {
                                "fn_mains_min", "mains_3y_max", "mains_3y_min", "mains_x_numbered", "any_last_main", "co_mains_max", "co_mains_min"]),
     "no_host_country": ("Without host-country / region features", ["host_match_count", "host_x_fn", "host_x_numbered",
                                                                     "region_match_count", "cis_at_gulf_count"]),
+    "no_article_signal": ("Without the event-article rumour/report signal",
+                          ["art_mentioned_count", "art_on_card_count", "art_mention_x_numbered"]),
+    "no_earned_shot": ("Without 'earned the title shot' features",
+                       ["last_win_vs_ranked_count", "last_win_vs_top5_count", "last_main_win_count", "challenger_earned"]),
 }
 
 
@@ -569,10 +573,14 @@ def run_ablations(store: ProblemStore, cfg: ModelConfig, years: list[int]) -> li
             calib = SoftmaxCalibrator().fit(m.score(pd.DataFrame(cal["X"][:, keep], columns=kc)), cal["y"].astype(int), cal["group"])
             p, po = calib.transform(m.score(pd.DataFrame(te["X"][:, keep], columns=kc)), te["group"])
             results[name].append(group_outcomes(p, po, te["y"].astype(int), te["group"]))
+    numbered = set(G.loc[G["event_type"] == "numbered", "gid"].tolist())
     for name, (desc, _) in variants.items():
         if results[name]:
-            s = summarize(pd.concat(results[name]))
-            out.append({"name": name, "description": desc, **s})
+            res = pd.concat(results[name])
+            s = summarize(res)
+            num = res[res["group"].isin(numbered)]
+            s_num = {f"numbered_{k}": v for k, v in summarize(num).items()} if len(num) else {}
+            out.append({"name": name, "description": desc, **s, **s_num})
     return out
 
 
@@ -683,9 +691,15 @@ def results_markdown(rep: dict[str, Any]) -> str:
     for r in rep.get("candidate_recall", []):
         L.append(f"| {r['horizon_days']} d | {_p(r.get('pair_recall'))} | {_p(r.get('fighter_recall'))} |")
     if rep.get("ablations"):
-        L += ["", "## Ablations (conditional logit, most recent test years)", "", "| Variant | Top-1 | Top-3 | Log loss |", "|---|---|---|---|"]
+        L += ["", "## Ablations (conditional logit, most recent test years)", "",
+              "| Variant | Top-1 | Top-3 | Log loss | Numbered top-1 | Numbered top-3 | Numbered log loss |",
+              "|---|---|---|---|---|---|---|"]
         for a in rep["ablations"]:
-            L.append(f"| {a['description']} | {_p(a.get('top1'))} | {_p(a.get('top3'))} | {a.get('log_loss', float('nan')):.3f} |")
+            nll = a.get("numbered_log_loss")
+            L.append(f"| {a['description']} | {_p(a.get('top1'))} | {_p(a.get('top3'))} | "
+                     f"{(a.get('log_loss') if a.get('log_loss') is not None else float('nan')):.3f} | "
+                     f"{_p(a.get('numbered_top1'))} | {_p(a.get('numbered_top3'))} | "
+                     f"{(nll if nll is not None else float('nan')):.3f} |")
     fa = rep.get("factor_analysis") or []
     if fa:
         L += ["", "## What correlates with being booked as a headliner (fighter level)", "",
