@@ -597,7 +597,9 @@ export const api = {
 
   /** Raw insights payloads; normalise with the helpers in `api/insights.ts`. */
   insights: (
-    kind: "overview" | "countries" | "divisions" | "trends" | "leaders" | "methods" | "upsets",
+    kind:
+      | "overview" | "countries" | "divisions" | "trends" | "leaders" | "methods" | "upsets"
+      | "fighter_stats" | "geography" | "striking" | "grappling" | "rounds" | "events" | "physical" | "judging",
     query: Query = {},
     signal?: AbortSignal,
   ) => get<unknown>(`/insights/${kind}`, query, signal),

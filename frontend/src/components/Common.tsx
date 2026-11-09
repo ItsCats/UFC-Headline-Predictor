@@ -44,11 +44,11 @@ export function PageHeader({ title, children, actions }: { title: string; childr
   );
 }
 
-export function Tabs<K extends string>({ tabs, value, onChange, label }: {
-  tabs: { key: K; label: string }[]; value: K; onChange: (k: K) => void; label: string;
+export function Tabs<K extends string>({ tabs, value, onChange, label, className }: {
+  tabs: { key: K; label: string }[]; value: K; onChange: (k: K) => void; label: string; className?: string;
 }) {
   return (
-    <div className="tabs" role="tablist" aria-label={label}>
+    <div className={`tabs${className ? ` ${className}` : ""}`} role="tablist" aria-label={label}>
       {tabs.map((t) => (
         <button key={t.key} type="button" role="tab" className="tab" aria-selected={t.key === value} onClick={() => onChange(t.key)}>
           {t.label}
