@@ -436,8 +436,12 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
         group = "prospect" if (n <= 5 and r["tenure_years"] <= 3) else ("ranked" if r["rank_eff"] <= 15 else "other")
         best = int(np.argmax(inc[i]))
         likely = this_year + 1 + best if cum_y[i, -1] >= 0.02 else None
-        if fid in booked and booked[fid]["p_win"] >= inc[i].max():   # the booked fight is the likeliest route
-            likely = int(booked[fid]["date"][:4])
+        if fid in booked:
+            # the booked fight sits in the first yearly bucket; compare it with every other route to a title
+            other = inc[i].copy()
+            other[0] = max(other[0] - booked[fid]["p_win"], 0.0)
+            if booked[fid]["p_win"] >= other.max():
+                likely = int(booked[fid]["date"][:4])
         fighters.append({
             "fighter_id": fid, "name": names.get(fid, fid), "division": r["division"] if isinstance(r["division"], str) else None,
             "nationality": ctx.nat.get(fid), "age": None if pd.isna(r["age"]) else round(float(r["age"]), 1),
