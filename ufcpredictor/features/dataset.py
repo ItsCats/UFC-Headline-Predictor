@@ -139,6 +139,22 @@ def _sample(n_rows: int, positive: int | None, prior: np.ndarray, rng: np.random
     return idx, off
 
 
+def prune_stores(keep: Path) -> int:
+    """Delete feature stores other than ``keep`` (each is ~1 GB; only the current fingerprint is ever used)."""
+    import shutil
+
+    base = keep.parent
+    n = 0
+    if base.exists():
+        for d in base.iterdir():
+            if d.is_dir() and d.resolve() != keep.resolve():
+                shutil.rmtree(d, ignore_errors=True)
+                n += 1
+    if n:
+        log.info("removed %d obsolete feature store(s)", n)
+    return n
+
+
 def build(ctx: FeatureContext | None = None, cfg: ModelConfig | None = None,
           progress: Callable[[float, str], None] | None = None, force: bool = False) -> ProblemStore:
     cfg = cfg or get_settings().model
@@ -149,6 +165,7 @@ def build(ctx: FeatureContext | None = None, cfg: ModelConfig | None = None,
         progress(1.0, f"Using cached feature store {fp}")
         return ProblemStore(root)
     ctx = ctx or FeatureContext(cfg)
+    prune_stores(keep=root.parent / "__none__")   # old stores (~1 GB each) are obsolete once the data changed
     root.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(cfg.random_seed)
     events = labelled_events(ctx, STAGE_A_START)

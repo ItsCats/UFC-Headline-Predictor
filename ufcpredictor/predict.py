@@ -409,6 +409,13 @@ def _detail(feat: str, row: pd.Series) -> str:
     v = row.get(feat)
     if v is None or (isinstance(v, float) and math.isnan(v)):
         return "unknown"
+    if feat == "division_gap":
+        return "same weight class" if v == 0 else f"{v:.0f} class(es) apart"
+    if feat.startswith("n_layoff") or feat.endswith("_count") or feat in ("champions_in_pair", "interims_in_pair",
+                                                                         "former_champions_in_pair", "prior_meetings"):
+        return f"{v:.0f} of 2" if feat != "prior_meetings" else f"{v:.0f}"
+    if feat.startswith(("queue", "challenger_queue", "retrieval_")):
+        return f"#{v:.0f}"
     if feat.startswith(("is_", "div_", "booked_any", "booked_both", "both_", "any_", "champ", "title_x", "same_")):
         return "yes" if v > 0 else "no"
     if "days" in feat:

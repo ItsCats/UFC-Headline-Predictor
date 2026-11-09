@@ -80,6 +80,40 @@ The model improves as new events, rankings and announcements appear. Click **Ful
 are not downloaded again), and every prediction you make is logged and automatically scored once the event happens,
 building a genuine out-of-sample track record (*Event Predictor → Prediction history*).
 
+## Host it online (Netlify + GitHub Actions, free)
+
+Netlify serves static files, so the website online is a **snapshot that refreshes itself every day**: a scheduled
+GitHub Actions job (`.github/workflows/update-and-deploy.yml`) downloads new data, scores the live accuracy
+(predictions vs. newly announced main events), retrains weekly, predicts every upcoming event (plus the next two
+numbered events) and deploys the result to Netlify. GitHub Actions minutes are unlimited for public repositories.
+
+One-time setup (about 10 minutes, no command line needed):
+
+1. **Create the Netlify site.** Sign in at <https://app.netlify.com> → *Add new site* → *Deploy manually* → drag
+   any small folder (e.g. the `docs` folder) onto the page. This only creates the site; the pipeline replaces the
+   content. Then *Site configuration* → *Change site name* if you want a nicer URL.
+2. **Copy the Site ID:** *Site configuration → General → Site details → Site ID*.
+3. **Create a token:** click your avatar → *User settings → Applications → Personal access tokens → New access
+   token* (give it a name, choose an expiry, copy it).
+4. **Add both as GitHub secrets:** GitHub repo → *Settings → Secrets and variables → Actions → New repository
+   secret*: `NETLIFY_SITE_ID` = the Site ID, `NETLIFY_AUTH_TOKEN` = the token.
+5. **Run it once:** GitHub repo → *Actions* → *Update data, track accuracy, deploy* → *Run workflow* (tick
+   *Force a full backtest + retrain* the first time). The first run takes 1–2 hours (full data download,
+   13-year backtest, training); later daily runs take 10–30 minutes. After that it runs every day by itself.
+
+The scheduled job only runs from the repository's **default branch**, so make sure this code is on it
+(Settings → Branches, or merge the pull request). Without the secrets the job still runs and attaches the built
+site as a downloadable artifact. Custom "what-if" predictions (any date/country), the job buttons and
+diagnostics are available in the desktop app (`python -m ufcpredictor serve`).
+
+### How the accuracy number on the website updates
+
+Every upcoming event without an announced main event gets a logged prediction each day. When the UFC announces
+the main event (detected from ESPN/Wikipedia) or the event happens, every prediction made **before** the
+announcement is scored. The site shows the estimated accuracy (top-3 / top-5 matchup, top-5 fighters) as a
+Bayesian estimate that starts from the historical backtest and moves up or down with each new result, alongside
+the full list of scored events. Predictions made after an announcement are never counted.
+
 ## Command-line reference
 
 | Command | What it does |
@@ -90,6 +124,8 @@ building a genuine out-of-sample track record (*Event Predictor → Prediction h
 | `python -m ufcpredictor train` | train the production model (uses the backtest's best model) |
 | `python -m ufcpredictor refresh` | update + backtest + train |
 | `python -m ufcpredictor predict "UFC 337"` | predictions in the terminal (`--date 2027-03-07 --country "United States"` for hypothetical events, `--json`) |
+| `python -m ufcpredictor track` | score newly announced main events against earlier predictions + log predictions for unannounced events |
+| `python -m ufcpredictor export --out site` | write the static website snapshot (what the Netlify pipeline deploys) |
 | `python -m ufcpredictor serve` | web app on <http://127.0.0.1:8000> (`--port`, `--no-browser`) |
 | `python -m ufcpredictor status` | data-source and model status |
 | `python -m ufcpredictor diagnose` | network checks per source, environment, database counts |

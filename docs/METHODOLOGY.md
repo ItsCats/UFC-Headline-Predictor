@@ -63,7 +63,7 @@ fighter×date index; verified by a test that deletes all post-cutoff data and ch
 * **Rankings**: official rank (Wikipedia revision published before *t*; Meta rankings after 2026-06-20), rank change
   over 60 days, P4P rank, "next fight listed", injury/vacancy notes; Elo-derived divisional rank when no official
   rankings exist (pre-2017).
-* **Performance**: Elo (K and finish multipliers tuned on *fight outcome* prediction), peak Elo, opponents' Elo
+* **Performance**: Elo (fixed parameters: K = 32, K = 48 for a fighter's first 4 UFC bouts, ×1.15 for finishes, ×1.10 for title fights; deliberately *not* tuned on the full history, which would leak later fight outcomes into the ratings), peak Elo, opponents' Elo
   (strength of schedule), record, win/loss streaks, last-5 form, KO/sub/finish rates, sig. strikes landed/absorbed
   per minute, accuracy/defence, takedown rate/accuracy/defence, knockdowns, rolling last-3 striking trends.
 * **Activity**: days since last fight, fights in the last 2 years, UFC tenure, age.
@@ -113,6 +113,36 @@ backtest folds – not the one with the best-looking top-1 accuracy.
 * Pageviews may already react to an announcement if the main event was announced before the cutoff; using only
   complete months before the cutoff month makes the effective lag 30–60 days.
 
+## 6b. Leakage audit (independent review)
+
+An independent adversarial review traced every path from post-cutoff information to features, candidate sets,
+model training and calibration, and added regression tests (`tests/test_review_leakage.py`). Fixed findings:
+
+* **Nationality coverage leak** – nationality evidence comes from later sources (ESPN cards, rankings, Sherdog
+  lookups of active fighters), so *whether a nationality is known* correlated with having a longer career. Unknown
+  nationality is now treated as "not from the host country" (never as a missing-value signal).
+* **Popularity lookup leak** – Wikipedia articles are only looked up for fighters active since 2014, so missing
+  pageviews could encode "never fought again". Values are now only used for fighters whose last bout *before the
+  cutoff* is inside the lookup window.
+* **Champion state** – rankings snapshots that omit a division or contain an unlinked champion row no longer erase
+  the title-fight champion.
+* **Ties in top-k** – a true pair tied with other candidates is scored with random tie-breaking (expected hit), not
+  as a hit.
+* **Embargo** – the effective embargo is max(90 days, longest horizon).
+
+Remaining, documented approximations: the backtest booking proxy (§6), the event country taken from the completed
+event (the venue may not have been announced 90 days earlier), the production model being chosen on the same folds
+that are reported (a mild optimism in the headline numbers), and Wikipedia article titles reflecting today's state.
+
+## 7b. Live accuracy (prospective track record)
+
+After every data update the engine logs a prediction for every upcoming event whose main event has **not** been
+announced. When a source announces the main event (or the event happens), each prediction made *before* the
+announcement is scored (rank and probability of the real pairing); predictions made after an announcement are
+never scored. If an announced bout falls through, the actual main event replaces it. The headline estimate is
+Bayesian: a Beta prior centred on the backtest accuracy, worth 20 events, updated with every live hit or miss, so
+the number on the website moves up or down automatically as announcements arrive.
+
 ## 7. Evaluation
 
 Per test event and horizon (30/60/90 days before the event): top-1/3/5 accuracy of the matchup ranking, log loss
@@ -125,7 +155,14 @@ being booked as a headliner.
 Live predictions are logged and scored automatically when the event happens (prospective track record on the
 *Event Predictor* page) – the only truly out-of-sample evidence that improves over time.
 
-## 8. Known limitations
+## 8. Hosting
+
+The online site (Netlify) is a static snapshot: a scheduled GitHub Actions job updates the data, scores live
+accuracy, retrains weekly, predicts every upcoming event and exports JSON next to the pre-built frontend
+(`python -m ufcpredictor export`). The desktop app (`python -m ufcpredictor serve`) offers everything plus
+custom/hypothetical predictions and the job controls.
+
+## 9. Known limitations
 
 * Bookings that fall through and fighters' private injury status are invisible to public data.
 * The Paramount era (2026+) and Meta rankings change UFC incentives (no PPV); only ~10 months of such data exist, so

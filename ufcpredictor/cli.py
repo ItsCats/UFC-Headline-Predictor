@@ -245,8 +245,8 @@ def _print_prediction(res: dict) -> None:
         tags = (" [TITLE]" if m["is_title_fight"] else "") + (" [REMATCH]" if m["is_rematch"] else "")
         print(f"{m['rank']:>2}. {m['fighter1']['name']} vs. {m['fighter2']['name']} — {_pct(m['probability'])}{lo_hi}{tags}")
         print(f"    {m['explanation']['summary']}")
-        ups = ", ".join(f["label"] for f in m["explanation"]["factors_up"][:3])
-        downs = ", ".join(f["label"] for f in m["explanation"]["factors_down"][:3])
+        ups = "; ".join(f"{f['label']} ({f['detail']})" for f in m["explanation"]["factors_up"][:3])
+        downs = "; ".join(f"{f['label']} ({f['detail']})" for f in m["explanation"]["factors_down"][:3])
         if ups:
             print(f"    + {ups}")
         if downs:
