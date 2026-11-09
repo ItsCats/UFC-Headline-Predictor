@@ -164,7 +164,12 @@ function ReliabilityStrip({ d }: { d: ChampionForecastResponse }) {
 
 // ------------------------------------------------------------------------------------------------ division races
 
+/** Contenders shown per division card on phones before "Show all". */
+const RACE_ROWS_NARROW = 3;
+
 function RaceCard({ race, champId, scale }: { race: DivisionRace; champId: string | null; scale: number }) {
+  const [all, setAll] = useState(() => typeof window === "undefined" || window.innerWidth >= 760);
+  const shown = all ? race.contenders : race.contenders.slice(0, RACE_ROWS_NARROW);
   return (
     <section className="card race" aria-label={`${race.division} title race`}>
       <div className="race-head">
@@ -183,7 +188,7 @@ function RaceCard({ race, champId, scale }: { race: DivisionRace; champId: strin
         <div className="small muted" style={{ padding: "14px 18px" }}>No contenders in the forecast.</div>
       ) : (
         <ol className="race-list">
-          {race.contenders.map((c, i) => {
+          {shown.map((c, i) => {
             const p3 = pWithin(c, 3);
             const p10 = pWithin(c, 10);
             return (
@@ -212,6 +217,11 @@ function RaceCard({ race, champId, scale }: { race: DivisionRace; champId: strin
             );
           })}
         </ol>
+      )}
+      {shown.length < race.contenders.length && (
+        <button type="button" className="btn btn-ghost btn-sm race-more" onClick={() => setAll(true)}>
+          Show all {race.contenders.length} contenders
+        </button>
       )}
     </section>
   );
@@ -374,6 +384,7 @@ function FighterTable({ rows, d, scale, q, division, empty }: {
         {filtered.length === rows.length ? `${num(rows.length)} fighters` : `${num(filtered.length)} of ${num(rows.length)} fighters`} · click a row for the
         year-by-year forecast · full bar = {pct(scale, 0)}
       </div>
+      <div className="fc-table">
       <DataTable<ForecastFighter>
         rows={filtered}
         compact
@@ -386,6 +397,7 @@ function FighterTable({ rows, d, scale, q, division, empty }: {
         empty={<EmptyState title="No fighters match">{empty}</EmptyState>}
         columns={columns}
       />
+      </div>
       {!showAll && filtered.length > PAGE_ROWS && (
         <div style={{ padding: "12px 16px", borderTop: "1px solid var(--border)" }}>
           <button type="button" className="btn btn-sm" onClick={() => setShowAll(true)}>

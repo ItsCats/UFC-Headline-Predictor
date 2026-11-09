@@ -2021,3 +2021,25 @@ details.disclosure.card > summary {
     padding: 14px;
   }
 }
+.race-more {
+  margin: 0 18px 12px;
+  align-self: flex-start;
+  padding-left: 0;
+}
+@media (max-width: 760px) {
+  /* keep the fighter's name in view while the forecast table scrolls sideways */
+  .fc-table .table tr:not(.row-detail) > :first-child {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background: var(--surface-1);
+    box-shadow: 1px 0 0 var(--border);
+    max-width: 170px;
+  }
+  .fc-table .table tr.selected:not(.row-detail) > :first-child {
+    background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface-1);
+  }
+  .fc-table .table thead th:first-child {
+    z-index: 3;
+  }
+}
