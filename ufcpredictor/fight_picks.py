@@ -192,7 +192,17 @@ def _lgbm(num_class: int, seed: int = 7):
 
     return lgb.LGBMClassifier(objective="multiclass", num_class=num_class, n_estimators=350, learning_rate=0.03,
                               num_leaves=15, min_child_samples=60, subsample=0.8, subsample_freq=1,
-                              colsample_bytree=0.7, reg_lambda=5.0, random_state=seed, verbose=-1)
+                              colsample_bytree=0.7, reg_lambda=5.0, random_state=seed, verbose=-1, n_jobs=2)
+
+
+def _full_proba(model, X: pd.DataFrame, k: int) -> np.ndarray:
+    """predict_proba spread over all ``k`` classes (classes absent from the training data get probability 0)."""
+    p = model.predict_proba(X)
+    if p.shape[1] == k:
+        return p
+    out = np.zeros((len(X), k))
+    out[:, np.asarray(model.classes_, dtype=int)] = p
+    return out
 
 
 class FightPickModel:
@@ -214,15 +224,15 @@ class FightPickModel:
 
     def outcome_proba(self, X: pd.DataFrame) -> np.ndarray:
         """(n, 6) averaged over both corner orientations."""
-        p1 = self.outcome.predict_proba(X[self.cols])
-        p2 = self.outcome.predict_proba(_swap(X[self.cols]))[:, SWAP]
+        p1 = _full_proba(self.outcome, X[self.cols], 6)
+        p2 = _full_proba(self.outcome, _swap(X[self.cols]), 6)[:, SWAP]
         return (p1 + p2) / 2
 
     def round_proba(self, X: pd.DataFrame, method_sub: float, rounds: np.ndarray) -> np.ndarray:
         """(n, 5) P(round | finish by the method), zero beyond the scheduled rounds, renormalised."""
         Xr = X[self.cols].copy()
         Xr["method_sub"] = method_sub
-        p = (self.round.predict_proba(Xr) + self.round.predict_proba(_swap(X[self.cols]).assign(method_sub=method_sub))) / 2
+        p = (_full_proba(self.round, Xr, 5) + _full_proba(self.round, _swap(X[self.cols]).assign(method_sub=method_sub), 5)) / 2
         mask = np.arange(1, 6)[None, :] <= np.asarray(rounds)[:, None]
         p = p * mask
         return p / np.clip(p.sum(axis=1, keepdims=True), 1e-12, None)
@@ -242,6 +252,9 @@ def backtest(D: pd.DataFrame, progress: Callable[[float, str], None] | None = No
         m = FightPickModel().fit(tr)
         P = m.outcome_proba(te)
         prior = np.bincount(np.concatenate([tr["y"], np.array(SWAP)[tr["y"]]]), minlength=6) / (2 * len(tr))
+        sched = np.where(te["five_rounds"].to_numpy() > 0, 5.0, 3.0)
+        r_ko = m.round_proba(te, 0.0, sched)        # batched: one call per method for the whole year
+        r_sub = m.round_proba(te, 1.0, sched)
         for j, (_, r) in enumerate(te.iterrows()):
             p = P[j]
             yv = int(r["y"])
@@ -253,7 +266,7 @@ def backtest(D: pd.DataFrame, progress: Callable[[float, str], None] | None = No
             if yv % 3 != 2 and 1 <= r["round"] <= 5:
                 side = 0 if pick_a else 3
                 meth = side + int(np.argmax(p[side:side + 2]))
-                rp = m.round_proba(te.iloc[[j]], float(meth % 3 == 1), np.array([5.0 if r["five_rounds"] else 3.0]))[0]
+                rp = (r_sub if meth % 3 == 1 else r_ko)[j]
                 rnd_hit = int(np.argmax(rp) + 1 == int(r["round"]))
             recs.append({"year": y, "y": yv, "p_true": p[yv], "pa": pa, "a_won": yv < 3, "pick_a": pick_a,
                          "pick": pick, "elo_a": r["elo_win_prob"], "prior_true": prior[yv],
