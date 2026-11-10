@@ -78,7 +78,7 @@ export function NumberSelect({ label, value, options, onChange, width = 120 }: {
   );
 }
 
-/** Static snapshot: division and era filters work (pre-computed); the other options need the desktop app. */
+/** Static snapshot: division and era filters work (pre-computed); nothing else to explain. */
 export function StaticFilterNote() {
   return null;
 }

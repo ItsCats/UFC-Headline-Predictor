@@ -205,8 +205,8 @@ export async function request<T>(
 
 // ================================================================================================ static mode
 
-/** Shown wherever a feature needs the local backend. */
-export const DESKTOP_ONLY = "Available in the desktop app (python -m ufcpredictor serve).";
+/** Shown wherever a feature is not part of the website (it only exists in the operator's local backend). */
+export const NOT_ON_SITE = "This isn't available on the website.";
 const STATIC_COMPONENT = "frontend/static-snapshot";
 
 let manifest: StaticManifest | null = null;
@@ -270,7 +270,7 @@ function notInSnapshot(url: string, what: string): ApiError {
     type: "NotInSnapshot",
     component: STATIC_COMPONENT,
     message: `${what} is not included in this online snapshot.`,
-    hint: `The snapshot holds the current roster, upcoming events and precomputed predictions. Everything else is ${DESKTOP_ONLY.charAt(0).toLowerCase()}${DESKTOP_ONLY.slice(1)}`,
+    hint: "The website holds the current roster, upcoming events and their predictions, refreshed every day.",
     path: url,
   });
 }
@@ -340,13 +340,13 @@ function abortable<T>(p: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
-function desktopOnly(what: string, path: string): ApiError {
+function notOnSite(what: string, path: string): ApiError {
   return new ApiError({
     status: 501,
     type: "UnavailableInSnapshot",
     component: STATIC_COMPONENT,
     message: `${what} ${what.endsWith("s") ? "are" : "is"} not available in the online snapshot.`,
-    hint: DESKTOP_ONLY,
+    hint: NOT_ON_SITE,
     path,
   });
 }
@@ -531,13 +531,13 @@ async function staticRequest<T>(
           }),
         );
       case "/health":
-        throw desktopOnly("Backend health", rawPath);
+        throw notOnSite("Backend health", rawPath);
       case "/diagnostics":
-        throw desktopOnly("Diagnostics", rawPath);
+        throw notOnSite("Diagnostics", rawPath);
       case "/logs":
-        throw desktopOnly("The debug log", rawPath);
+        throw notOnSite("The debug log", rawPath);
       case "/jobs":
-        throw desktopOnly("Background jobs", rawPath);
+        throw notOnSite("Background jobs", rawPath);
     }
     const fighter = /^\/fighters\/(.+)$/.exec(path);
     if (fighter) {
@@ -552,7 +552,7 @@ async function staticRequest<T>(
       const file = kind === "leaders" ? `insights/leaders_${safeName(str("category") || "wins")}${suffix}.json` : `insights/${kind}${suffix}.json`;
       return out(loadStatic<unknown>(file, kind === "leaders" ? `The "${str("category") || "wins"}" leaderboard` : `The ${kind} insights`, signal));
     }
-    if (/^\/jobs\/\d+$/.test(path)) throw desktopOnly("Background jobs", rawPath);
+    if (/^\/jobs\/\d+$/.test(path)) throw notOnSite("Background jobs", rawPath);
   } else {
     if (path === "/predict") {
       const req = (opts.body ?? {}) as Partial<PredictRequest>;
@@ -565,16 +565,16 @@ async function staticRequest<T>(
           type: "NotPrecomputed",
           component: STATIC_COMPONENT,
           message: `There is no precomputed prediction for "${String(req.event ?? "").trim()}" in this online snapshot.`,
-          hint: `${names.length ? `Available: ${names.join(", ")}. ` : ""}Custom events, dates and countries need the desktop app (python -m ufcpredictor serve).`,
+          hint: names.length ? `Predictions are available for the scheduled events: ${names.join(", ")}.` : "Predictions appear here once upcoming events are scheduled.",
           details: { available: ix.events },
           path: rawPath,
         });
       }
       return out(loadStatic<PredictionResult>(entry.file.replace(/^\/+/, ""), `The prediction for ${entry.name}`, signal));
     }
-    if (/^\/jobs\/[a-z]+$/.test(path)) throw desktopOnly("Background jobs", rawPath);
+    if (/^\/jobs\/[a-z]+$/.test(path)) throw notOnSite("Background jobs", rawPath);
   }
-  throw desktopOnly(`${method} ${rawPath}`, rawPath);
+  throw notOnSite(`${method} ${rawPath}`, rawPath);
 }
 
 // ================================================================================================ typed endpoints

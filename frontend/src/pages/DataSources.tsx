@@ -3,7 +3,7 @@
  * data-quality issues, diagnostics and the debug log.
  */
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { api, DESKTOP_ONLY, getManifest, isStaticMode, toApiError, type ApiError } from "../api/client";
+import { api, getManifest, isStaticMode, toApiError, type ApiError } from "../api/client";
 import { useApi, useInterval } from "../api/hooks";
 import type { DataIssue, Job, JobKind, SourceStatus } from "../api/types";
 import { Badge, SeverityBadge, StatusPill } from "../components/Badges";
@@ -236,8 +236,8 @@ function SnapshotJobs() {
     <Card title="Jobs" sub="Data updates, training and backtests">
       <div className="stack" style={{ gap: 10 }}>
         <div className="small secondary">
-          This online snapshot is rebuilt by a scheduled pipeline{m ? <> - the current one was generated <strong>{dateTime(m.generated_at)}</strong></> : null}. Starting
-          updates, training or backtests yourself is {DESKTOP_ONLY.charAt(0).toLowerCase() + DESKTOP_ONLY.slice(1)}
+          This online snapshot is rebuilt by a scheduled pipeline{m ? <> - the current one was generated <strong>{dateTime(m.generated_at)}</strong></> : null}. Data
+          updates, model training and backtests run automatically every day.
         </div>
         {m?.warnings && m.warnings.length > 0 && (
           <details className="disclosure">
@@ -466,7 +466,6 @@ export function DataSources() {
           {staticMode ? (
             <>
               <Tabs label="Debugging tools" value="issues" onChange={() => undefined} tabs={[{ key: "issues", label: "Data issues" }]} />
-              <div className="small muted" style={{ margin: "-8px 0 14px" }}>Diagnostics and the debug log: {DESKTOP_ONLY.charAt(0).toLowerCase() + DESKTOP_ONLY.slice(1)}</div>
               <Issues />
             </>
           ) : (

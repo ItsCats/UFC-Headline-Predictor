@@ -117,7 +117,7 @@ export function Layout({ children }: { children: ReactNode }) {
           <div className="mode-bar" role="status">
             <span className="dot" aria-hidden="true" />
             <span>Online snapshot - updated {dateTime(manifest.generated_at)}</span>
-            <span className="mode-sub">Read-only. Custom predictions, filters and data jobs need the desktop app.</span>
+            <span className="mode-sub">Predictions, picks and stats update automatically every day.</span>
           </div>
         )}
         {import.meta.env.DEV && import.meta.env.VITE_USE_MOCKS === "1" && (

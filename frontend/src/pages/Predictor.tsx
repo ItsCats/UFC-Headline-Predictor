@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { api, DESKTOP_ONLY, isStaticMode, toApiError, type ApiError } from "../api/client";
+import { api, isStaticMode, toApiError, type ApiError } from "../api/client";
 import { useApi, useDebounced } from "../api/hooks";
 import type { FighterProbability, FighterSummary, Matchup, PredictionIndexEntry, PredictionResult, PredictRequest } from "../api/types";
 import { Badge, EventTypeBadge, RankBadge } from "../components/Badges";
@@ -106,7 +106,7 @@ function PredictForm({ onSubmit, busy, initialEvent, currentName }: { onSubmit: 
               <IconTarget size={15} /> {busy ? "Loading…" : "Show prediction"}
             </button>
           </div>
-          <div className="small muted">Custom events, dates, countries and event types: {DESKTOP_ONLY.charAt(0).toLowerCase() + DESKTOP_ONLY.slice(1)}</div>
+          <div className="small muted">Predictions are available for every scheduled event and are recomputed every day.</div>
         </form>
       </Card>
     );
@@ -632,8 +632,7 @@ function NotPrecomputed({ error, onPick }: { error: ApiError; onPick: (name: str
         <div>
           <div className="alert-title">{error.message}</div>
           <div className="small secondary">
-            The online snapshot only holds predictions computed by the scheduled pipeline. Custom events, dates and countries need the desktop app
-            (python -m ufcpredictor serve).
+            Predictions are available for the scheduled events below and are recomputed every day.
           </div>
         </div>
         {available.length > 0 && (
