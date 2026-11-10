@@ -10,7 +10,12 @@ what was public on any past date, so the signal can be backtested without look-a
   fighter linked in the article (reported / rumoured participants).
 
 Rows are stored in ``event_article_state`` keyed by (event_id, horizon). Live predictions use horizon 0 = the
-current article. Fight Nights are not covered (their article titles are only fixed once headliners are known).
+current article.
+
+Fight Nights are covered too: their articles are renamed once the headliners are known ("UFC Fight Night 250" ->
+"UFC Fight Night: X vs. Y"), but a page move keeps the full revision history under the final title, so the
+history of the final title still shows exactly what the article said before each cutoff. Titles are resolved
+from the event name (redirects followed) and remembered in ``event_wiki_titles``.
 """
 from __future__ import annotations
 
@@ -202,9 +207,39 @@ def _revision_before(client, title: str, cutoff: str) -> dict | None:
     return client.revision_as_of(title, as_of)
 
 
+def _fight_night_titles(client, events: list[dict]) -> dict[str, str]:
+    """{event_id: Wikipedia title} for Fight Nights without a stored title (resolved by name; cached)."""
+    with db.session() as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS event_wiki_titles (event_id TEXT PRIMARY KEY, title TEXT, checked_at TEXT)")
+    known = {r["event_id"]: r["title"] for r in db.query("SELECT event_id, title FROM event_wiki_titles")}
+    todo = [e for e in events if e["event_id"] not in known and e["name"]]
+    for i in range(0, len(todo), 50):
+        chunk = todo[i:i + 50]
+        try:
+            res = client.resolve_titles([e["name"] for e in chunk])
+        except UFCPError as exc:
+            log.warning("Fight Night title resolution failed: %s", exc)
+            break
+        rows = []
+        for e in chunk:
+            hit = res.get(e["name"])
+            title = hit["title"] if hit else None
+            # only the event's own article (not "List of UFC events" or a fighter page a name redirected to)
+            if title and not re.search(r"\b(UFC|Fight Night)\b", title):
+                title = None
+            rows.append((e["event_id"], title, db.utcnow_iso()))
+            known[e["event_id"]] = title
+        with db.session() as conn:
+            conn.executemany("INSERT OR REPLACE INTO event_wiki_titles(event_id, title, checked_at) VALUES (?,?,?)", rows)
+    return {k: v for k, v in known.items() if v}
+
+
 def backfill(horizons: tuple[int, ...], client=None, progress: Callable[[float, str], None] | None = None,
-             since: str = "2008-01-01", include_live: bool = True, max_events: int | None = None) -> dict[str, Any]:
-    """Fetch the article state of every numbered event (completed since ``since`` + scheduled) for each horizon."""
+             since: str = "2008-01-01", include_live: bool = True, max_events: int | None = None,
+             max_minutes: float = 45.0) -> dict[str, Any]:
+    """Fetch the article state of every numbered event and Fight Night (completed since ``since`` + scheduled)
+    for each horizon. Fight Night history is new and large, so each run stops after ``max_minutes``."""
+    import time as _time
     from ..ingest.pipeline import load_index
     from .wikipedia import WikipediaClient
 
@@ -220,9 +255,12 @@ def backfill(horizons: tuple[int, ...], client=None, progress: Callable[[float, 
         db.set_meta("article_parser_version", PARSER_VERSION)
         log.info("event article states re-parsed with parser v%s: %s", PARSER_VERSION, res)
     index = load_index()
-    events = db.query("SELECT event_id, name, date, event_number, status, wiki_title FROM events "
-                      "WHERE event_number IS NOT NULL AND date >= ? AND status IN ('completed','scheduled') ORDER BY date",
-                      (since,))
+    events = db.query("SELECT event_id, name, date, event_number, event_type, status, wiki_title FROM events "
+                      "WHERE (event_number IS NOT NULL OR event_type IN ('fight_night', 'tuf_finale')) AND date >= ? "
+                      "AND status IN ('completed','scheduled') ORDER BY date", (since,))
+    fn = [e for e in events if e["event_number"] is None and not e["wiki_title"]]
+    fn_titles = _fight_night_titles(client, fn) if fn else {}
+    events = [e for e in events if e["event_number"] is not None or e["wiki_title"] or e["event_id"] in fn_titles]
     done = {(r["event_id"], r["horizon"]) for r in db.query("SELECT event_id, horizon FROM event_article_state")}
     todo = []
     today = datetime.now(timezone.utc).date()
@@ -240,13 +278,17 @@ def backfill(horizons: tuple[int, ...], client=None, progress: Callable[[float, 
     # 1) revision ids (one revision-index walk per title covers all horizons)
     by_title: dict[str, list] = {}
     for e, h, cutoff in todo:
-        title = e["wiki_title"] or f"UFC {e['event_number']}"
+        title = e["wiki_title"] or fn_titles.get(e["event_id"]) or f"UFC {e['event_number']}"
         by_title.setdefault(title, []).append((e, h, cutoff))
     picks: list[tuple[dict, int, str, str, int | None, str | None]] = []
     direct: dict[int, dict] = {}       # contents already fetched by _revision_before
     failures = 0
     titles = list(by_title.items())
+    t0 = _time.monotonic()
     for i, (title, items) in enumerate(titles):
+        if _time.monotonic() - t0 > max_minutes * 60:
+            log.warning("event article history: time budget reached after %d/%d titles; the rest next run", i, len(titles))
+            break
         if i % 10 == 0:
             progress(0.6 * i / max(1, len(titles)), f"Event article history {i}/{len(titles)}: {title}")
         last_cut = max(c for _, _, c in items)
