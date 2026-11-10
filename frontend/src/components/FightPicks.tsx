@@ -1,10 +1,11 @@
 /** Fight-by-fight picks (winner, method, round) for an event's announced card. */
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import { useApi } from "../api/hooks";
-import type { BoutPick, FightPicksResponse } from "../api/types";
+import type { BoutPick, Factor, FightPicksResponse } from "../api/types";
 import { date, num, pct } from "../lib/format";
 import { Card, FighterLink } from "./Common";
+import { ImpactBar } from "./ProbBar";
 import { IconAlert } from "./Icons";
 import { SkeletonCard } from "./States";
 
@@ -41,7 +42,48 @@ function sideNote(f: BoutPick["fighter1"]) {
   return f.pre_ufc ? `UFC debut · ${f.pre_ufc.record} before the UFC` : "UFC debut";
 }
 
+function FactorList({ title, items, direction, max }: { title: string; items: Factor[]; direction: "up" | "down"; max: number }) {
+  return (
+    <div>
+      <h3 className="row" style={{ gap: 6, margin: "0 0 6px", fontSize: 13 }}>
+        <span aria-hidden="true" style={{ color: direction === "up" ? "var(--up)" : "var(--down)" }}>{direction === "up" ? "▲" : "▼"}</span>
+        {title}
+      </h3>
+      {items.length === 0 ? <div className="small muted">Nothing notable.</div> : items.map((f) => (
+        <div key={f.label} className="factor">
+          <div className="f-text">
+            <div className="f-label">{f.label}</div>
+            <div className="f-detail">{f.detail}</div>
+          </div>
+          <ImpactBar impact={f.impact} max={max} direction={direction} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function WhyPick({ b }: { b: BoutPick }) {
+  const w = b.why;
+  if (!w) return null;
+  const loser = b.pick.winner === b.fighter1.name ? b.fighter2.name : b.fighter1.name;
+  const max = Math.max(0.0001, ...[...w.factors_for, ...w.factors_against].map((f) => Math.abs(f.impact)));
+  return (
+    <div className="pick-why">
+      <p className="small" style={{ margin: "0 0 10px" }}>{w.summary}</p>
+      <div className="pick-why-grid">
+        <FactorList title={`Favours ${b.pick.winner}`} items={w.factors_for} direction="up" max={max} />
+        <FactorList title={`Favours ${loser}`} items={w.factors_against} direction="down" max={max} />
+      </div>
+      <p className="tiny muted" style={{ margin: "8px 0 0" }}>
+        Bars show how strongly each factor moved this pick, measured from the model itself (SHAP values). Factors combine -
+        a big edge in one can be outweighed by several smaller ones.
+      </p>
+    </div>
+  );
+}
+
 function BoutRow({ b }: { b: BoutPick }) {
+  const [open, setOpen] = useState(false);
   const pa = b.p_fighter1_wins;
   const aWins = pa >= 0.5;
   const meta = [b.weight_class, b.is_main_event ? "Main event" : null, b.title_fight ? "Title fight" : null,
@@ -81,6 +123,12 @@ function BoutRow({ b }: { b: BoutPick }) {
           <> · Finished in {rounds.map(([r, p], i) => <span key={r}>{i ? ", " : ""}R{r} {pct(p, 0)}</span>)}</>
         )}
       </div>
+      {b.why && (
+        <button type="button" className="link-btn small" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          {open ? "Hide the reasons ▴" : `Why ${b.pick.winner}? ▾`}
+        </button>
+      )}
+      {open && <WhyPick b={b} />}
       {b.debut.length > 0 && (
         <div className="tiny muted">{b.debut.join(" and ")} {b.debut.length > 1 ? "have" : "has"} no UFC fights yet - this pick relies on
           {[b.fighter1, b.fighter2].some((f) => !f.ufc_fights && f.pre_ufc) ? " the pre-UFC record and very little else." : " very little data."}</div>

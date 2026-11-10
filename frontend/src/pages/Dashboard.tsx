@@ -60,6 +60,7 @@ function MainEventPick({ e, to }: { e: UpcomingEvent; to: string }) {
       <span className="tiny secondary">
         {pct(pk.p_win, 0)} to win · ends by decision {pct(b.p_decision, 0)}, KO/TKO {pct(b.p_ko, 0)}, submission {pct(b.p_sub, 0)} · just a prediction
       </span>
+      {b.why?.summary && <span className="tiny secondary">Why: {b.why.summary.replace(/^The model leans to [^,]+? mainly on /, "")}</span>}
     </Link>
   );
 }

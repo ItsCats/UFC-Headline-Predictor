@@ -2315,3 +2315,35 @@ details.disclosure.card > summary {
 .heatmap td.heat-cell {
   min-width: 64px;
 }
+
+/* ------------------------------------------------------------------------------------------- fight-pick reasons */
+.link-btn {
+  align-self: flex-start;
+  background: none;
+  border: 0;
+  padding: 2px 0;
+  color: var(--accent-text);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.link-btn:hover,
+.link-btn:focus-visible {
+  text-decoration: underline;
+}
+.pick-why {
+  margin-top: 6px;
+  padding: 12px 14px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+}
+.pick-why-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 24px;
+}
+@media (max-width: 760px) {
+  .pick-why-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

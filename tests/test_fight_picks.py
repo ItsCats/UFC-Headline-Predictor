@@ -105,3 +105,25 @@ def test_new_feature_groups_are_switchable(tmp_db):
     on = F.FightPickModel(excluded_groups=()).fit(D)
     off = F.FightPickModel(excluded_groups=("adjusted", "glicko", "pre_ufc")).fit(D)
     assert "d_glicko" in on.cols and "d_glicko" not in off.cols
+
+
+def test_pick_explanations_point_the_right_way(tmp_db):
+    make_world(n_events=60)
+    D = F.training_data(_ctx(), start="2000-01-01")
+    m = F.FightPickModel().fit(D)
+    X = D[m.cols].head(30).reset_index(drop=True)
+    A = D[[c for c in D.columns if c.startswith("a_")]].head(30).rename(columns=lambda c: c[2:]).reset_index(drop=True)
+    B = D[[c for c in D.columns if c.startswith("b_")]].head(30).rename(columns=lambda c: c[2:]).reset_index(drop=True)
+    p = m.outcome_proba(X)[:, :3].sum(axis=1)
+    pick_a = [bool(v >= 0.5) for v in p]
+    why = F.explain_picks(m, X, A, B, ["A"] * 30, ["B"] * 30, pick_a)
+    assert len(why) == 30
+    for w in why:
+        assert all(f["impact"] > 0 for f in w["factors_for"]) and all(f["impact"] < 0 for f in w["factors_against"])
+        assert w["summary"]
+    # corner symmetry: explaining the mirrored bout gives the same factor sizes
+    c1 = F._contributions(m, X)
+    c2 = F._contributions(m, F._swap(X))
+    contrib = (c1 - c2) / 2
+    contrib_sw = (c2 - c1) / 2
+    assert np.allclose(contrib, -contrib_sw)

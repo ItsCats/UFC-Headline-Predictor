@@ -847,6 +847,8 @@ export interface BoutPick {
   fighter2: PickFighter;
   /** P(fighter 1 wins); fighter 2 = 1 - this (draws / no contests left out). */
   p_fighter1_wins: number;
+  /** Why the model picked this winner: factors for and against, strongest first. */
+  why?: { summary: string; factors_for: Factor[]; factors_against: Factor[] } | null;
   pick: {
     winner: string;
     winner_id: string | null;

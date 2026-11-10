@@ -537,6 +537,154 @@ class FightPickModel:
         return p / np.clip(p.sum(axis=1, keepdims=True), 1e-12, None)
 
 
+# --------------------------------------------------------------------------- explanations
+# readable factors: (key, label, feature base names, (display base name, format, unit text))
+FACTORS: list[tuple[str, str, tuple[str, ...], tuple[str, str, str]]] = [
+    ("elo", "Elo rating", ("elo", "elo_win_prob"), ("elo", "int", "")),
+    ("elo_peak", "Best Elo reached", ("elo_peak",), ("elo_peak", "int", "")),
+    ("experience", "UFC experience", ("n_fights", "tenure"), ("n_fights", "int", " UFC fights")),
+    ("win_rate", "UFC win rate", ("win_rate",), ("win_rate", "pct", "")),
+    ("streak", "Current streak", ("win_streak", "loss_streak"), ("streak", "streak", "")),
+    ("form", "Recent form", ("wins_last5",), ("wins_last5", "int", " wins in last 5")),
+    ("opp_quality", "Quality of recent opponents", ("opp_elo_last5",), ("opp_elo_last5", "int", " avg opponent Elo")),
+    ("power", "Knockout power", ("ko_rate", "kd_rate"), ("ko_rate", "pct", " of fights won by KO")),
+    ("chin", "Durability", ("finished_rate",), ("finished_rate", "pct", " of fights lost by stoppage")),
+    ("power_vs_chin", "Power vs. durability match-up", ("ko_vs_chin",), ("ko_rate", "pct", " KO rate")),
+    ("subs", "Submission threat", ("sub_rate", "sub15"), ("sub15", "dec2", " sub attempts / 15 min")),
+    ("output", "Striking output", ("slpm", "slpm_last3"), ("slpm", "dec2", " strikes landed / min")),
+    ("absorbed", "Strikes absorbed", ("sapm", "sapm_last3"), ("sapm", "dec2", " absorbed / min")),
+    ("accuracy", "Striking accuracy", ("sig_acc",), ("sig_acc", "pct", "")),
+    ("defence", "Striking defence", ("sig_def",), ("sig_def", "pct", "")),
+    ("takedowns", "Takedown offence", ("td15", "td_acc"), ("td15", "dec2", " takedowns / 15 min")),
+    ("td_defence", "Takedown defence", ("td_def",), ("td_def", "pct", "")),
+    ("cardio", "Cardio (late-round output)", ("late_output_ratio",), ("late_output_ratio", "pct", " of early-round pace")),
+    ("distance", "Goes the distance", ("dec_rate", "distance_rate", "avg_fight_min"), ("avg_fight_min", "dec1", " min average fight")),
+    ("age", "Age", ("age",), ("age", "dec1", " years")),
+    ("reach", "Reach", ("reach",), ("reach", "int", " in")),
+    ("height", "Height", ("height",), ("height", "int", " in")),
+    ("stance", "Stance", ("southpaw",), ("southpaw", "stance", "")),
+    ("activity", "Activity / ring rust", ("layoff", "fights_2y"), ("layoff", "days", "")),
+    ("ranking", "Official ranking", ("rank", "is_champ"), ("rank", "rank", "")),
+    ("big_fights", "Title & main-event experience", ("title_fights", "main_events"), ("title_fights", "int", " title fights")),
+    ("home", "Home crowd", ("home", "region_home"), ("home", "home", "")),
+    ("h2h", "Previous meeting", ("h2h_wins",), ("h2h_wins", "int", " previous wins over this opponent")),
+    ("weight_move", "Weight-class move", ("weight_move",), ("weight_move", "move", "")),
+    ("pre_ufc", "Record before the UFC", ("pre_ufc_fights", "pre_ufc_win_rate", "pre_ufc_finish_rate", "pre_ufc_ko_rate",
+                                          "pre_ufc_sub_rate", "pre_ufc_streak", "pro_fights"), ("pre_ufc_win_rate", "pct", " pre-UFC win rate")),
+    ("adjusted", "Opponent-adjusted stats", ("adj_strike_off", "adj_strike_def", "adj_td_off", "adj_td_def"), ("adj_strike_off", "dec2", "")),
+    ("glicko", "Rating certainty", ("glicko", "glicko_rd", "glicko_win_prob"), ("glicko", "int", "")),
+]
+_BASE_TO_FACTOR = {b: f[0] for f in FACTORS for b in f[2]}
+
+
+def _base(col: str) -> str | None:
+    if col in ("a_ko_vs_b_chin", "b_ko_vs_a_chin"):
+        return "ko_vs_chin"
+    if col in ("elo_win_prob", "glicko_win_prob"):
+        return col
+    if col[:2] in ("a_", "b_", "d_"):
+        return col[2:]
+    return None          # bout context (weight class, rounds, title...): the same for both fighters
+
+
+def _contributions(model, X: pd.DataFrame) -> np.ndarray:
+    """(n, n_features) contribution of each column to the log-odds that corner A wins (vs B), from LightGBM's
+    per-class SHAP values, linearised through the softmax: d log(P_A/P_B) = sum_c (p_c/P_side) * phi_c."""
+    est = model.outcome
+    raw = est.predict(X[model.cols], pred_contrib=True)
+    k = len(est.classes_)
+    n, nf = len(X), len(model.cols)
+    arr = np.stack(raw, axis=1) if isinstance(raw, list) else np.asarray(raw).reshape(n, k, nf + 1)
+    proba = est.predict_proba(X[model.cols])
+    out = np.zeros((n, nf))
+    cls = list(est.classes_)
+    pa = sum(proba[:, cls.index(c)] for c in (0, 1, 2) if c in cls)
+    pb = sum(proba[:, cls.index(c)] for c in (3, 4, 5) if c in cls)
+    for j, c in enumerate(cls):
+        w = proba[:, j] / np.clip(pa if c < 3 else pb, 1e-9, None) * (1 if c < 3 else -1)
+        out += w[:, None] * arr[:, j, :nf]
+    return out
+
+
+def _fmt(v: float, kind: str) -> str:
+    if v is None or (isinstance(v, float) and math.isnan(v)):
+        return "—"
+    if kind == "pct":
+        return f"{v * 100:.0f}%"
+    if kind == "int":
+        return f"{v:,.0f}"
+    if kind == "dec1":
+        return f"{v:.1f}"
+    if kind == "dec2":
+        return f"{v:.2f}"
+    if kind == "days":
+        return f"{v / 30.44:.0f} months out" if v >= 60 else f"{v:.0f} days out"
+    if kind == "stance":
+        return "southpaw" if v >= 0.5 else "orthodox"
+    if kind == "home":
+        return "at home" if v >= 0.5 else "away"
+    if kind == "rank":
+        return "champion" if v == 0 else ("unranked" if v > 15 else f"#{v:.0f}")
+    if kind == "move":
+        return "same division" if v == 0 else (f"up {v:.0f} lb" if v > 0 else f"down {-v:.0f} lb")
+    return f"{v}"
+
+
+def explain_picks(model, X: pd.DataFrame, A: pd.DataFrame, B: pd.DataFrame, names_a: list[str], names_b: list[str],
+                  pick_a: list[bool], top_for: int = 5, top_against: int = 3) -> list[dict[str, Any]]:
+    """Why the model picked each winner: factors pushing towards the pick and those pulling the other way."""
+    c1 = _contributions(model, X)
+    c2 = _contributions(model, _swap(X))          # mirrored corners: contributions towards B -> negate
+    contrib = (c1 - c2) / 2
+    fac_of_col = [_BASE_TO_FACTOR.get(_base(c) or "", None) for c in model.cols]
+    meta = {f[0]: f for f in FACTORS}
+    out = []
+    for i in range(len(X)):
+        agg: dict[str, float] = {}
+        for j, fk in enumerate(fac_of_col):
+            if fk:
+                agg[fk] = agg.get(fk, 0.0) + float(contrib[i, j])
+        sign = 1.0 if pick_a[i] else -1.0
+        winner, loser = (names_a[i], names_b[i]) if pick_a[i] else (names_b[i], names_a[i])
+        items = []
+        for fk, v in agg.items():
+            imp = sign * v
+            if abs(imp) < 0.01:
+                continue
+            _, label, _, (disp, kind, unit) = meta[fk]
+            if disp == "streak":
+                def stk(F):
+                    w, l_ = F["win_streak"][i], F["loss_streak"][i]
+                    return "—" if math.isnan(w) else (f"won {w:.0f} in a row" if w > 0 else f"lost {l_:.0f} in a row" if l_ > 0 else "no streak")
+                va, vb = stk(A), stk(B)
+            else:
+                va = _fmt(float(A[disp][i]), kind) if disp in A else "—"
+                vb = _fmt(float(B[disp][i]), kind) if disp in B else "—"
+            def u(v: str) -> str:      # unit text, singular for 1 ("1 title fight")
+                if v == "—" or not unit:
+                    return ""
+                return unit.replace(" fights", " fight").replace(" wins", " win") if v == "1" else unit
+            if va == "—" and vb == "—":
+                detail = "Not enough data for either fighter."
+            else:
+                detail = f"{names_a[i]}: {va}{u(va)} · {names_b[i]}: {vb}{u(vb)}"
+            items.append({"key": fk, "label": label, "detail": detail, "impact": round(imp, 4)})
+        items.sort(key=lambda x: -abs(x["impact"]))
+        ups = [x for x in items if x["impact"] > 0][:top_for]
+        downs = [x for x in items if x["impact"] < 0][:top_against]
+        def low(label: str) -> str:
+            return label if label.split()[0] in ("UFC", "Elo") else label[0].lower() + label[1:]
+        if ups:
+            lead = ", ".join(low(x["label"]) for x in ups[:3])
+            summary = f"The model leans to {winner} mainly on {lead}."
+            if downs:
+                summary += f" {loser}'s best case: {low(downs[0]['label'])}."
+        else:
+            summary = f"A near coin flip: no single factor clearly favours {winner}."
+        out.append({"summary": summary, "factors_for": ups, "factors_against": downs})
+    return out
+
+
 # --------------------------------------------------------------------------- evaluation
 def backtest(D: pd.DataFrame, progress: Callable[[float, str], None] | None = None,
              excluded_groups=None) -> dict[str, Any]:
@@ -732,6 +880,13 @@ def predict_card(event: dict) -> dict[str, Any]:
     P = model.outcome_proba(X)
     R_ko = model.round_proba(X, 0.0, np.array(rounds))
     R_sub = model.round_proba(X, 1.0, np.array(rounds))
+    nm_a = [ctx.names.get(r["fighter1_id"], r["fighter1_name"]) if r["fighter1_id"] else r["fighter1_name"] for r in card]
+    nm_b = [ctx.names.get(r["fighter2_id"], r["fighter2_name"]) if r["fighter2_id"] else r["fighter2_name"] for r in card]
+    try:
+        why = explain_picks(model, X, A, B, nm_a, nm_b, [float(P[i][:3].sum()) >= 0.5 for i in range(len(card))])
+    except Exception as exc:      # explanations are a bonus: never lose the picks over them
+        log.warning("fight-pick explanations failed: %s", exc)
+        why = [None] * len(card)
     bouts = []
     for i, r in enumerate(card):
         p = P[i]
@@ -767,6 +922,7 @@ def predict_card(event: dict) -> dict[str, Any]:
                          "ufc_fights": int(B["n_fights"][i]) if not math.isnan(B["n_fights"][i]) else 0,
                          "pre_ufc": pre_txt(r["fighter2_id"])},
             "p_fighter1_wins": pa,
+            "why": why[i],
             "pick": {"winner": name_a if a_pick else name_b, "winner_id": r["fighter1_id"] if a_pick else r["fighter2_id"],
                      "p_win": pa if a_pick else 1 - pa, "method": METHOD_LABEL[meth_key], "p_method": float(wp[meth]),
                      "p_method_given_win": float(wp[meth] / max(wp.sum(), 1e-9)), "round": finish_round},
