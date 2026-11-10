@@ -1,0 +1,39 @@
+/** Per-page browser-tab title and search description (Google reads both when it renders the page). */
+import { useEffect } from "react";
+
+const SITE = "MMA Predictor";
+const DEFAULT_DESC =
+  "MMA Predictor - data-driven forecasts of who will headline upcoming UFC events, fight-by-fight picks and future champions. Independent project, not affiliated with the UFC.";
+
+export const ROUTE_META: Record<string, { title: string; description: string }> = {
+  "/": { title: `${SITE} - UFC headliner forecasts & fight picks`, description: DEFAULT_DESC },
+  "/predict": { title: `UFC event predictor - main event & fight picks | ${SITE}`,
+    description: "Who will headline the next UFC events, plus winner, method and round picks for every announced fight." },
+  "/champions": { title: `Future UFC champions - title chances by year | ${SITE}`,
+    description: "Each UFC fighter's chance of winning a title in the next 1 to 10 years, division by division." },
+  "/fighters": { title: `UFC fighter stats, records & Elo ratings | ${SITE}`,
+    description: "Search every UFC fighter - active, retired or released - with record, Elo rating and career striking and grappling stats." },
+  "/insights": { title: `UFC stats & insights - make your own charts | ${SITE}`,
+    description: "UFC history in numbers: countries, divisions, knockouts by city, rounds, judging, withdrawals - and a chart builder for any stat." },
+  "/model": { title: `Model accuracy & live track record | ${SITE}`,
+    description: "How accurate MMA Predictor's headliner and fight-pick models are, tested on past events and tracked live." },
+  "/sources": { title: `Data sources | ${SITE}`, description: "Where MMA Predictor's UFC data comes from and how fresh it is." },
+};
+
+export function setPageMeta(title: string, description = DEFAULT_DESC) {
+  document.title = title;
+  let el = document.querySelector<HTMLMetaElement>('meta[name="description"]');
+  if (!el) {
+    el = document.createElement("meta");
+    el.name = "description";
+    document.head.appendChild(el);
+  }
+  el.content = description;
+}
+
+/** Sets the page title once `title` is known (pass null while loading). */
+export function usePageMeta(title: string | null, description?: string) {
+  useEffect(() => {
+    if (title) setPageMeta(`${title} | ${SITE}`, description);
+  }, [title, description]);
+}

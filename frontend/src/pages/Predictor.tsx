@@ -15,6 +15,7 @@ import { Card, FighterLink, PageHeader } from "../components/Common";
 import { DataTable } from "../components/DataTable";
 import { ErrorPanel } from "../components/ErrorPanel";
 import { FightPicks } from "../components/FightPicks";
+import { usePageMeta } from "../lib/pageMeta";
 import { IconAlert, IconChevron, IconInfo, IconTarget } from "../components/Icons";
 import { ImpactBar, ProbBar } from "../components/ProbBar";
 import { EmptyState, SkeletonCard, Warnings } from "../components/States";
@@ -653,6 +654,8 @@ export function Predictor() {
   const initialEvent = params.get("event") ?? "";
   const [focusPicks] = useState(() => params.get("view") === "picks");   // from the dashboard's event links
   const [result, setResult] = useState<PredictionResult | null>(null);
+  usePageMeta(result ? `${result.event.name} predictions - main event & fight picks` : null,
+    result ? `Who will headline ${result.event.name}, and winner, method and round picks for every announced fight.` : undefined);
   const [error, setError] = useState<ApiError | null>(null);
   const [busy, setBusy] = useState(false);
   const [lastReq, setLastReq] = useState<PredictRequest | null>(null);

@@ -4,6 +4,7 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 import { NavLink, useLocation } from "react-router-dom";
+import { ROUTE_META, setPageMeta } from "../lib/pageMeta";
 import { api, getManifest, isStaticMode } from "../api/client";
 import { useApi } from "../api/hooks";
 import { dateTime, relative } from "../lib/format";
@@ -80,6 +81,10 @@ export function Layout({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const loc = useLocation();
   useEffect(() => setOpen(false), [loc.pathname]);
+  useEffect(() => {   // fixed pages; fighter profiles and event predictions set their own title once loaded
+    const m = ROUTE_META[loc.pathname];
+    if (m) setPageMeta(m.title, m.description);
+  }, [loc.pathname]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
     window.addEventListener("keydown", onKey);

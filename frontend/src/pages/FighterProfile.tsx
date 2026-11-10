@@ -13,6 +13,7 @@ import { ErrorPanel } from "../components/ErrorPanel";
 import { EmptyState, SkeletonCard, Warnings } from "../components/States";
 import { compact, date, inches, month, num, pct, rankLabel } from "../lib/format";
 import { useChartColors } from "../lib/theme";
+import { usePageMeta } from "../lib/pageMeta";
 
 const dateLabel = (l: unknown) =>
   typeof l === "number" ? new Date(l).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : String(l);
@@ -235,6 +236,9 @@ function FightLog({ fights }: { fights: FighterFight[] }) {
 export function FighterProfile() {
   const { id = "" } = useParams();
   const st = useApi((s) => api.fighter(id, s), [id]);
+  const fs = st.data?.summary;
+  usePageMeta(fs ? `${fs.name} - UFC stats, record & Elo` : null,
+    fs ? `${fs.name}: UFC record ${fs.ufc_record ?? ""}${fs.division ? `, ${fs.division}` : ""}. Career striking and grappling stats, Elo rating history, fight history and headliner chances.` : undefined);
 
   if (st.error) {
     return (
