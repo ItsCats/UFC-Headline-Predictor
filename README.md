@@ -198,3 +198,8 @@ data/                  created at runtime: SQLite database, HTTP cache, models, 
 These are model estimates, not guarantees. Fight Night main events in particular depend on private
 negotiations, so even a good model spreads probability over many plausible matchups; numbered events (usually
 title fights) are far more predictable. See docs/RESULTS.md for measured accuracy and docs/METHODOLOGY.md §8.
+
+## License
+
+Copyright (c) 2026 itscats. All rights reserved - see [LICENSE](LICENSE). Third-party data sources keep their
+own terms ([NOTICE.md](NOTICE.md)).

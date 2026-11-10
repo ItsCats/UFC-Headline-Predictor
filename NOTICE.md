@@ -1,6 +1,6 @@
 # Notices
 
-The source code is released under the MIT License (see LICENSE). Third-party data and fixtures keep their own terms (below).
+The source code is proprietary - all rights reserved (see LICENSE). Third-party data and fixtures keep their own terms (below).
 
 **Independent project.** This is an unofficial fan/analytics project. It is not affiliated with, endorsed by or
 sponsored by the Ultimate Fighting Championship (UFC), Zuffa LLC, TKO Group, ESPN, Paramount, Meta, Sherdog,
@@ -16,6 +16,7 @@ inside information or betting advice.
 | ESPN public JSON endpoints | schedules, fight cards, nationality | ESPN terms of use |
 | Wikipedia / Wikimedia REST API | rankings history, event lists, pageviews | text under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | UFC.com rankings, Octagon API, Sherdog | current rankings / nationality fallback | respective sites' terms; robots.txt respected |
+| World Bank open data API | country populations (fighters per million) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 
 The application respects robots.txt, rate limits and `Retry-After`, identifies itself with a descriptive
 User-Agent and never bypasses anti-bot protections.
