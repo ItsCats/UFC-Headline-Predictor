@@ -7,13 +7,16 @@ Method (learned from history, evaluated only on the future):
   division, official rank, streaks, finishing / striking / grappling rates, years in the UFC, main events,
   previous title fights, former champion, division size, and *origin* (appeared on Dana White's Contender
   Series, won / reached a TUF tournament final) known at that date.
-* **Labels** - won a UFC title (undisputed or interim) within k years of the snapshot, k in {1,2,3,5,7,10}.
-* **Models** - one L2 logistic regression per horizon (few positives per year: a simple, well-calibrated model
-  is the right tool), cumulative probabilities made monotone in k. The per-year probabilities are the
-  increments, giving the "most likely year".
-* **Evaluation** - rolling-origin: forecasts made at snapshot Y are scored with models trained only on snapshots
-  whose k-year outcome was already known at Y (Y' <= Y - k). AUC, Brier score, base rate, and the hit rate of the
-  ten highest-rated fighters per snapshot.
+* **Model** - a discrete-time hazard model: one person-year row per (snapshot, fighter, year j = 1..10 after the
+  snapshot) while the fighter has not yet won a title since the snapshot; the label is "first title in year j".
+  Every fully elapsed year of every snapshot is used (a 2020 snapshot contributes years 1-6), so recent snapshots
+  inform the long horizons too. One L2 logistic regression with log(j) interactions gives the yearly hazard h_j;
+  P(title within k years) = 1 - prod_{j<=k} (1 - h_j), monotone in k by construction. The per-year
+  probabilities are the increments, giving the "most likely year".
+* **Evaluation** - rolling-origin: forecasts made at snapshot Y are scored with models trained only on outcomes
+  already known at Y (person-years that ended by Y). The per-horizon calibration and the division caps are
+  evaluated the same way (fitted only on earlier snapshots' outcomes). AUC, Brier score, base rate, a
+  calibration table, and the hit rate of the ten highest-rated fighters per snapshot.
 
 Long-horizon forecasts are inherently uncertain; the page shows the measured reliability next to them.
 """
@@ -40,6 +43,7 @@ from .logging_setup import get_logger
 
 log = get_logger("champions_forecast")
 HORIZONS = (1, 2, 3, 5, 7, 10)
+MAX_YEARS = max(HORIZONS)
 FIRST_SNAPSHOT_YEAR = 2002
 FEATURES = [
     "age", "n_fights", "win_rate", "win_streak", "loss_streak", "wins_last5", "elo_gap_top", "elo_rank_div",
@@ -201,7 +205,8 @@ def _design(X: pd.DataFrame, k: int) -> pd.DataFrame:
 
 
 def _stack(panel: pd.DataFrame, rows_for_k) -> tuple[pd.DataFrame, np.ndarray]:
-    """Stack (snapshot, fighter, horizon) rows: one shared model for every horizon."""
+    """Previous model's training rows: stacked (snapshot, fighter, horizon) rows labelled "title within k years".
+    Kept only so evaluate(method="stacked") can compare it with the hazard model on the same test rows."""
     Xs, ys = [], []
     for k in HORIZONS:
         y, obs = _labels(panel, k)
@@ -214,37 +219,141 @@ def _stack(panel: pd.DataFrame, rows_for_k) -> tuple[pd.DataFrame, np.ndarray]:
     return pd.concat(Xs, ignore_index=True), np.concatenate(ys)
 
 
+def _hazard_design(X: pd.DataFrame, j: int) -> pd.DataFrame:
+    """Design of the hazard for year j after the snapshot: the shared features, log(j) and its interactions, j."""
+    D = _design(X, j)
+    D["horizon_year"] = float(j)
+    return D
+
+
+def _person_years(panel: pd.DataFrame, known_by) -> tuple[pd.DataFrame, np.ndarray]:
+    """Person-year rows of the hazard model: one row per (snapshot, fighter, year j = 1..MAX_YEARS after the
+    snapshot) for every year that had fully elapsed by ``known_by`` and in which the fighter had not yet won a title
+    since the snapshot; y = 1 if the first title since the snapshot came in year j."""
+    snap = pd.to_datetime(panel["snapshot"])
+    nxt = pd.to_datetime(panel["next_title_date"])
+    known = pd.Timestamp(known_by)
+    Xs, ys = [], []
+    for j in range(1, MAX_YEARS + 1):
+        start, end = snap + pd.DateOffset(years=j - 1), snap + pd.DateOffset(years=j)
+        m = ((nxt.isna() | (nxt >= start)) & (end <= known)).to_numpy()
+        if m.any():
+            Xs.append(_hazard_design(panel[m], j))
+            ys.append((nxt[m] < end[m]).to_numpy().astype(int))
+    if not Xs:
+        return pd.DataFrame(columns=list(_hazard_design(panel.head(1), 1).columns)), np.zeros(0, dtype=int)
+    return pd.concat(Xs, ignore_index=True), np.concatenate(ys)
+
+
+def hazard_cumulative(hazards: np.ndarray) -> np.ndarray:
+    """(n, J) yearly hazards h_j -> (n, J) P(first title within j years) = 1 - prod_{i<=j} (1 - h_i)."""
+    return 1.0 - np.cumprod(1.0 - np.clip(np.asarray(hazards, dtype=float), 0.0, 1.0), axis=1)
+
+
+class _Forecaster:
+    """A fitted model giving P(title within k years) for every k in HORIZONS.
+
+    ``method="hazard"`` is the published discrete-time hazard model; ``method="stacked"`` is the previous model
+    (one regression on stacked "title within k years" labels), kept for the old-vs-new comparison in evaluate()."""
+
+    def __init__(self, method: str = "hazard"):
+        if method not in ("hazard", "stacked"):
+            raise ValueError(f"unknown champion-forecast method {method!r}")
+        self.method = method
+        self.model = None
+
+    def fit(self, panel: pd.DataFrame, known_by) -> "_Forecaster":
+        """Fit on outcomes known at ``known_by`` (too little data -> ``model`` stays None)."""
+        if self.method == "hazard":
+            X, y = _person_years(panel, known_by)
+        else:
+            snap = pd.to_datetime(panel["snapshot"])
+            known = pd.Timestamp(known_by)
+            X, y = _stack(panel, lambda k: (snap + pd.DateOffset(years=k) <= known).to_numpy())
+        self.n_rows, self.n_events = int(len(y)), int(y.sum())
+        # latest year after a snapshot seen in training (early in the history only short follow-ups exist)
+        self.max_year = int(X["horizon_year"].max()) if self.method == "hazard" and len(y) else MAX_YEARS
+        if len(y) >= 1000 and y.sum() >= 30:
+            self.model = _model().fit(X, y)
+        return self
+
+    def hazards(self, X: pd.DataFrame) -> np.ndarray:
+        """(n, MAX_YEARS) yearly hazards. Years beyond the longest follow-up seen in training reuse that year's
+        hazard instead of extrapolating the horizon terms (which made early-history forecasts explode)."""
+        return np.column_stack([self.model.predict_proba(_hazard_design(X, min(j, self.max_year)))[:, 1]
+                                for j in range(1, MAX_YEARS + 1)])
+
+    def predict(self, X: pd.DataFrame) -> np.ndarray:
+        """(n, len(HORIZONS)) cumulative probabilities."""
+        if self.method == "hazard":
+            return hazard_cumulative(self.hazards(X))[:, [k - 1 for k in HORIZONS]]
+        return np.column_stack([self.model.predict_proba(_design(X, k))[:, 1] for k in HORIZONS])
+
+
 # ------------------------------------------------------------------------------------------ evaluation
-def evaluate(panel: pd.DataFrame, return_arrays: bool = False):
-    """Rolling-origin: forecasts from snapshot Y use a model trained only on outcomes known at Y."""
-    years = sorted(pd.to_datetime(panel["snapshot"]).dt.year.unique())
-    syear = pd.to_datetime(panel["snapshot"]).dt.year.to_numpy()
-    res: dict[int, dict[str, list]] = {k: {"p": [], "y": [], "hits": []} for k in HORIZONS}
-    for Y in years:
-        Xtr, ytr = _stack(panel, lambda k: syear <= Y - k)
-        if len(ytr) < 1000 or ytr.sum() < 30:
+# Post-processing stages scored by evaluate(): the model's raw output, + per-horizon Platt calibration, + division
+# caps, + both. Calibration and caps are fitted only on outcomes known at each forecast date (nested rolling fit).
+# Measured (docs/METHODOLOGY.md section 10): the caps lower the Brier score at every horizon, while the nested Platt
+# step makes the hazard model worse (higher Brier / log loss, lower AUC) - so the forecast publishes raw + caps.
+STAGES = ("raw", "calibrated", "capped", "calibrated_capped")
+PUBLISHED_STAGE = "capped"
+
+
+def _score(p: np.ndarray, y: np.ndarray, hits: list[float]) -> dict[str, Any]:
+    pc = np.clip(p, 1e-6, 1 - 1e-6)
+    return {"auc": float(roc_auc_score(y, p)) if 0 < y.sum() < len(y) else None,
+            "brier": float(brier_score_loss(y, p)),
+            "log_loss": float(-np.mean(y * np.log(pc) + (1 - y) * np.log(1 - pc))),
+            "mean_predicted": float(p.mean()), "top10_hit_rate": float(np.mean(hits)), "calibration": _bins(p, y)}
+
+
+def evaluate(panel: pd.DataFrame, return_arrays: bool = False, method: str = "hazard"):
+    """Rolling origin: forecasts from snapshot Y use a model trained only on outcomes known at Y; the calibration and
+    the division caps applied to them are fitted only on earlier snapshots' outcomes known at Y. Each horizon's entry
+    carries the published stage's scores at the top level and every stage under ``stages``."""
+    snap_year = pd.to_datetime(panel["snapshot"]).dt.year.to_numpy()
+    divs = panel["division"].to_numpy(dtype=object)
+    this_year = date.today().year
+    labels = {k: _labels(panel, k) for k in HORIZONS}
+    rec: dict[int, list[tuple[int, np.ndarray, np.ndarray, np.ndarray]]] = {k: [] for k in HORIZONS}
+    for Y in sorted(set(snap_year.tolist())):
+        f = _Forecaster(method).fit(panel, f"{Y}-01-01")
+        if f.model is None:
             continue
-        m = _model().fit(Xtr, ytr)
-        for k in HORIZONS:
-            y, obs = _labels(panel, k)
-            test = (syear == Y) & obs
-            if test.sum() < 50 or Y + k > date.today().year:
+        sel = snap_year == Y
+        P = None
+        for j, k in enumerate(HORIZONS):
+            y, obs = labels[k]
+            o = obs[sel]
+            if o.sum() < 50 or Y + k > this_year:
                 continue
-            p = m.predict_proba(_design(panel[test], k))[:, 1]
-            res[k]["p"].append(p)
-            res[k]["y"].append(y[test])
-            res[k]["hits"].append(y[test][np.argsort(-p)[:10]].mean())
-    out = []
+            P = f.predict(panel[sel]) if P is None else P
+            rec[k].append((Y, P[o, j], y[sel][o], divs[sel][o]))
+    caps_at: dict[int, dict] = {}
+    out, arrays = [], {}
     for k in HORIZONS:
-        if not res[k]["p"]:
+        if not rec[k]:
             continue
-        p, yy = np.concatenate(res[k]["p"]), np.concatenate(res[k]["y"])
-        out.append({"horizon_years": k, "n_forecasts": int(len(p)), "n_snapshots": len(res[k]["p"]),
-                    "base_rate": float(yy.mean()), "auc": float(roc_auc_score(yy, p)) if 0 < yy.sum() < len(yy) else None,
-                    "brier": float(brier_score_loss(yy, p)), "mean_predicted": float(p.mean()),
-                    "top10_hit_rate": float(np.mean(res[k]["hits"])), "calibration": _bins(p, yy)})
+        stage_p: dict[str, list] = {s: [] for s in STAGES}
+        hits: dict[str, list] = {s: [] for s in STAGES}
+        for Y, p, y, dv in rec[k]:
+            prev = [(pp, yy) for Yp, pp, yy, _ in rec[k] if Yp + k <= Y]
+            cal = _fit_calibrators({k: (np.concatenate([a for a, _ in prev]), np.concatenate([b for _, b in prev]))}) if prev else {}
+            pc = _apply_cal(cal, k, p)
+            if Y not in caps_at:
+                caps_at[Y] = _expected_new_champions(panel, known_by=f"{Y}-01-01")
+            caps = {d: v for (d, kk), v in caps_at[Y].items() if kk == k}
+            for s, ps in zip(STAGES, (p, pc, _cap_divisions(p, dv, caps), _cap_divisions(pc, dv, caps))):
+                stage_p[s].append(ps)
+                hits[s].append(y[np.argsort(-ps, kind="stable")[:10]].mean())
+        yy = np.concatenate([r[2] for r in rec[k]])
+        stages = {s: _score(np.concatenate(stage_p[s]), yy, hits[s]) for s in STAGES}
+        out.append({"horizon_years": k, "n_forecasts": int(len(yy)), "n_snapshots": len(rec[k]),
+                    "base_rate": float(yy.mean()), **stages[PUBLISHED_STAGE], "stage": PUBLISHED_STAGE,
+                    "stages": stages})
+        arrays[k] = (np.concatenate(stage_p["raw"]), yy)
     if return_arrays:
-        return out, {k: (np.concatenate(v["p"]), np.concatenate(v["y"])) for k, v in res.items() if v["p"]}
+        return out, arrays
     return out
 
 
@@ -265,16 +374,39 @@ def _apply_cal(cal, k, p):
     return cal[k].predict_proba(z)[:, 1]
 
 
-def _expected_new_champions(panel: pd.DataFrame) -> dict[tuple[str, int], float]:
-    """Historical average number of (non-champion) fighters per division who won a title within k years."""
+def _expected_new_champions(panel: pd.DataFrame, known_by=None) -> dict[tuple[str, int], float]:
+    """Historical average number of (non-champion) fighters per division who won a title within k years, over the
+    snapshots whose k-year window had fully elapsed by ``known_by`` (default: today)."""
+    known = pd.Timestamp(known_by or date.today())
+    snap = pd.to_datetime(panel["snapshot"])
     out = {}
     for k in HORIZONS:
-        y, obs = _labels(panel, k)
-        d = panel.loc[obs, ["division", "snapshot"]].assign(y=y[obs])
+        y, _ = _labels(panel, k)
+        done = (snap + pd.DateOffset(years=k) <= known).to_numpy()
+        if not done.any():
+            continue
+        d = panel.loc[done, ["division", "snapshot"]].assign(y=y[done])
         per = d.groupby(["division", "snapshot"])["y"].sum().groupby("division").mean()
         for div, v in per.items():
             out[(div, k)] = float(v)
     return out
+
+
+def _cap_divisions(pk: np.ndarray, divs: np.ndarray, cap_k: dict, fixed: np.ndarray | None = None) -> np.ndarray:
+    """Scale each division down so its total stays within its cap (only one belt per division). ``fixed`` fighters
+    (booked title fights) keep their probability; the rest of the division shrinks."""
+    pk = np.array(pk, dtype=float, copy=True)
+    fixed = np.zeros(len(pk), dtype=bool) if fixed is None else fixed
+    for d in pd.unique(divs):
+        m = divs == d
+        cap = cap_k.get(d)
+        if cap is not None and pk[m].sum() > cap > 0:
+            rest = m & ~fixed
+            room = max(cap - pk[m & fixed].sum(), 0.0)
+            s = pk[rest].sum()
+            if s > room:
+                pk[rest] = pk[rest] * (room / s) if s > 0 else 0.0
+    return pk
 
 
 def _bins(p, y):
@@ -288,35 +420,80 @@ def _bins(p, y):
     return out
 
 
-# ------------------------------------------------------------------------------------------ forecast
-def title_win_calibration(ctx) -> tuple[float, float]:
-    """(a, b) of logit(P(challenger wins)) = a + b * logit(Elo expectation), fitted on every title fight since 2005
-    (challenger = the side that was not the champion before the fight). Elo alone overrates challengers: they won
-    31% of 277 title fights while Elo gave them 43.5% on average. Falls back to raw Elo (0, 1) without data."""
+# ------------------------------------------------------------------------------------------ booked title fights
+# Weight of the fight-pick model in the challenger's win chance (the rest: Elo recalibrated on past title fights).
+# Measured on past title fights against the champion, each year scored with fits on earlier years only - see
+# docs/METHODOLOGY.md section 10.
+TITLE_PICK_WEIGHT = 0.5
+
+
+def _title_fight_history(ctx, since: str = "2005-01-01") -> pd.DataFrame:
+    """Every decided UFC title fight against the then-champion (challenger's view): date, bout_id, challenger,
+    champion, division, p_elo (the challenger's Elo expectation) and won."""
     fb = ctx.history.fb
-    t = fb[(fb["is_title_bout"] == 1) & fb["res"].isin(["W", "L"]) & (fb["date"] >= "2005-01-01")]
-    xs, ys = [], []
+    t = fb[(fb["is_title_bout"] == 1) & fb["res"].isin(["W", "L"]) & (fb["date"] >= since)]
+    rows = []
     for r in t.itertuples(index=False):
         st = ctx.champs.state_at(r.date, ctx.ranks.at(r.date)).get(r.weight_class, {})
         champ = st.get("undisputed") or st.get("interim")
         if champ is not None and champ == r.opp_id and not pd.isna(r.pre_elo) and not pd.isna(r.opp_pre_elo):
-            p = 1 / (1 + 10 ** ((r.opp_pre_elo - r.pre_elo) / 400))
-            xs.append(np.log(p / (1 - p)))
-            ys.append(1 if r.res == "W" else 0)
-    if len(ys) < 50 or len(set(ys)) < 2:
+            rows.append({"date": r.date, "bout_id": r.bout_id, "challenger": r.fighter_id, "champion": r.opp_id,
+                         "division": r.weight_class, "p_elo": 1 / (1 + 10 ** ((r.opp_pre_elo - r.pre_elo) / 400)),
+                         "won": 1 if r.res == "W" else 0})
+    return pd.DataFrame(rows, columns=["date", "bout_id", "challenger", "champion", "division", "p_elo", "won"])
+
+
+def title_win_calibration(ctx, before: str | None = None, fights: pd.DataFrame | None = None) -> tuple[float, float]:
+    """(a, b) of logit(P(challenger wins)) = a + b * logit(Elo expectation), fitted on every title fight since 2005
+    (before ``before`` if given; challenger = the side that was not the champion before the fight). Elo alone
+    overrates challengers: they won 31% of 277 title fights while Elo gave them 43.5% on average. Falls back to raw
+    Elo (0, 1) without data."""
+    t = _title_fight_history(ctx) if fights is None else fights
+    if before is not None:
+        t = t[t["date"] < before]
+    if len(t) < 50 or t["won"].nunique() < 2:
         return 0.0, 1.0
-    m = LogisticRegression(C=1e6).fit(np.array(xs).reshape(-1, 1), np.array(ys))
+    p = t["p_elo"].to_numpy(dtype=float)
+    m = LogisticRegression(C=1e6).fit(np.log(p / (1 - p)).reshape(-1, 1), t["won"].to_numpy())
     return float(m.intercept_[0]), float(m.coef_[0][0])
+
+
+def _pick_model_win_probs(event_ids) -> dict[tuple[str, str], float]:
+    """{(fighter, opponent): P(fighter wins)} from the fight-pick model for every announced bout of the given events
+    (fight_picks.predict_card, the same numbers as the Fight picks page). Empty when the model is not trained;
+    an event that fails is skipped, so callers fall back to Elo for its bouts."""
+    try:
+        from . import fight_picks as F
+
+        if F.load() is None:
+            return {}
+    except Exception as exc:          # the fight-pick model is optional here
+        log.warning("fight-pick model unavailable for title fights: %s", exc)
+        return {}
+    out: dict[tuple[str, str], float] = {}
+    for eid in dict.fromkeys(e for e in event_ids if e):
+        try:
+            ev = db.query("SELECT * FROM events WHERE event_id=?", (eid,))
+            res = F.predict_card(dict(ev[0])) if ev else {}
+            for b in res.get("bouts", []) if res.get("available") else []:
+                f1, f2 = b["fighter1"]["fighter_id"], b["fighter2"]["fighter_id"]
+                p = float(b["p_fighter1_wins"])
+                if f1 and f2 and 0.0 <= p <= 1.0:
+                    out[(f1, f2)], out[(f2, f1)] = p, 1.0 - p
+        except Exception as exc:
+            log.warning("fight-pick probabilities for %s failed: %s", eid, exc)
+    return out
 
 
 def booked_title_fights(ctx, cur: pd.DataFrame, champs_now: pd.DataFrame, cand: pd.DataFrame, today: str) -> dict[str, dict]:
     """Challengers with a scheduled UFC title fight: {fighter_id: {event, date, opponent, opponent_id, vacant, p_win,
-    years_until}}. A scheduled bout is a title fight when one side is the current (or interim) champion of the
-    division; for a vacant belt, when it is a numbered event's main event between two fighters ranked in that
-    division's top 5."""
+    p_win_source, years_until}}. A scheduled bout is a title fight when one side is the current (or interim) champion
+    of the division; for a vacant belt, when it is a numbered event's main event between two fighters ranked in that
+    division's top 5. The win chance blends the fight-pick model (weight TITLE_PICK_WEIGHT) with Elo recalibrated on
+    past title fights; without a fight-pick probability it is the recalibrated Elo alone."""
     rows = db.query(
         """SELECT s.fighter1_id f1, s.fighter2_id f2, s.weight_class wc, s.is_main_event main, e.name event, e.date,
-                  e.event_type FROM scheduled_bouts s JOIN events e USING(event_id)
+                  e.event_type, e.event_id FROM scheduled_bouts s JOIN events e USING(event_id)
            WHERE e.status='scheduled' AND e.date >= ? AND s.fighter1_id IS NOT NULL AND s.fighter2_id IS NOT NULL
            ORDER BY e.date""", (today,))
     if not rows:
@@ -325,40 +502,41 @@ def booked_title_fights(ctx, cur: pd.DataFrame, champs_now: pd.DataFrame, cand: 
     champ_div = {fid: champs_now.loc[fid, "division"] for fid in champs_now.index}
     divs_with_champ = set(champ_div.values())
     names = ctx.names
-    out: dict[str, dict] = {}
-
-    def p_win(fid, opp, vs_champion=True):
-        e1, e2 = float(cur.loc[fid, "elo"]), float(cur.loc[opp, "elo"])
-        p = 1 / (1 + 10 ** ((e2 - e1) / 400))
-        if not vs_champion:      # vacant belt: no champion's edge, plain (symmetric) Elo expectation
-            return float(p)
-        z = a + b * np.log(p / (1 - p))
-        return float(1 / (1 + np.exp(-z)))
+    found: dict[str, tuple[dict, str, bool]] = {}      # challenger -> (bout, opponent, vacant); earliest bout first
 
     for r in rows:
         f1, f2 = r["f1"], r["f2"]
         if f1 not in cur.index or f2 not in cur.index:
             continue
-        years = (date.fromisoformat(r["date"]) - date.fromisoformat(today)).days / 365.25
         for chal, opp in ((f1, f2), (f2, f1)):
-            if chal not in cand.index or chal in out:
+            if chal not in cand.index or chal in found:
                 continue
-            vacant = False
             if opp in champ_div and champ_div[opp] == cand.loc[chal, "division"]:
-                pw = p_win(chal, opp)
+                found[chal] = (r, opp, False)
             elif (r["main"] and r["event_type"] == "numbered" and cand.loc[chal, "division"] not in divs_with_champ
                   and opp in cand.index and cand.loc[opp, "division"] == cand.loc[chal, "division"]
                   and not pd.isna(cand.loc[chal, "rank_official"]) and not pd.isna(cand.loc[opp, "rank_official"])
                   and cand.loc[chal, "rank_official"] <= 5 and cand.loc[opp, "rank_official"] <= 5):
-                vacant = True
-                pw = p_win(chal, opp, vs_champion=False)
-            else:
-                continue
-            out[chal] = {"event": r["event"], "date": r["date"], "opponent": names.get(opp, opp), "opponent_id": opp,
-                         "vacant": vacant, "p_win": round(pw, 4), "years_until": max(years, 0.0)}
+                found[chal] = (r, opp, True)
+    if not found:
+        return {}
+    picks = _pick_model_win_probs([r.get("event_id") for r, _, _ in found.values()])
+    out: dict[str, dict] = {}
+    for chal, (r, opp, vacant) in found.items():
+        e1, e2 = float(cur.loc[chal, "elo"]), float(cur.loc[opp, "elo"])
+        p = 1 / (1 + 10 ** ((e2 - e1) / 400))
+        # vs the champion: Elo recalibrated toward the historical challenger rate; vacant belt: plain Elo expectation
+        p_elo = float(p) if vacant else float(1 / (1 + np.exp(-(a + b * np.log(p / (1 - p))))))
+        p_pick = picks.get((chal, opp))
+        pw = p_elo if p_pick is None else TITLE_PICK_WEIGHT * p_pick + (1 - TITLE_PICK_WEIGHT) * p_elo
+        years = (date.fromisoformat(r["date"]) - date.fromisoformat(today)).days / 365.25
+        out[chal] = {"event": r["event"], "date": r["date"], "opponent": names.get(opp, opp), "opponent_id": opp,
+                     "vacant": vacant, "p_win": round(pw, 4),
+                     "p_win_source": "elo" if p_pick is None else "fight_picks+elo", "years_until": max(years, 0.0)}
     return out
 
 
+# ------------------------------------------------------------------------------------------ forecast
 def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, Any]:
     from .features.builder import FeatureContext
 
@@ -368,13 +546,13 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
     if len(panel) < 2000:
         raise InsufficientDataError("Not enough history for the champion forecast.")
     progress(0.62, "Evaluating historical forecasts")
-    evaluation, oos = evaluate(panel, return_arrays=True)
-    calibrators = _fit_calibrators(oos)
+    evaluation = evaluate(panel)
     expected = _expected_new_champions(panel)
-    progress(0.8, "Fitting final models")
-    Xall, yall = _stack(panel, lambda k: np.ones(len(panel), dtype=bool))
-    model = _model().fit(Xall, yall)
+    progress(0.8, "Fitting the final hazard model")
     today = (date.today() + timedelta(days=1)).isoformat()
+    model = _Forecaster("hazard").fit(panel, today)
+    if model.model is None:
+        raise InsufficientDataError("Not enough title outcomes for the champion forecast.")
     cur = _snapshot(ctx, today, _origins())
     # retired / released fighters (not on the current UFC roster) cannot win a UFC title: they are removed before
     # the division caps, so the rest of their division absorbs the probability they would have taken
@@ -387,7 +565,7 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
     cand = cand_all[~cand_all.index.isin(list(gone))]
     excluded = []
     if len(excluded_rows):
-        p_raw = _apply_cal(calibrators, HORIZONS[-1], model.predict_proba(_design(excluded_rows, HORIZONS[-1]))[:, 1])
+        p_raw = model.predict(excluded_rows)[:, -1]
         for fid, p in sorted(zip(excluded_rows.index, p_raw), key=lambda t: -t[1])[:25]:
             st = gone[fid]
             excluded.append({"fighter_id": fid, "name": ctx.names.get(fid, fid),
@@ -396,11 +574,13 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
                              "p10_if_active": float(p)})
     cum = np.zeros((len(cand), len(HORIZONS)))
     divs = cand["division"].to_numpy(dtype=object)
-    # booked title fights: the challenger's chance of winning that fight (Elo, recalibrated on past title fights)
+    # booked title fights: the challenger's chance of winning that fight (fight-pick model blended with Elo
+    # recalibrated on past title fights; the recalibrated Elo alone when the fight-pick model has no probability)
     booked = booked_title_fights(ctx, cur, champs_now, cand, today)
     pos = {fid: i for i, fid in enumerate(cand.index)}
+    raw = model.predict(cand) if len(cand) else np.zeros((0, len(HORIZONS)))
     for j, k in enumerate(HORIZONS):
-        pk = _apply_cal(calibrators, k, model.predict_proba(_design(cand, k))[:, 1])
+        pk = raw[:, j].copy()
         fixed = np.zeros(len(cand), dtype=bool)
         for fid, b in booked.items():
             i = pos[fid]
@@ -409,17 +589,7 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
                 fixed[i] = True
         # a division can only crown so many new champions: cap each division's total at its historical average
         # (fighters with a booked title fight keep their probability; the rest of the division shrinks)
-        for d in pd.unique(divs):
-            m = divs == d
-            cap = expected.get((d, k))
-            tot = pk[m].sum()
-            if cap is not None and tot > cap > 0:
-                fixed_sum = pk[m & fixed].sum()
-                rest = m & ~fixed
-                room = max(cap - fixed_sum, 0.0)
-                if pk[rest].sum() > room:
-                    pk[rest] = pk[rest] * (room / pk[rest].sum()) if pk[rest].sum() > 0 else 0.0
-        cum[:, j] = pk
+        cum[:, j] = _cap_divisions(pk, divs, {d: v for (d, kk), v in expected.items() if kk == k}, fixed)
     cum = np.maximum.accumulate(np.nan_to_num(cum, nan=0.0), axis=1)   # monotone in the horizon
     # yearly probabilities: interpolate the cumulative curve to every year 1..10, then take increments
     yrs = np.arange(1, 11)
@@ -479,18 +649,20 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
         "evaluation": evaluation,
         "excluded": excluded,
         "roster_as_of": db.get_meta("roster_as_of"),
-        "adjustments": ("Probabilities are recalibrated per horizon on the model's own historical out-of-sample forecasts, "
-                        "and each division's total is capped at the historical average number of new title winners per "
+        "adjustments": ("Each division's total is capped at the historical average number of new title winners per "
                         "division over that horizon (only one belt per division). Fighters who are no longer on the "
                         "UFC roster (retired or released, per Wikipedia's 'List of current UFC fighters') are left "
-                        "out before the caps are applied."),
-        "method": ("One logistic regression shared by all horizons (with horizon interactions) trained on yearly "
-                   "snapshots of every active UFC fighter since "
-                   f"{FIRST_SNAPSHOT_YEAR} (who was not champion at the time), labelled by whether they won a UFC title "
-                   "(undisputed or interim) within 1-10 years. Features are point-in-time (record, Elo, rank, age, "
+                        "out before the caps are applied. A booked title fight adds the chance of winning it (the "
+                        "fight-pick model blended with Elo recalibrated on past title fights). A per-horizon Platt "
+                        "recalibration was tested out of sample and made the forecasts worse, so it is not applied."),
+        "method": ("A discrete-time hazard model: a logistic regression of 'first UFC title (undisputed or interim) "
+                   "in year j after the snapshot, given none before' (j = 1-10, with horizon interactions), trained "
+                   "on every fully elapsed year of yearly snapshots of every active UFC fighter since "
+                   f"{FIRST_SNAPSHOT_YEAR} who was not champion at the time. P(title within k years) = "
+                   "1 - product of (1 - yearly hazard). Features are point-in-time (record, Elo, rank, age, "
                    "activity, finishing/striking/grappling, headlining and title history, division size, Contender "
-                   "Series / TUF origin). Evaluation: forecasts made in past years scored only with models trained "
-                   "on outcomes known at that time."),
+                   "Series / TUF origin). Evaluation: forecasts made in past years scored only with models, caps and "
+                   "calibration fitted on outcomes known at that time."),
         "caveat": ("Long-range forecasts are uncertain: injuries, weight changes, retirements and matchmaking are not "
                    "predictable from public data. Use the ranking and the measured reliability, not single numbers."),
     }

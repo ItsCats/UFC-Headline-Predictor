@@ -54,11 +54,137 @@ def test_booked_title_fights_detection(monkeypatch):
             {"f1": "hw1", "f2": "hw9", "wc": "Heavyweight", "main": 1, "event": "UFC 338", "date": "2027-03-27", "event_type": "numbered"}]
     monkeypatch.setattr(CF.db, "query", lambda *a, **k: rows)
     monkeypatch.setattr(CF, "title_win_calibration", lambda ctx: (-0.666, 0.512))
+    monkeypatch.setattr(CF, "_pick_model_win_probs", lambda event_ids: {})     # no fight-pick model -> Elo
     ctx = type("C", (), {"names": {"champ": "Joshua Van", "chal": "Manel Kape"}})()
     out = CF.booked_title_fights(ctx, cur, champs_now, cand, "2026-11-10")
     assert set(out) == {"chal", "lw2", "lw3"}                      # heavyweight #9 is not a vacant-title bout
     k = out["chal"]
     assert k["opponent"] == "Joshua Van" and not k["vacant"] and k["date"] == "2027-01-30"
     # Elo alone gives the underdog ~36%; recalibrated toward the historical challenger rate it is lower
-    assert 0.2 < k["p_win"] < 0.36 and 0.2 < k["years_until"] < 0.25
+    assert 0.2 < k["p_win"] < 0.36 and 0.2 < k["years_until"] < 0.25 and k["p_win_source"] == "elo"
     assert out["lw2"]["vacant"] and abs(out["lw2"]["p_win"] + out["lw3"]["p_win"] - 1) < 1e-3
+
+
+def _booked_setup(monkeypatch):
+    cur = pd.DataFrame({"division": ["Flyweight", "Flyweight"], "elo": [1700.0, 1600.0], "rank_official": [0, 1]},
+                       index=["champ", "chal"])
+    rows = [{"f1": "champ", "f2": "chal", "wc": "Flyweight", "main": 1, "event": "UFC 336", "date": "2027-01-30",
+             "event_type": "numbered", "event_id": "ev336"}]
+    monkeypatch.setattr(CF.db, "query", lambda *a, **k: rows)
+    monkeypatch.setattr(CF, "title_win_calibration", lambda ctx: (-0.666, 0.512))
+    ctx = type("C", (), {"names": {}})()
+    return ctx, cur, cur.loc[["champ"]], cur.drop(index="champ")
+
+
+def test_booked_title_fight_blends_fight_pick_model(monkeypatch):
+    ctx, cur, champs_now, cand = _booked_setup(monkeypatch)
+    monkeypatch.setattr(CF, "_pick_model_win_probs", lambda event_ids: {})
+    p_elo = CF.booked_title_fights(ctx, cur, champs_now, cand, "2026-11-10")["chal"]["p_win"]
+    seen = []
+    monkeypatch.setattr(CF, "_pick_model_win_probs",
+                        lambda event_ids: seen.extend(event_ids) or {("chal", "champ"): 0.6, ("champ", "chal"): 0.4})
+    b = CF.booked_title_fights(ctx, cur, champs_now, cand, "2026-11-10")["chal"]
+    assert seen == ["ev336"] and b["p_win_source"] == "fight_picks+elo"
+    w = CF.TITLE_PICK_WEIGHT
+    assert abs(b["p_win"] - (w * 0.6 + (1 - w) * p_elo)) < 1e-3
+
+
+def test_pick_model_adapter_falls_back_on_failure(monkeypatch):
+    """Missing model, a failing predict_card or an unavailable card -> no probability (the caller uses Elo)."""
+    from ufcpredictor import fight_picks as F
+
+    monkeypatch.setattr(CF.db, "query", lambda *a, **k: [{"event_id": "ev336", "name": "UFC 336", "date": "2027-01-30"}])
+    monkeypatch.setattr(F, "load", lambda: None)
+    assert CF._pick_model_win_probs(["ev336"]) == {}
+    monkeypatch.setattr(F, "load", lambda: {"model": object()})
+
+    def boom(event):
+        raise RuntimeError("fight-pick features changed")
+
+    monkeypatch.setattr(F, "predict_card", boom)
+    assert CF._pick_model_win_probs(["ev336"]) == {}
+    monkeypatch.setattr(F, "predict_card", lambda event: {"available": False})
+    assert CF._pick_model_win_probs(["ev336"]) == {}
+    monkeypatch.setattr(F, "predict_card", lambda event: {"available": True, "bouts": [
+        {"fighter1": {"fighter_id": "champ"}, "fighter2": {"fighter_id": "chal"}, "p_fighter1_wins": 0.7}]})
+    got = CF._pick_model_win_probs(["ev336", "ev336", None])
+    assert set(got) == {("champ", "chal"), ("chal", "champ")}
+    assert abs(got[("champ", "chal")] - 0.7) < 1e-9 and abs(got[("chal", "champ")] - 0.3) < 1e-9
+    # end to end: a failing adapter leaves the Elo-based chance in place
+    ctx, cur, champs_now, cand = _booked_setup(monkeypatch)
+    monkeypatch.setattr(F, "predict_card", boom)
+    b = CF.booked_title_fights(ctx, cur, champs_now, cand, "2026-11-10")["chal"]
+    assert b["p_win_source"] == "elo" and 0.2 < b["p_win"] < 0.36
+
+
+# ------------------------------------------------------------------------------------------ hazard model
+def test_person_years_rows_and_labels():
+    p = _panel()
+    X, y = CF._person_years(p, "2026-01-01")
+    yr = X["horizon_year"].to_numpy()
+    # 2010 snapshot, fighter 0 (title 2.5 years later): at risk in years 1-3, event in year 3, then out of the risk set
+    f0 = (X["age"].to_numpy() == 0.0)
+    assert sorted(zip(yr[f0], y[f0])) == sorted([(1, 0), (2, 0), (3, 1)] * 3)
+    # fighter 2 (no title): every fully elapsed year up to 10 - the 2020 snapshot only has years 1-6 by 2026
+    f2 = X["age"].to_numpy() == 2.0
+    assert sorted(yr[f2].tolist()) == sorted(list(range(1, 11)) * 2 + list(range(1, 7))) and y[f2].sum() == 0
+    # fighter 1 (title 8.5 years after the 2010 / 2012 snapshots): event in year 9; the 2020 snapshot's year 9 is unknown
+    f1 = X["age"].to_numpy() == 1.0
+    assert int(y[f1].sum()) == 2 and ((yr[f1] == 9) & (y[f1] == 1)).sum() == 2
+
+
+def test_hazard_cumulative_is_monotone():
+    rng = np.random.default_rng(0)
+    h = rng.uniform(0, 0.4, size=(50, CF.MAX_YEARS))
+    cum = CF.hazard_cumulative(h)
+    assert (np.diff(cum, axis=1) >= -1e-12).all() and (cum >= 0).all() and (cum <= 1).all()
+    assert np.allclose(cum[:, 0], h[:, 0]) and np.allclose(cum[:, -1], 1 - np.prod(1 - h, axis=1))
+
+
+def _synthetic_panel(seed=0):
+    rng = np.random.default_rng(seed)
+    rows = []
+    for y in range(2002, 2020):
+        for i in range(150):
+            f = {c: float(rng.normal()) for c in CF.FEATURES}
+            hz = 1 / (1 + np.exp(-(-3.5 + 1.2 * f["elo_gap_top"])))
+            t = rng.geometric(hz)          # year of the first title after the snapshot
+            rows.append({"snapshot": f"{y}-01-01", "division": ["Lightweight", "Flyweight"][i % 2],
+                         "next_title_date": f"{y + t - 1}-06-01" if t <= 30 else None, **f})
+    return pd.DataFrame(rows)
+
+
+def test_hazard_forecaster_monotone_in_horizon_and_ranks():
+    p = _synthetic_panel()
+    f = CF._Forecaster("hazard").fit(p, "2026-01-01")
+    assert f.model is not None and f.max_year == CF.MAX_YEARS
+    P = f.predict(p.head(300))
+    assert P.shape == (300, len(CF.HORIZONS)) and (np.diff(P, axis=1) >= -1e-12).all()
+    # the simulated driver ranks fighters
+    hi, lo = p.head(300)["elo_gap_top"] > 1, p.head(300)["elo_gap_top"] < -1
+    assert P[hi.to_numpy(), -1].mean() > P[lo.to_numpy(), -1].mean()
+    # early in the history only short follow-ups exist: later years reuse the last seen year's hazard
+    g = CF._Forecaster("hazard").fit(p, "2006-01-01")
+    assert g.max_year == 4
+    H = g.hazards(p.head(20))
+    assert np.allclose(H[:, 4:], H[:, [3]])
+
+
+def test_evaluate_reports_stages_on_same_rows():
+    p = _synthetic_panel()
+    ev_h = CF.evaluate(p)
+    ev_s = CF.evaluate(p, method="stacked")
+    assert [e["horizon_years"] for e in ev_h] == [e["horizon_years"] for e in ev_s]
+    for a, b in zip(ev_h, ev_s):
+        assert a["n_forecasts"] == b["n_forecasts"] and a["base_rate"] == b["base_rate"]
+        assert set(a["stages"]) == set(CF.STAGES) and a["stage"] == CF.PUBLISHED_STAGE
+        assert a["brier"] == a["stages"][CF.PUBLISHED_STAGE]["brier"]
+        assert sum(c["count"] for c in a["calibration"]) == a["n_forecasts"]
+
+
+def test_cap_divisions_keeps_fixed():
+    pk = np.array([0.5, 0.4, 0.4, 0.3])
+    divs = np.array(["A", "A", "A", "B"], dtype=object)
+    fixed = np.array([True, False, False, False])
+    out = CF._cap_divisions(pk, divs, {"A": 0.7, "B": 1.0}, fixed)
+    assert out[0] == 0.5 and abs(out[:3].sum() - 0.7) < 1e-12 and out[3] == 0.3
