@@ -10,6 +10,7 @@ import { normalizeOverview } from "../api/insights";
 import { PageHeader, StatTile, Tabs } from "../components/Common";
 import { ErrorPanel } from "../components/ErrorPanel";
 import { SkeletonCard } from "../components/States";
+import { IconChart } from "../components/Icons";
 import { date, humanize, num, pct } from "../lib/format";
 import { CountriesTab } from "./insights/CountriesTab";
 import { DivisionsTab } from "./insights/DivisionsTab";
@@ -27,8 +28,10 @@ import { PhysicalTab } from "./insights/PhysicalTab";
 import { RoundsTab } from "./insights/RoundsTab";
 import { StrikingTab } from "./insights/StrikingTab";
 import { Highlights } from "./insights/shared";
+import { ChartBuilder } from "./insights/ChartBuilder";
 
 const TABS = [
+  { key: "chart", label: "Make Your Own Chart" },
   { key: "countries", label: "Country ranking" },
   { key: "geography", label: "Countries & regions" },
   { key: "divisions", label: "Divisions" },
@@ -82,7 +85,12 @@ export function Insights() {
   const tab: TabKey = TABS.some((t) => t.key === raw) ? (raw as TabKey) : "countries";
   return (
     <>
-      <PageHeader title="Insights">
+      <PageHeader title="Insights" actions={
+        <button type="button" className={`btn ${tab === "chart" ? "" : "btn-primary"}`} onClick={() => setParams({ tab: "chart" }, { replace: true })}
+          aria-pressed={tab === "chart"}>
+          <IconChart size={15} /> Make Your Own Chart
+        </button>
+      }>
         Explore the history of the UFC: which countries produce the best fighters, which divisions get the most knockouts, how the sport has
         changed, who leads the record books - and deep dives into striking, grappling, rounds, venues, age and judging. Every number is computed
         from the stored fight data and shown with its sample size.
@@ -91,6 +99,7 @@ export function Insights() {
         <Overview />
         <div>
           <Tabs label="Insights sections" className="tabs-wrap" tabs={[...TABS]} value={tab} onChange={(k) => setParams({ tab: k }, { replace: true })} />
+          {tab === "chart" && <ChartBuilder />}
           {tab === "countries" && <CountriesTab />}
           {tab === "divisions" && <DivisionsTab />}
           {tab === "trends" && <TrendsTab />}

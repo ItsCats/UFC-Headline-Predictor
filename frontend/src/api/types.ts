@@ -947,3 +947,29 @@ export interface LiveRecordResponse {
   definitions: Record<string, string>;
   disclaimer: string;
 }
+
+// ------------------------------------------------------------------------------------------------ chart builder
+
+export interface ChartField {
+  key: string;
+  label: string;
+  type: "number" | "category";
+  fmt: "int" | "dec1" | "dec2" | "pct" | "year";
+  group: string;
+  description: string;
+  unit?: string;
+  /** Natural order of a category's values (time windows, card slots...). */
+  order?: string[];
+}
+
+export interface ChartDataset {
+  dataset: string;
+  label: string;
+  description: string;
+  n: number;
+  label_key: string;
+  fields: ChartField[];
+  columns: Record<string, (number | string | null)[]>;
+  notes: string[];
+  generated_at?: string;
+}

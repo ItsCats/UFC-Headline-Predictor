@@ -212,6 +212,14 @@ def export_site(out: Path, progress: Callable[[float, str], None] | None = None,
             _write(d / "insights" / f"{kind}.json", fn())
         except Exception as exc:
             warnings.append(f"Insights '{kind}' unavailable: {exc}")
+    # "Make Your Own Chart" datasets (one row per fighter / fight / event)
+    from . import chart_data
+
+    for name in chart_data.DATASETS:
+        try:
+            _write(d / "chart" / f"{name}.json", chart_data.build(name))
+        except Exception as exc:
+            warnings.append(f"Chart dataset '{name}' unavailable: {exc}")
     # the online site has no server: pre-compute every division x era-preset filter combination
     progress(0.86, "Insights filter combinations")
     warnings += _export_insight_filters(d / "insights", progress)

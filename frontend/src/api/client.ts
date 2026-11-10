@@ -13,6 +13,7 @@
  *    same `api.*` functions in both modes.
  */
 import type {
+  ChartDataset,
   AccuracyResponse,
   ApiErrorBody,
   ChampionForecastResponse,
@@ -544,6 +545,8 @@ async function staticRequest<T>(
       const id = decodeURIComponent(fighter[1]);
       return out(loadStatic<FighterDetail>(`fighters/${safeName(id)}.json`, `The profile of fighter "${id}"`, signal));
     }
+    const chart = /^\/chart-data\/([a-z]+)$/.exec(path);
+    if (chart) return out(loadStatic<unknown>(`chart/${chart[1]}.json`, `The ${chart[1]} chart data`, signal));
     const insight = /^\/insights\/([a-z_]+)$/.exec(path);
     if (insight) {
       const kind = insight[1];
@@ -625,6 +628,8 @@ export const api = {
   jobs: (signal?: AbortSignal) => get<JobsResponse>("/jobs", undefined, signal),
   logs: (lines = 200, signal?: AbortSignal) => get<LogsResponse>("/logs", { lines }, signal),
 
+  /** "Make Your Own Chart" dataset: one row per fighter / fight / event (static: data/chart/<dataset>.json). */
+  chartData: (dataset: string, signal?: AbortSignal) => get<ChartDataset>(`/chart-data/${dataset}`, undefined, signal),
   /** Raw insights payloads; normalise with the helpers in `api/insights.ts`. */
   insights: (
     kind:

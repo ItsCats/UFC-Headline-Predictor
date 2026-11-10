@@ -263,6 +263,15 @@ def create_app() -> FastAPI:
     def logs(lines: int = Query(200, ge=1, le=5000)):
         return {"lines": tail_log(lines)}
 
+    # ------------------------------------------------------------------ chart builder
+    @app.get("/api/chart-data/{dataset}")
+    def chart_dataset(dataset: str):
+        from .. import chart_data
+
+        if dataset not in chart_data.DATASETS:
+            raise HTTPException(404, f"Unknown chart dataset '{dataset}' (choose {', '.join(chart_data.DATASETS)})")
+        return services._clean(chart_data.build(dataset))
+
     # ------------------------------------------------------------------ insights
     @app.get("/api/insights/{kind}")
     def insights(kind: str, since_year: int | None = None, until_year: int | None = None, division: str | None = None,
