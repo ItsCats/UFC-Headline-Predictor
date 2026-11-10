@@ -274,30 +274,61 @@ custom/hypothetical predictions and the job controls.
 
 `ufcpredictor/fight_picks.py`, shown on the Event Predictor page and the dashboard; CLI `python -m ufcpredictor picks`.
 
-* **Model**: a LightGBM classifier over six outcomes (fighter A / B × KO-TKO / submission / decision), trained on
-  both corner orientations and averaged when predicting, so the order of the names never matters. The round of a
-  finish comes from a second model, P(round | method), limited to the scheduled rounds.
+* **Model**: six outcomes (fighter A / B × KO-TKO / submission / decision). Regularised LightGBM (200 trees, 8
+  leaves, 120 bouts per leaf, L2 20) blended 70/30 with a multinomial logistic regression (standardised, imputed)
+  on the same features. Both are trained on both corner orientations and averaged over both when predicting, so the
+  order of the names never matters.
+* **Round**: P(round | finish method, scheduled rounds) from the finishes of the last 10 years before the training
+  cutoff (Laplace-smoothed). The learned round model it replaced scored worse than this prior.
 * **Features** (all point-in-time, from the bouts before the fight): Elo, record, finish and decision rates, striking
   and grappling rates, physical attributes, layoff, experience, home country / region, official rank, fight time and
-  late-round output (cardio), recent form, previous meetings, weight-class moves, and the **pre-UFC record** for a
-  fighter's first three UFC fights.
+  late-round output (cardio), recent form, previous meetings, weight-class moves, the **pre-UFC record** for a
+  fighter's first three UFC fights, and **career statistics** ("stats2"): control time for / against per 15 min,
+  strike target and position shares, head / ground strikes absorbed, knockdowns and submission attempts absorbed,
+  separate KO-, submission- and decision-loss rates, round-1 finish rates, KO losses in the last 3 fights, last
+  result, Contender Series graduate.
+* **Missing data carries no signal**: UFCStats fills in reach / height / stance mostly for fighters who stay in the
+  UFC, so "no reach on record" used to predict a loss (a fighter without reach beat one with reach 3-7% of the time
+  before 2020) and the model exploited it. Missing reach and height now take the division median of the training
+  data, stance orthodox, age the median, unknown home "not at home".
+* **Title fights**: an announced bout is a title fight whenever the current undisputed or interim champion of its
+  division is in it (co-main title fights used to be scored as 3-round non-title bouts); 5 rounds for title fights and
+  main events. Training uses the recorded title flag and scheduled rounds.
 * **Pre-UFC records** (`ufcpredictor/sources/pre_ufc.py`): the professional record table of the fighter's Wikipedia
   article *as it stood the day before the UFC debut*, counting only fights before the debut. Fighters whose article
   did not exist yet get no pre-UFC record, exactly as an observer at the time would have had none (391 of 1,302
   fighters with articles). Records that already list UFC fights before the debut (copied from another article) are
   rejected.
 * **Evaluation**: rolling origin; each year since 2015 is predicted by a model trained only on earlier years
-  (5,819 bouts). Every feature group is tested by adding or removing it; only groups that improve the backtest are
-  used.
+  (5,819 bouts). `backtest()` also returns every test bout's probabilities, and a change is adopted only when a
+  **paired bootstrap** of the per-bout outcome log loss (2,000 resamples) gives a 95% interval that excludes zero,
+  or when it fixes a bug. Winner accuracy differences of a few tenths of a point are noise: the production model
+  scores 62.4%, 62.5% and 62.2% with tree seed 7, seed 11 and three seeds averaged.
 
-| Experiment (5,819 test bouts) | Winner | Winner, debut fights (1,162) | Outcome log loss | Adopted |
-|---|---|---|---|---|
-| v2 model (home, fight time, cardio, rank, rematch, weight move, form) | 62.4% | 60.8% | 1.6155 | yes |
-| + opponent-adjusted striking / takedown rates | 62.4% | - | 1.6154 (winner log loss worse) | no |
-| + Glicko rating and rating uncertainty | 62.1% | - | 1.6184 | no |
-| + pre-UFC record (all fights) | 62.6% | 62.7% | 1.6121 (winner log loss worse) | no |
-| **+ pre-UFC record (first 3 UFC fights only)** | **62.7%** | **63.4%** | **1.6130** | **yes** |
-| + venue (Apex, altitude) | no improvement | - | - | no |
+v3 experiments (5,819 test bouts, 2015-2026; Δ = paired-bootstrap change in outcome log loss against the row above):
 
-* **Limits**: the method and round are much harder than the winner (exact winner + method about 33%, round about
-  48% of finishes when the method is right). Picks are statistical estimates, not betting advice.
+| Step | Winner | Winner log loss | Outcome log loss | Exact | Method if winner right | Round (finishes) | Debut fights | Δ outcome log loss (95% interval) | Adopted |
+|---|---|---|---|---|---|---|---|---|---|
+| v2 as published | 62.7% | 0.6466 | 1.6130 | 32.6% | 52.7% | 47.7% | 63.4% | - | - |
+| Missing-data leak removed | 62.0% | 0.6518 | 1.6158 | 32.3% | 52.8% | 47.3% | 61.5% | +0.0028 (-0.0028 to +0.0083) | yes (bug fix) |
+| + regularised trees, round prior | 62.3% | 0.6508 | 1.6047 | 33.2% | 53.4% | 49.3% | 62.0% | -0.0111 (-0.0163 to -0.0060) | yes |
+| + career statistics (stats2) | 62.3% | 0.6500 | 1.5986 | 33.3% | 53.7% | 49.2% | 62.0% | -0.0061 (-0.0099 to -0.0023) | yes |
+| **+ 30% logistic regression blend** | **62.4%** | **0.6480** | **1.5953** | **33.6%** | **53.8%** | **49.4%** | **61.0%** | -0.0033 (-0.0058 to -0.0007) | **yes** |
+| + short-notice replacement | 62.4% | 0.6476 | 1.5953 | 33.7% | 53.9% | 49.4% | 61.4% | 0.0000 (-0.0009 to +0.0009) | no |
+| production model, 3 seeds averaged | 62.2% | 0.6478 | 1.5950 | 33.6% | 53.8% | 49.4% | 60.5% | - | no (same as 1 seed) |
+
+* **The leak check**: on the 240 test bouts where exactly one fighter has no reach / height / stance on record, the v2
+  model was right 76.7% of the time (94.2% before 2026, but 44.0% on the 84 bouts of 2026, when the missing fighters
+  are new signings rather than early exits); now 61.3%, close to the overall rate. The 2026 winner log loss fell from
+  0.7025 to 0.6315. The headline accuracy is lower because the old figure was partly the leak.
+* **Round**: given the true finish method, the prior picks the right round 49.3% of the time (log loss 1.064)
+  against 47.3% (1.100) for the learned model.
+* **Short-notice replacements** (from the `withdrawals` table since 2019: 331 bouts, replacement won 33.5%): the
+  feature improves those bouts (winner 65.6% to 68.3%, the replacement's average win probability 44.2% to 41.8%)
+  but not the whole backtest (with 3 seeds averaged either: -0.0003, -0.0010 to +0.0004), so it is left out
+  (`EXCLUDED_GROUPS`). Live, the code also flags bouts first seen
+  less than 21 days before an already-announced event.
+* Earlier v2 tests (opponent-adjusted rates, Glicko, venue) did not help and stay excluded.
+* **Limits**: the method and round are much harder than the winner (exact winner + method about 34%, round about
+  49% of finishes). Winner accuracy from UFC statistics alone tops out around 62-63%. Picks are statistical
+  estimates, not betting advice.

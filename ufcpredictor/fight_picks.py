@@ -5,15 +5,23 @@ A separate model from the headliner predictor. For a bout between fighters A and
     A by KO/TKO | A by submission | A by decision | B by KO/TKO | B by submission | B by decision
 
 (draws / no contests / DQs, ~1.5% of bouts, are left out) and, for finishes, the round. Every feature is
-point-in-time - computed only from each fighter's UFC bouts *before* the fight (FighterHistory.state_at):
-Elo, record, streaks, finishing / being-finished history, striking and grappling rates, age, reach, height,
-stance, layoff and experience, plus 3 vs 5 rounds, title fight, division and women's bout.
+point-in-time - computed only from each fighter's UFC bouts *before* the fight (FighterHistory.state_at and the
+sequential CareerStats / Ratings passes): Elo, record, streaks, finishing / being-finished history, striking and
+grappling rates, control time, strike targets and positions, knockdowns / submission attempts absorbed, age, reach,
+height, stance, layoff and experience, short-notice replacements, plus 3 vs 5 rounds, title fight, division and
+women's bout.
 
-* Outcome model: gradient-boosted trees (LightGBM, multiclass) on both orientations of every bout (A/B swapped),
-  predictions averaged over both orientations so the pick never depends on which corner a fighter is listed in.
-* Round model: P(round | finish method, bout) - multiclass over rounds 1-5, renormalised to the scheduled rounds.
+* Missing physical data (reach / height / stance / age / home country) is imputed neutrally - weight-class median
+  from the training data, orthodox, median age, not at home - so that "not on record" carries no signal (UFCStats
+  only fills these in for fighters who stay around, which used to leak the result into the backtest).
+* Outcome model: regularised gradient-boosted trees (LightGBM, multiclass) blended 70/30 with a multinomial
+  logistic regression, both trained on both orientations of every bout (A/B swapped) and averaged over both
+  orientations when predicting, so the pick never depends on which corner a fighter is listed in.
+* Round: the empirical P(round | finish method, scheduled rounds) of the last 10 years of training data (a learned
+  round model scored worse than this prior).
 * Honest evaluation: rolling-origin backtest - each year from 2015 is predicted by models trained only on earlier
-  years - against two baselines (higher pre-fight Elo; the historical outcome mix).
+  years - against two baselines (higher pre-fight Elo; the historical outcome mix). ``backtest`` also returns the
+  per-bout probabilities (``_bouts``) so feature groups can be compared with ``paired_bootstrap``.
 
 These are statistical estimates from public fight data, not inside information or betting advice.
 """
@@ -52,7 +60,13 @@ EXTRA_SIDE = ["home", "region_home", "rank", "is_champ", "avg_fight_min", "dista
               "adj_strike_off", "adj_strike_def", "adj_td_off", "adj_td_def", "glicko", "glicko_rd",
               "pre_ufc_fights", "pre_ufc_win_rate", "pre_ufc_finish_rate", "pre_ufc_ko_rate", "pre_ufc_sub_rate",
               "pre_ufc_streak", "pro_fights"]
-SIDE_COLS = BASE_SIDE + EXTRA_SIDE
+# career statistics from bout_stats / bout_round_stats (CareerStats, point-in-time)
+STATS2 = ["ctrl15", "octrl15", "ctrl_share", "head_share", "body_share", "leg_share", "dist_share", "ground_share",
+          "clinch_share", "head_abs_pm", "ground_abs_pm", "kd_abs_rate", "sub_abs15", "rev15", "tot_diff_pm", "r1_share",
+          "ko_loss_rate", "sub_loss_rate", "dec_loss_rate", "r1_fin_win_rate", "r1_fin_loss_rate", "avg_fin_round",
+          "last_res", "last_ko_loss", "ko_loss_last3", "dwcs"]
+REPL_SIDE = ["repl", "repl_days"]       # short-notice replacement (Replacements)
+SIDE_COLS = BASE_SIDE + EXTRA_SIDE + STATS2 + REPL_SIDE
 EXTRA_CONTEXT = ["apex", "altitude_m", "glicko_win_prob"]
 
 # feature groups that can be switched off (tested one by one in the backtest)
@@ -64,16 +78,20 @@ GROUPS: dict[str, list[str]] = {
     "glicko": ["glicko", "glicko_rd", "glicko_win_prob"],
     "pre_ufc": ["pre_ufc_fights", "pre_ufc_win_rate", "pre_ufc_finish_rate", "pre_ufc_ko_rate", "pre_ufc_sub_rate",
                 "pre_ufc_streak", "pro_fights"],
+    "stats2": STATS2,
+    "replacement": REPL_SIDE,
 }
-# groups left out of the production model. Backtest 2015-2026 (5,819 bouts), leave-one-group-out: every group helped
-# except venue (UFC Apex / altitude), which made the picks slightly worse. With the rest: winner 62.4% (was 62.0%),
-# exact winner+method 32.9%, method 52.8%, round 47.2%, outcome log loss 1.6155 (was 1.6195).
-EXCLUDED_GROUPS: tuple[str, ...] = ("venue", "adjusted", "glicko")
+# groups left out of the production model (backtest 2015-2026, 5,819 bouts; see docs/METHODOLOGY.md section 11).
+# A group is adopted only when a paired bootstrap of the per-bout outcome log loss excludes zero. venue, adjusted and
+# glicko did not help in the v2 tests. stats2 (v3): -0.0061 (95% interval -0.0099 to -0.0023), adopted. replacement
+# (v3): 0.0000 (-0.0009 to +0.0009) overall - better on the 331 replacement bouts, but the data only start in 2019 -
+# so it stays out.
+EXCLUDED_GROUPS: tuple[str, ...] = ("venue", "adjusted", "glicko", "replacement")
 PRE_UFC_MAX_UFC_FIGHTS = 4      # pre-UFC record used for a fighter's first 3 UFC fights
 
 
 def feature_signature() -> str:
-    return "v2:" + ",".join(sorted(set(GROUPS) - set(EXCLUDED_GROUPS)))
+    return "v3:" + ",".join(sorted(set(GROUPS) - set(EXCLUDED_GROUPS)))
 
 
 def group_columns(groups) -> set[str]:
@@ -275,6 +293,243 @@ class Ratings:
         return self._features({**s_, "rd_now": self._rd_at(s_, when)})
 
 
+class CareerStats:
+    """Point-in-time career statistics from ``bout_stats`` / ``bout_round_stats`` (feature group "stats2").
+
+    One sequential pass over every fighter's UFC bouts (oldest first). Per bout the fighter's totals *before* it are
+    kept (``before(fighter, bout_id)``); per fighter the totals after the last bout (``live(fighter, when)``):
+
+    * control time for / against per 15 min and control share;
+    * strike targets (head / body / leg) and positions (distance / clinch / ground) as shares of significant strikes
+      landed, head and ground strikes absorbed per minute, total-strike differential per minute, reversals per 15 min,
+      share of significant strikes landed in round 1;
+    * knockdowns absorbed per fight, submission attempts absorbed per 15 min;
+    * KO-loss, submission-loss and decision-loss rates, round-1 finish rates (won / lost), average finishing round;
+    * last result, KO loss in the last fight, KO losses in the last 3 fights;
+    * Dana White's Contender Series graduate (appeared on DWCS before the bout).
+    Rates over minutes only use bouts with fight statistics; rates per fight use every bout.
+    """
+    INC = ("n", "t", "ctrl", "octrl", "sig", "head", "body", "leg", "dist", "clinch", "ground", "ohead", "oground",
+           "okd", "osub", "rev", "tot", "otot", "sig_r1", "r1sig", "ko_loss", "sub_loss", "dec_loss", "r1_fin_win",
+           "r1_fin_loss", "fin_any", "fin_round_sum")
+
+    def __init__(self, ctx):
+        import bisect
+
+        self._bisect = bisect
+        b = ctx.history.bouts
+        cols = ["bout_id", "date", "bout_order", "winner_id", "result", "method", "round", "total_time_sec"]
+        L = pd.concat([b[cols + ["fighter1_id", "fighter2_id"]].rename(columns={"fighter1_id": "fighter_id", "fighter2_id": "opp_id"}),
+                       b[cols + ["fighter2_id", "fighter1_id"]].rename(columns={"fighter2_id": "fighter_id", "fighter1_id": "opp_id"})],
+                      ignore_index=True)
+        L = L[L["fighter_id"].notna()].copy()
+        scols = ["kd", "sig_landed", "total_landed", "sub_att", "rev", "ctrl_sec", "head_landed", "body_landed",
+                 "leg_landed", "distance_landed", "clinch_landed", "ground_landed"]
+        st = self._read(f"SELECT bout_id, fighter_id, {', '.join(scols)} FROM bout_stats",
+                        ["bout_id", "fighter_id"] + scols)
+        r1 = self._read("SELECT bout_id, fighter_id, sig_landed AS r1_sig FROM bout_round_stats WHERE round = 1",
+                        ["bout_id", "fighter_id", "r1_sig"])
+        L = L.merge(st, on=["bout_id", "fighter_id"], how="left")
+        L = L.merge(st.rename(columns={"fighter_id": "opp_id", **{c: "o_" + c for c in scols}}), on=["bout_id", "opp_id"], how="left")
+        L = L.merge(r1, on=["bout_id", "fighter_id"], how="left")
+        L = L.sort_values(["fighter_id", "date", "bout_order"], ascending=[True, True, False], kind="mergesort").reset_index(drop=True)
+        decisive = L["result"].eq("win")
+        won = decisive & L["winner_id"].eq(L["fighter_id"])
+        lost = decisive & ~L["winner_id"].eq(L["fighter_id"])
+        fin = L["method"].isin(["KO/TKO", "SUB"])
+        has = (L["sig_landed"].notna() & L["o_sig_landed"].notna() & L["total_time_sec"].notna()).to_numpy()
+        has_r1 = has & L["r1_sig"].notna().to_numpy()
+
+        def v(col, mask=has):
+            return np.where(mask, L[col].fillna(0).to_numpy(dtype=float), 0.0)
+
+        inc = {"n": np.ones(len(L)), "t": v("total_time_sec") / 60, "ctrl": v("ctrl_sec"), "octrl": v("o_ctrl_sec"),
+               "sig": v("sig_landed"), "head": v("head_landed"), "body": v("body_landed"), "leg": v("leg_landed"),
+               "dist": v("distance_landed"), "clinch": v("clinch_landed"), "ground": v("ground_landed"),
+               "ohead": v("o_head_landed"), "oground": v("o_ground_landed"), "okd": v("o_kd"), "osub": v("o_sub_att"),
+               "rev": v("rev"), "tot": v("total_landed"), "otot": v("o_total_landed"),
+               "sig_r1": v("sig_landed", has_r1), "r1sig": v("r1_sig", has_r1),
+               "ko_loss": (lost & L["method"].eq("KO/TKO")).to_numpy(dtype=float),
+               "sub_loss": (lost & L["method"].eq("SUB")).to_numpy(dtype=float),
+               "dec_loss": (lost & L["method"].astype(str).str.startswith("DEC")).to_numpy(dtype=float),
+               "r1_fin_win": (won & fin & L["round"].eq(1)).to_numpy(dtype=float),
+               "r1_fin_loss": (lost & fin & L["round"].eq(1)).to_numpy(dtype=float),
+               "fin_any": fin.to_numpy(dtype=float),
+               "fin_round_sum": np.where(fin, L["round"].fillna(0).to_numpy(dtype=float), 0.0)}
+        fid = L["fighter_id"].to_numpy(dtype=object)
+        g = pd.Series(fid)
+        post = {k: pd.Series(a).groupby(g, sort=False).cumsum().to_numpy() for k, a in inc.items()}
+        pre = {k: post[k] - inc[k] for k in inc}
+        res = np.where(won, 1.0, np.where(lost, -1.0, 0.0))
+        ko = pd.Series(inc["ko_loss"])
+        ko3_post = ko.groupby(g, sort=False).transform(lambda s: s.rolling(3, min_periods=1).sum()).to_numpy()
+        ko3_pre = ko.groupby(g, sort=False).transform(lambda s: s.shift(1).rolling(3, min_periods=1).sum()).to_numpy()
+        last_res_pre = pd.Series(res).groupby(g, sort=False).shift(1).to_numpy()
+        last_ko_pre = ko.groupby(g, sort=False).shift(1).to_numpy()
+        orig = self._read("SELECT fighter_id, MIN(date) AS d FROM fighter_origins WHERE origin LIKE 'dwcs%' GROUP BY fighter_id",
+                          ["fighter_id", "d"])
+        self.dwcs: dict[str, str] = dict(zip(orig["fighter_id"], orig["d"]))
+        dates = L["date"].to_numpy(dtype=object)
+        dw = np.array([float(self.dwcs.get(f, "9999") < d) for f, d in zip(fid, dates)])
+        pre_m = self._derive(pre, last_res_pre, last_ko_pre, ko3_pre, dw)
+        post_m = self._derive(post, res, inc["ko_loss"], ko3_post, dw)
+        bids = L["bout_id"].to_numpy(dtype=object)
+        self.pre = {(f, bid): pre_m[i] for i, (f, bid) in enumerate(zip(fid, bids))}
+        self.post: dict[str, tuple[list[str], np.ndarray]] = {}
+        for f, idx in pd.Series(np.arange(len(L))).groupby(g, sort=False):
+            ix = idx.to_numpy()
+            self.post[f] = (list(dates[ix]), post_m[ix])
+
+    @staticmethod
+    def _read(sql: str, cols: list[str]) -> pd.DataFrame:
+        try:
+            df = db.read_df(sql)
+        except Exception:
+            return pd.DataFrame(columns=cols)
+        return df if len(df.columns) else pd.DataFrame(columns=cols)
+
+    @staticmethod
+    def _derive(c: dict, last_res, last_ko, ko3, dwcs) -> np.ndarray:
+        """(n, len(STATS2)) feature matrix from cumulative totals."""
+        def pos(x):
+            return np.where(x > 0, x, np.nan)
+
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t, n, sig, sig_r1 = pos(c["t"]), pos(c["n"]), pos(c["sig"]), pos(c["sig_r1"])
+            ctrl_all = pos(c["ctrl"] + c["octrl"])
+            f = {"ctrl15": c["ctrl"] / 60 / t * 15, "octrl15": c["octrl"] / 60 / t * 15, "ctrl_share": c["ctrl"] / ctrl_all,
+                 "head_share": c["head"] / sig, "body_share": c["body"] / sig, "leg_share": c["leg"] / sig,
+                 "dist_share": c["dist"] / sig, "ground_share": c["ground"] / sig, "clinch_share": c["clinch"] / sig,
+                 "head_abs_pm": c["ohead"] / t, "ground_abs_pm": c["oground"] / t, "kd_abs_rate": c["okd"] / n,
+                 "sub_abs15": c["osub"] / t * 15, "rev15": c["rev"] / t * 15, "tot_diff_pm": (c["tot"] - c["otot"]) / t,
+                 "r1_share": c["r1sig"] / sig_r1, "ko_loss_rate": c["ko_loss"] / n, "sub_loss_rate": c["sub_loss"] / n,
+                 "dec_loss_rate": c["dec_loss"] / n, "r1_fin_win_rate": c["r1_fin_win"] / n,
+                 "r1_fin_loss_rate": c["r1_fin_loss"] / n, "avg_fin_round": c["fin_round_sum"] / pos(c["fin_any"]),
+                 "last_res": last_res, "last_ko_loss": last_ko, "ko_loss_last3": ko3, "dwcs": dwcs}
+        return np.column_stack([np.asarray(f[k], dtype=float) for k in STATS2])
+
+    def _empty(self, f, when) -> np.ndarray:
+        out = np.full(len(STATS2), np.nan)
+        out[STATS2.index("dwcs")] = float(bool(f) and self.dwcs.get(f, "9999") < when)
+        return out
+
+    def before(self, f, bout_id, when) -> np.ndarray:
+        v = self.pre.get((f, bout_id))
+        return v if v is not None else self._empty(f, when)
+
+    def live(self, f, when) -> np.ndarray:
+        p = self.post.get(f) if f else None
+        if p is None:
+            return self._empty(f, when)
+        i = self._bisect.bisect_left(p[0], when) - 1
+        if i < 0:
+            return self._empty(f, when)
+        out = p[1][i].copy()
+        out[STATS2.index("dwcs")] = float(self.dwcs.get(f, "9999") < when)
+        return out
+
+
+class Replacements:
+    """Short-notice replacements (feature group "replacement").
+
+    History: the ``withdrawals`` table (roster notes, since 2019) names the withdrawn fighter, the event and the
+    opponent who stayed on the card; on that event the stayed opponent's bout against someone else is a replacement
+    bout, the other fighter the replacement, the withdrawal's days before the event the notice. Only withdrawals up
+    to MAX_DAYS before the event count. Before the first withdrawal on record the feature is unknown (NaN).
+    Live (``live``): the same rule on the upcoming event's withdrawals; failing that, a bout first seen on an
+    already-announced card less than LATE_DAYS before the event, the replacement being the fighter whose earlier
+    pairing on that card is in the pick log.
+    """
+    MAX_DAYS = 45
+    LATE_DAYS = 21
+
+    def __init__(self, ctx):
+        from .ingest.normalize import normalize_name
+
+        self.norm = normalize_name
+        try:
+            w = db.query("SELECT event_id, fighter_id, opponent, days_before, event_date FROM withdrawals")
+        except Exception:
+            w = []
+        self.withdrawals: dict[str, list[dict]] = {}
+        for r in w:
+            self.withdrawals.setdefault(r["event_id"], []).append(r)
+        dates = [r["event_date"] for r in w if r["event_date"]]
+        self.start: str | None = min(dates) if dates else None
+        b = ctx.history.bouts
+        by_event: dict[str, list[tuple]] = {}
+        for r in b.itertuples(index=False):
+            by_event.setdefault(r.event_id, []).append((r.bout_id, r.fighter1_id, r.fighter2_id, r.fighter1_name, r.fighter2_name))
+        self.hist: dict[str, tuple[str, float]] = {}       # bout_id -> (replacement fighter_id, days of notice)
+        for eid, ws in self.withdrawals.items():
+            for bid, rep, days in self._match(ws, by_event.get(eid, [])):
+                self.hist.setdefault(bid, (rep, days))
+
+    def _match(self, ws: list[dict], bouts: list[tuple]):
+        """(bout key, replacement fighter_id, days) for each withdrawal whose stayed opponent is on the card."""
+        for r in ws:
+            if not isinstance(r.get("opponent"), str) or r.get("days_before") is None or r["days_before"] > self.MAX_DAYS:
+                continue
+            o = self.norm(r["opponent"])
+            hits = [x for x in bouts if o and o in (self.norm(x[3]), self.norm(x[4]))]
+            if len(hits) != 1:
+                continue
+            key, f1, f2, n1, _ = hits[0]
+            rep = f2 if self.norm(n1) == o else f1
+            if rep and rep != r["fighter_id"]:
+                yield key, rep, float(r["days_before"])
+
+    def before(self, bout_id, f, when) -> tuple[float, float]:
+        if self.start is None or when < self.start or not f:
+            return math.nan, math.nan
+        r = self.hist.get(bout_id)
+        return (1.0, r[1]) if r and r[0] == f else (0.0, math.nan)
+
+    def live(self, event: dict, card: list[dict]) -> list[tuple[str | None, float]]:
+        """Per card bout: (replacement fighter_id or None, days of notice)."""
+        when = event.get("date") or ""
+        rows = [(i, r["fighter1_id"], r["fighter2_id"], r["fighter1_name"], r["fighter2_name"]) for i, r in enumerate(card)]
+        out: list[tuple[str | None, float]] = [(None, math.nan)] * len(card)
+        for i, rep, days in self._match(self.withdrawals.get(event.get("event_id"), []), rows):
+            if out[i][0] is None:
+                out[i] = (rep, days)
+        # late additions to an already-announced card
+        try:
+            seen = db.query("SELECT fighter1_id, fighter2_id, first_seen_at FROM scheduled_bouts WHERE event_id=? "
+                            "AND first_seen_at IS NOT NULL", (event.get("event_id"),))
+            logged = db.query("SELECT fighter1_id, fighter2_id, made_at FROM pick_log WHERE event_id=? AND kind='first'",
+                              (event.get("event_id"),))
+        except Exception:
+            return out
+        def day(v) -> pd.Timestamp | None:
+            t = pd.to_datetime(str(v or "")[:10], errors="coerce", format="%Y-%m-%d")
+            return None if pd.isna(t) else t
+
+        seen_days = [day(s["first_seen_at"]) for s in seen]
+        known = [t for t in seen_days if t is not None]
+        event_day = day(when)
+        if not known or event_day is None:
+            return out
+        card_first = min(known)
+        for i, r in enumerate(card):
+            f1, f2 = r["fighter1_id"], r["fighter2_id"]
+            if out[i][0] is not None or not f1 or not f2:
+                continue
+            fs = [t for s, t in zip(seen, seen_days) if t is not None and {s["fighter1_id"], s["fighter2_id"]} == {f1, f2}]
+            if not fs:
+                continue
+            first = min(fs)
+            days = float((event_day - first).days)
+            if days >= self.LATE_DAYS or (first - card_first).days < 7:
+                continue
+            # the fighter who was already booked on this card against someone else stayed; the other replaced
+            stayed = {f for x in logged for f in (x["fighter1_id"], x["fighter2_id"])
+                      if {x["fighter1_id"], x["fighter2_id"]} != {f1, f2} and (x["made_at"] or "")[:10] < str(first.date())}
+            if (f1 in stayed) != (f2 in stayed):
+                out[i] = (f2 if f1 in stayed else f1, days)
+        return out
+
+
 _FEAT_IDX = {"adj_strike_off": 0, "adj_strike_def": 1, "adj_td_off": 2, "adj_td_def": 3, "glicko": 4, "glicko_rd": 5}
 
 
@@ -288,6 +543,20 @@ def _rating_cols(ratings: "Ratings | None", ids, when, bout_ids=None) -> list[di
             v = (math.nan, math.nan, math.nan, math.nan, 1500.0, Ratings.RD0)
         out.append({k: float(v[j]) for k, j in _FEAT_IDX.items()})
     return out
+
+
+def _attach_sequential(frame: pd.DataFrame, ids, when: str, ratings: "Ratings | None", career: "CareerStats | None",
+                       bout_ids=None) -> None:
+    """Add the sequential (rating / career-statistics) features to a side frame, in place. With ``bout_ids`` the
+    values before those bouts (training), otherwise the values after each fighter's last bout before ``when``."""
+    rc = pd.DataFrame(_rating_cols(ratings, ids, when, bout_ids))
+    for c in rc.columns:
+        frame[c] = rc[c].to_numpy()
+    if career is not None:
+        vals = np.vstack([career.before(f, bout_ids[i], when) if bout_ids is not None else career.live(f, when)
+                          for i, f in enumerate(ids)]) if len(ids) else np.zeros((0, len(STATS2)))
+        for j, c in enumerate(STATS2):
+            frame[c] = vals[:, j]
 
 
 def _side(st: pd.DataFrame, ids: list[str | None], when: str, phys: dict[str, dict], dob: dict[str, str],
@@ -427,6 +696,8 @@ def training_data(ctx, start: str = TRAIN_START) -> pd.DataFrame:
     phys, dob = _phys()
     extras = Extras(ctx)
     ratings = Ratings(ctx)
+    career = CareerStats(ctx)
+    repl = Replacements(ctx)
     city = {r["event_id"]: r["city"] for r in db.query("SELECT event_id, city FROM events")}
     parts = []
     for d, g in b.groupby("date", sort=True):
@@ -438,9 +709,10 @@ def training_data(ctx, start: str = TRAIN_START) -> pd.DataFrame:
         B = _side(st, f2, d, phys, dob, extras, f1, country, wcs)
         bids = list(g["bout_id"])
         for frame, ids_ in ((A, f1), (B, f2)):
-            rc = pd.DataFrame(_rating_cols(ratings, ids_, d, bids))
-            for c in rc.columns:
-                frame[c] = rc[c].to_numpy()
+            _attach_sequential(frame, ids_, d, ratings, career, bids)
+            rp = [repl.before(bid, f, d) for bid, f in zip(bids, ids_)]
+            frame["repl"] = [x[0] for x in rp]
+            frame["repl_days"] = [x[1] for x in rp]
         rounds = g["scheduled_rounds"].fillna(3).to_numpy()
         ctxr = [_context(w, r, t, wm, city.get(e), et, d, country) for w, r, t, wm, e, et in zip(
             g["weight_class"], rounds, g["is_title_bout"].fillna(0), g["is_womens"].fillna(0), g["event_id"], g["event_type"])]
@@ -483,12 +755,28 @@ def _feature_cols(X: pd.DataFrame) -> list[str]:
 
 
 # --------------------------------------------------------------------------- models
-def _lgbm(num_class: int, seed: int = 7):
+# Regularised trees: fewer, shallower trees, more data per leaf and stronger L2 than the v2 model (350 trees, 15
+# leaves, 60 per leaf, lambda 5), which over-fitted: backtest outcome log loss -0.0111 (95% interval -0.0163 to
+# -0.0060). The logistic blend added -0.0033 (-0.0058 to -0.0007) on top of the stats2 features.
+LGBM_PARAMS = dict(n_estimators=200, learning_rate=0.03, num_leaves=8, min_child_samples=120, subsample=0.8,
+                   subsample_freq=1, colsample_bytree=0.7, reg_lambda=20.0)
+LR_WEIGHT = 0.3          # outcome probabilities = 0.7 * trees + 0.3 * multinomial logistic regression
+LR_C = 0.01              # inverse L2 strength of the logistic regression (standardised features)
+LR_MIN_COVERAGE = 0.3    # the regression only uses columns known for at least 30% of the training rows
+SEEDS = (7,)             # tree seeds averaged (backtest(..., seeds=(7, 11, 13)) for experiments)
+ROUND_PRIOR_YEARS = 10   # round prior: finishes of the last 10 years before the training cutoff
+ROUND_PRIOR_ALPHA = 1.0  # Laplace smoothing per scheduled round
+# missing physical data and home: imputed so that "not on record" carries no signal
+IMPUTE_MEDIAN_BY_DIVISION = ("reach", "height")
+IMPUTE_MEDIAN = ("age",)
+IMPUTE_ZERO = ("southpaw", "home", "region_home")
+
+
+def _lgbm(num_class: int, seed: int = 7, params: dict | None = None):
     import lightgbm as lgb
 
-    return lgb.LGBMClassifier(objective="multiclass", num_class=num_class, n_estimators=350, learning_rate=0.03,
-                              num_leaves=15, min_child_samples=60, subsample=0.8, subsample_freq=1,
-                              colsample_bytree=0.7, reg_lambda=5.0, random_state=seed, verbose=-1, n_jobs=2)
+    p = {**LGBM_PARAMS, **(params or {})}
+    return lgb.LGBMClassifier(objective="multiclass", num_class=num_class, random_state=seed, verbose=-1, n_jobs=2, **p)
 
 
 def _full_proba(model, X: pd.DataFrame, k: int) -> np.ndarray:
@@ -501,40 +789,150 @@ def _full_proba(model, X: pd.DataFrame, k: int) -> np.ndarray:
     return out
 
 
-class FightPickModel:
-    """Outcome (6 classes, corner-symmetric) + round-given-finish models."""
+class Imputer:
+    """Neutral values for missing physical data, fitted on the training rows only: reach and height by the median of
+    the division (weight and men's / women's), age by the median, stance orthodox, home / region not at home. The
+    a_ - b_ differences are recomputed afterwards. Applied the same way when fitting and when predicting, so a fighter
+    without a reach on record is treated as a typical fighter of the division, not as a likely loser."""
 
-    def __init__(self, excluded_groups=None):
+    MIN_DIVISION_ROWS = 20
+
+    def fit(self, D: pd.DataFrame) -> "Imputer":
+        self.by_div: dict[str, dict[str, float]] = {}
+        self.median: dict[str, float] = {}
+        key = self._keys(D)
+        for c in IMPUTE_MEDIAN_BY_DIVISION + IMPUTE_MEDIAN:
+            if f"a_{c}" not in D:
+                continue
+            vals = pd.concat([pd.Series(D[f"a_{c}"].to_numpy(dtype=float), index=key),
+                              pd.Series(D[f"b_{c}"].to_numpy(dtype=float), index=key)])
+            g = vals.median()
+            self.median[c] = float(g) if not pd.isna(g) else math.nan
+            if c in IMPUTE_MEDIAN_BY_DIVISION:
+                med = vals.groupby(level=0).agg(["median", "count"])
+                self.by_div[c] = {str(k): float(r["median"]) for k, r in med.iterrows() if r["count"] >= self.MIN_DIVISION_ROWS}
+        return self
+
+    @staticmethod
+    def _keys(X: pd.DataFrame) -> list[str]:
+        w = X["weight_lbs"].to_numpy(dtype=float) if "weight_lbs" in X else np.full(len(X), np.nan)
+        wm = X["womens"].to_numpy(dtype=float) if "womens" in X else np.zeros(len(X))
+        return [f"{'?' if math.isnan(a) else int(a)}|{0 if math.isnan(b) else int(b)}" for a, b in zip(w, wm)]
+
+    def transform(self, X: pd.DataFrame) -> pd.DataFrame:
+        X = X.copy()
+        key = None
+        for c in IMPUTE_MEDIAN_BY_DIVISION + IMPUTE_MEDIAN + IMPUTE_ZERO:
+            if f"a_{c}" not in X or f"b_{c}" not in X:
+                continue
+            if c in IMPUTE_ZERO:
+                fill = np.zeros(len(X))
+            elif c in IMPUTE_MEDIAN_BY_DIVISION:
+                key = self._keys(X) if key is None else key
+                g = self.median.get(c, math.nan)
+                fill = np.array([self.by_div.get(c, {}).get(k, g) for k in key], dtype=float)
+            else:
+                fill = np.full(len(X), self.median.get(c, math.nan))
+            for s in "ab":
+                v = X[f"{s}_{c}"].to_numpy(dtype=float)
+                X[f"{s}_{c}"] = np.where(np.isnan(v), fill, v)
+            if f"d_{c}" in X:
+                X[f"d_{c}"] = X[f"a_{c}"].to_numpy(dtype=float) - X[f"b_{c}"].to_numpy(dtype=float)
+        return X
+
+
+class RoundPrior:
+    """P(round | finish method, scheduled rounds): the share of KO/TKO (or submission) finishes in each round over
+    the last ROUND_PRIOR_YEARS of training data, Laplace-smoothed. The learned round model it replaces scored worse
+    than this prior (the features carry no usable signal about the round)."""
+
+    def fit(self, D: pd.DataFrame) -> "RoundPrior":
+        last = str(D["date"].max())
+        lo = (pd.Timestamp(last) - pd.DateOffset(years=ROUND_PRIOR_YEARS)).strftime("%Y-%m-%d")
+        W = D[(D["date"] > lo) & (D["y"] % 3 != 2) & D["round"].between(1, 5)]
+        self.counts: dict[tuple[int, int], np.ndarray] = {}
+        for sub in (0, 1):
+            for five in (0, 1):
+                g = W[((W["y"] % 3 == 1) == bool(sub)) & ((W["five_rounds"] > 0) == bool(five))]
+                self.counts[(sub, five)] = np.bincount(g["round"].astype(int).to_numpy() - 1, minlength=5)[:5].astype(float)
+        self.window = (lo, last)
+        return self
+
+    def proba(self, method_sub: float, rounds) -> np.ndarray:
+        rounds = np.asarray(rounds, dtype=float)
+        out = np.zeros((len(rounds), 5))
+        for i, r in enumerate(rounds):
+            n = 5 if r >= 5 else int(min(max(r, 1), 5)) if not math.isnan(r) else 3
+            c = self.counts[(int(method_sub >= 0.5), int(n == 5))][:n] + ROUND_PRIOR_ALPHA
+            out[i, :n] = c / c.sum()
+        return out
+
+
+def _clean_matrix(X: pd.DataFrame) -> pd.DataFrame:
+    return X.replace([np.inf, -np.inf], np.nan).clip(-1e4, 1e4)
+
+
+class FightPickModel:
+    """Outcome (6 classes, corner-symmetric: trees blended with a logistic regression) + round prior.
+
+    ``params`` (tree settings), ``lr_weight``, ``seeds`` and ``impute`` can be changed for experiments; the defaults
+    are the production model."""
+
+    def __init__(self, excluded_groups=None, seeds=None, params: dict | None = None, lr_weight: float | None = None,
+                 impute: bool = True):
         self.excluded_groups = tuple(EXCLUDED_GROUPS if excluded_groups is None else excluded_groups)
+        self.seeds = tuple(SEEDS if seeds is None else seeds)
+        self.params = dict(params or {})
+        self.lr_weight = LR_WEIGHT if lr_weight is None else float(lr_weight)
+        self.impute = impute
+
+    def prep(self, X: pd.DataFrame) -> pd.DataFrame:
+        """The model's view of a design matrix: missing physical data imputed."""
+        return self.imputer.transform(X) if self.imputer is not None else X
 
     def fit(self, D: pd.DataFrame) -> "FightPickModel":
         drop = group_columns(self.excluded_groups)
         cols = [c for c in _feature_cols(D) if c not in drop]
         self.cols = cols
-        X = pd.concat([D[cols], _swap(D)[cols]], ignore_index=True)
+        self.imputer = Imputer().fit(D) if self.impute else None
+        Di = self.prep(D)
+        X = pd.concat([Di[cols], _swap(Di)[cols]], ignore_index=True)
         y = np.concatenate([D["y"].to_numpy(), np.array(SWAP)[D["y"].to_numpy()]])
-        self.outcome = _lgbm(6).fit(X, y)
-        fin = D[(D["y"] % 3 != 2) & D["round"].between(1, 5)]
-        Xr = pd.concat([fin[cols], _swap(fin)[cols]], ignore_index=True).copy()
-        Xr["method_sub"] = np.concatenate([(fin["y"] % 3 == 1).astype(float).to_numpy()] * 2)
-        yr = np.concatenate([fin["round"].astype(int).to_numpy() - 1] * 2)
-        self.round = _lgbm(5).fit(Xr, yr)
+        self.outcomes = [_lgbm(6, s, self.params).fit(X, y) for s in self.seeds]
+        self.lr = None
+        if self.lr_weight > 0 and len(np.unique(y)) == 6:
+            from sklearn.impute import SimpleImputer
+            from sklearn.linear_model import LogisticRegression
+            from sklearn.pipeline import make_pipeline
+            from sklearn.preprocessing import StandardScaler
+
+            Xc = _clean_matrix(X)
+            self.lr_cols = [c for c in cols if Xc[c].notna().mean() > LR_MIN_COVERAGE]
+            self.lr = make_pipeline(SimpleImputer(strategy="median"), StandardScaler(),
+                                    LogisticRegression(C=LR_C, max_iter=500)).fit(Xc[self.lr_cols], y)
+        self.rounds = RoundPrior().fit(D)
         self.n_train = int(len(D))
         return self
 
+    @property
+    def outcome(self):
+        """The first tree model (for callers that expect a single estimator)."""
+        return self.outcomes[0]
+
+    def _proba_one(self, Xi: pd.DataFrame) -> np.ndarray:
+        p = np.mean([_full_proba(m, Xi[self.cols], 6) for m in self.outcomes], axis=0)
+        if self.lr is not None:
+            p = (1 - self.lr_weight) * p + self.lr_weight * self.lr.predict_proba(_clean_matrix(Xi[self.lr_cols]))
+        return p
+
     def outcome_proba(self, X: pd.DataFrame) -> np.ndarray:
         """(n, 6) averaged over both corner orientations."""
-        p1 = _full_proba(self.outcome, X[self.cols], 6)
-        p2 = _full_proba(self.outcome, _swap(X)[self.cols], 6)[:, SWAP]
-        return (p1 + p2) / 2
+        Xi = self.prep(X)
+        return (self._proba_one(Xi) + self._proba_one(_swap(Xi))[:, SWAP]) / 2
 
     def round_proba(self, X: pd.DataFrame, method_sub: float, rounds: np.ndarray) -> np.ndarray:
-        """(n, 5) P(round | finish by the method), zero beyond the scheduled rounds, renormalised."""
-        Xr = X[self.cols].assign(method_sub=method_sub)
-        p = (_full_proba(self.round, Xr, 5) + _full_proba(self.round, _swap(X)[self.cols].assign(method_sub=method_sub), 5)) / 2
-        mask = np.arange(1, 6)[None, :] <= np.asarray(rounds)[:, None]
-        p = p * mask
-        return p / np.clip(p.sum(axis=1, keepdims=True), 1e-12, None)
+        """(n, 5) P(round | finish by the method, scheduled rounds), zero beyond the scheduled rounds."""
+        return self.rounds.proba(method_sub, rounds)
 
 
 # --------------------------------------------------------------------------- explanations
@@ -558,7 +956,19 @@ FACTORS: list[tuple[str, str, tuple[str, ...], tuple[str, str, str]]] = [
     ("takedowns", "Takedown offence", ("td15", "td_acc"), ("td15", "dec2", " takedowns / 15 min")),
     ("td_defence", "Takedown defence", ("td_def",), ("td_def", "pct", "")),
     ("cardio", "Cardio (late-round output)", ("late_output_ratio",), ("late_output_ratio", "pct", " of early-round pace")),
-    ("distance", "Goes the distance", ("dec_rate", "distance_rate", "avg_fight_min"), ("avg_fight_min", "dec1", " min average fight")),
+    ("distance", "Goes the distance", ("dec_rate", "distance_rate", "avg_fight_min", "dec_loss_rate"), ("avg_fight_min", "dec1", " min average fight")),
+    ("control", "Control time", ("ctrl15", "octrl15", "ctrl_share"), ("ctrl15", "dec1", " min control / 15 min")),
+    ("ko_durability", "Durability vs knockouts", ("ko_loss_rate", "kd_abs_rate", "ko_loss_last3", "last_ko_loss", "head_abs_pm"),
+     ("ko_loss_rate", "pct", " of fights lost by KO")),
+    ("sub_defence", "Submission defence", ("sub_loss_rate", "sub_abs15"), ("sub_loss_rate", "pct", " of fights lost by submission")),
+    ("strike_mix", "Where the strikes land", ("head_share", "body_share", "leg_share", "dist_share", "clinch_share",
+                                              "ground_share", "ground_abs_pm"), ("dist_share", "pct", " of strikes at distance")),
+    ("strike_diff", "Strike differential", ("tot_diff_pm", "rev15"), ("tot_diff_pm", "dec2", " strikes / min (landed minus absorbed)")),
+    ("fast_start", "Fast starts (round-1 finishes)", ("r1_fin_win_rate", "r1_fin_loss_rate", "r1_share", "avg_fin_round"),
+     ("r1_fin_win_rate", "pct", " of fights won in round 1")),
+    ("last_fight", "Last result", ("last_res",), ("last_res", "result", "")),
+    ("dwcs", "Contender Series graduate", ("dwcs",), ("dwcs", "yesno", "")),
+    ("replacement", "Short-notice replacement", ("repl", "repl_days"), ("repl", "notice", "")),
     ("age", "Age", ("age",), ("age", "dec1", " years")),
     ("reach", "Reach", ("reach",), ("reach", "int", " in")),
     ("height", "Height", ("height",), ("height", "int", " in")),
@@ -587,22 +997,37 @@ def _base(col: str) -> str | None:
     return None          # bout context (weight class, rounds, title...): the same for both fighters
 
 
-def _contributions(model, X: pd.DataFrame) -> np.ndarray:
-    """(n, n_features) contribution of each column to the log-odds that corner A wins (vs B), from LightGBM's
-    per-class SHAP values, linearised through the softmax: d log(P_A/P_B) = sum_c (p_c/P_side) * phi_c."""
-    est = model.outcome
-    raw = est.predict(X[model.cols], pred_contrib=True)
-    k = len(est.classes_)
-    n, nf = len(X), len(model.cols)
-    arr = np.stack(raw, axis=1) if isinstance(raw, list) else np.asarray(raw).reshape(n, k, nf + 1)
-    proba = est.predict_proba(X[model.cols])
-    out = np.zeros((n, nf))
-    cls = list(est.classes_)
+def _side_weights(proba: np.ndarray, cls: list[int]) -> np.ndarray:
+    """(n, k) weight of each class score in log(P_A / P_B), linearised through the softmax: p_c / P_side, signed."""
     pa = sum(proba[:, cls.index(c)] for c in (0, 1, 2) if c in cls)
     pb = sum(proba[:, cls.index(c)] for c in (3, 4, 5) if c in cls)
-    for j, c in enumerate(cls):
-        w = proba[:, j] / np.clip(pa if c < 3 else pb, 1e-9, None) * (1 if c < 3 else -1)
-        out += w[:, None] * arr[:, j, :nf]
+    return np.column_stack([proba[:, j] / np.clip(pa if c < 3 else pb, 1e-9, None) * (1 if c < 3 else -1)
+                            for j, c in enumerate(cls)])
+
+
+def _contributions(model, X: pd.DataFrame) -> np.ndarray:
+    """(n, n_features) contribution of each column to the log-odds that corner A wins (vs B): LightGBM's per-class
+    SHAP values (averaged over the seeds) and, for the logistic part of the blend, coefficient x standardised value,
+    each linearised through the softmax: d log(P_A/P_B) = sum_c (p_c/P_side) * phi_c."""
+    Xi = model.prep(X)
+    n, nf = len(X), len(model.cols)
+    trees = np.zeros((n, nf))
+    for est in model.outcomes:
+        raw = est.predict(Xi[model.cols], pred_contrib=True)
+        cls = [int(c) for c in est.classes_]
+        arr = np.stack(raw, axis=1) if isinstance(raw, list) else np.asarray(raw).reshape(n, len(cls), nf + 1)
+        w = _side_weights(est.predict_proba(Xi[model.cols]), cls)
+        trees += np.einsum("nk,nkf->nf", w, arr[:, :, :nf]) / len(model.outcomes)
+    if getattr(model, "lr", None) is None:
+        return trees
+    Xl = _clean_matrix(Xi[model.lr_cols])
+    z = model.lr[:-1].transform(Xl)                       # imputed + standardised
+    lr = model.lr[-1]
+    w = _side_weights(lr.predict_proba(z), [int(c) for c in lr.classes_])
+    lin = np.einsum("nk,kf->nf", w, lr.coef_) * z
+    out = (1 - model.lr_weight) * trees
+    idx = [model.cols.index(c) for c in model.lr_cols]
+    out[:, idx] += model.lr_weight * lin
     return out
 
 
@@ -627,6 +1052,10 @@ def _fmt(v: float, kind: str) -> str:
         return "champion" if v == 0 else ("unranked" if v > 15 else f"#{v:.0f}")
     if kind == "move":
         return "same division" if v == 0 else (f"up {v:.0f} lb" if v > 0 else f"down {-v:.0f} lb")
+    if kind == "result":
+        return "won last fight" if v > 0 else ("lost last fight" if v < 0 else "draw / no contest last time")
+    if kind == "yesno":
+        return "yes" if v >= 0.5 else "no"
     return f"{v}"
 
 
@@ -657,6 +1086,15 @@ def explain_picks(model, X: pd.DataFrame, A: pd.DataFrame, B: pd.DataFrame, name
                     w, l_ = F["win_streak"][i], F["loss_streak"][i]
                     return "—" if math.isnan(w) else (f"won {w:.0f} in a row" if w > 0 else f"lost {l_:.0f} in a row" if l_ > 0 else "no streak")
                 va, vb = stk(A), stk(B)
+            elif kind == "notice":
+                def notice(F):
+                    r, d = (float(F[c][i]) if c in F else math.nan for c in ("repl", "repl_days"))
+                    if math.isnan(r):
+                        return "—"
+                    if r < 0.5:
+                        return "original booking"
+                    return f"stepped in on {d:.0f} days' notice" if not math.isnan(d) else "stepped in on short notice"
+                va, vb = notice(A), notice(B)
             else:
                 va = _fmt(float(A[disp][i]), kind) if disp in A else "—"
                 vb = _fmt(float(B[disp][i]), kind) if disp in B else "—"
@@ -686,41 +1124,63 @@ def explain_picks(model, X: pd.DataFrame, A: pd.DataFrame, B: pd.DataFrame, name
 
 
 # --------------------------------------------------------------------------- evaluation
+PHYSICAL = ("reach", "height", "southpaw")
+
+
+def _missing_physical(D: pd.DataFrame, side: str) -> np.ndarray:
+    cols = [f"{side}_{c}" for c in PHYSICAL if f"{side}_{c}" in D]
+    return D[cols].isna().any(axis=1).to_numpy() if cols else np.zeros(len(D), dtype=bool)
+
+
 def backtest(D: pd.DataFrame, progress: Callable[[float, str], None] | None = None,
-             excluded_groups=None) -> dict[str, Any]:
-    """Rolling origin: each year from FIRST_TEST_YEAR predicted by a model trained on all earlier bouts."""
+             excluded_groups=None, seeds=None, make_model: Callable[[], Any] | None = None, min_train: int = 1000,
+             **model_kw) -> dict[str, Any]:
+    """Rolling origin: each year from FIRST_TEST_YEAR predicted by a model trained on all earlier bouts.
+
+    ``seeds`` (e.g. (7, 11, 13)) averages several tree seeds; ``make_model`` / ``model_kw`` build other model
+    variants for experiments. The result's ``_bouts`` (a DataFrame, left out of the stored / exported evaluation)
+    holds every test bout's outcome probabilities p0..p5 for ``paired_bootstrap``."""
     progress = progress or (lambda p, m: None)
     years = sorted({int(d[:4]) for d in D["date"] if int(d[:4]) >= FIRST_TEST_YEAR})
     recs = []
+    miss_a, miss_b = _missing_physical(D, "a"), _missing_physical(D, "b")
+    one_missing = pd.Series(miss_a != miss_b, index=D.index)
     for i, y in enumerate(years):
         tr = D[D["date"] < f"{y}-01-01"]
         te = D[D["date"].str.startswith(str(y))]
-        if len(tr) < 1000 or te.empty:
+        if len(tr) < min_train or te.empty:
             continue
-        m = FightPickModel(excluded_groups).fit(tr)
+        m = make_model() if make_model is not None else FightPickModel(excluded_groups, seeds=seeds, **model_kw)
+        m.fit(tr)
         P = m.outcome_proba(te)
         prior = np.bincount(np.concatenate([tr["y"], np.array(SWAP)[tr["y"]]]), minlength=6) / (2 * len(tr))
         sched = np.where(te["five_rounds"].to_numpy() > 0, 5.0, 3.0)
         r_ko = m.round_proba(te, 0.0, sched)        # batched: one call per method for the whole year
         r_sub = m.round_proba(te, 1.0, sched)
-        for j, (_, r) in enumerate(te.iterrows()):
+        for j, (ix, r) in enumerate(te.iterrows()):
             p = P[j]
             yv = int(r["y"])
             pa = p[:3].sum()
             pick_a = pa >= 0.5
             pick = int(np.argmax(p))
             # round pick (finishes only): most likely round of the most likely finish method of the pick
-            rnd_hit = None
+            rnd_hit = rnd_true = rnd_true_hit = None
             if yv % 3 != 2 and 1 <= r["round"] <= 5:
                 side = 0 if pick_a else 3
                 meth = side + int(np.argmax(p[side:side + 2]))
                 rp = (r_sub if meth % 3 == 1 else r_ko)[j]
                 rnd_hit = int(np.argmax(rp) + 1 == int(r["round"]))
-            recs.append({"year": y, "y": yv, "p_true": p[yv], "pa": pa, "a_won": yv < 3, "pick_a": pick_a,
+                rt = (r_sub if yv % 3 == 1 else r_ko)[j]          # given the true finish method
+                rnd_true = float(rt[int(r["round"]) - 1])
+                rnd_true_hit = int(np.argmax(rt) + 1 == int(r["round"]))
+            recs.append({"bout_id": r["bout_id"], "year": y, "y": yv, **{f"p{k}": float(p[k]) for k in range(6)},
+                         "p_true": p[yv], "pa": pa, "a_won": yv < 3, "pick_a": pick_a,
                          "pick": pick, "elo_a": r["elo_win_prob"], "prior_true": prior[yv],
                          "method_true": yv % 3, "method_pred_for_winner": int(np.argmax(p[(yv // 3) * 3:(yv // 3) * 3 + 3])),
-                         "round_hit": rnd_hit, "five": r["five_rounds"],
-                         "debut": bool(r["a_n_fights"] == 0 or r["b_n_fights"] == 0)})
+                         "round_hit": rnd_hit, "p_round_true_method": rnd_true,
+                         "round_hit_true_method": rnd_true_hit, "five": r["five_rounds"],
+                         "debut": bool(r["a_n_fights"] == 0 or r["b_n_fights"] == 0),
+                         "one_side_missing_physical": bool(one_missing[ix])})
         progress((i + 1) / len(years), f"Fight-pick backtest {y}")
     R = pd.DataFrame(recs)
     if R.empty:
@@ -738,6 +1198,7 @@ def backtest(D: pd.DataFrame, progress: Callable[[float, str], None] | None = No
     by_year = [{"year": int(y), "n": int(len(g)), "win_accuracy": float(g["win_hit"].mean()),
                 "elo_accuracy": float(g["elo_hit"].mean())} for y, g in R.groupby("year")]
     fin = R[R["round_hit"].notna()]
+    miss = R[R["one_side_missing_physical"]]
     out = {
         "available": True, "n_bouts": int(len(R)), "years": [int(R["year"].min()), int(R["year"].max())],
         "winner_accuracy": float(R["win_hit"].mean()),
@@ -747,17 +1208,58 @@ def backtest(D: pd.DataFrame, progress: Callable[[float, str], None] | None = No
         "debut_winner_log_loss": float(-np.log(np.clip(np.where(R.loc[R["debut"], "a_won"], R.loc[R["debut"], "pa"],
                                                               1 - R.loc[R["debut"], "pa"]), 1e-9, 1)).mean())
         if R["debut"].any() else None,
+        # leak check: exactly one fighter without reach / height / stance on record (should be near the overall rate)
+        "missing_physical_bouts": int(len(miss)),
+        "missing_physical_winner_accuracy": float(miss["win_hit"].mean()) if len(miss) else None,
         "elo_winner_accuracy": float(R["elo_hit"].mean()),
         "winner_log_loss": float(-np.mean(np.log(np.clip(np.where(R["a_won"], R["pa"], 1 - R["pa"]), 1e-6, 1)))),
         "exact_outcome_accuracy": float(R["exact_hit"].mean()),
         "method_accuracy_given_winner": float((R["method_pred_for_winner"] == R["method_true"]).mean()),
         "round_accuracy_finishes": float(fin["round_hit"].mean()) if len(fin) else None,
+        "round_accuracy_given_method": float(fin["round_hit_true_method"].mean()) if len(fin) else None,
+        "round_log_loss_given_method": float(-np.log(np.clip(fin["p_round_true_method"].astype(float), 1e-9, 1)).mean())
+        if len(fin) else None,
         "outcome_log_loss": float(-np.mean(np.log(np.clip(R["p_true"], 1e-6, 1)))),
         "baseline_outcome_log_loss": float(-np.mean(np.log(np.clip(R["prior_true"], 1e-6, 1)))),
         "baseline_most_common_outcome": "decision",
         "share_decisions": float((R["method_true"] == 2).mean()),
         "confidence_buckets": buckets, "by_year": by_year,
+        "_bouts": R[["bout_id", "year", "y", "p0", "p1", "p2", "p3", "p4", "p5", "round_hit", "p_round_true_method",
+                     "debut", "one_side_missing_physical"]].copy(),
     }
+    return out
+
+
+def public_evaluation(ev: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The evaluation without the private (underscore) keys such as the per-bout probabilities."""
+    return None if ev is None else {k: v for k, v in ev.items() if not str(k).startswith("_")}
+
+
+def paired_bootstrap(Ra: pd.DataFrame, Rb: pd.DataFrame, n_boot: int = 2000, seed: int = 0) -> dict[str, Any]:
+    """Paired bootstrap of B minus A over the test bouts both backtests share (``backtest(...)["_bouts"]``).
+
+    Returns {metric: (mean difference, 2.5th percentile, 97.5th percentile)} for winner accuracy ("d_win"), winner
+    log loss ("d_win_ll") and outcome log loss ("d_out_ll"), plus the number of bouts. A change is worth adopting
+    only when the interval of the log loss excludes zero (negative = B better)."""
+    pc = [f"p{k}" for k in range(6)]
+    m = Ra[["bout_id", "y"] + pc].merge(Rb[["bout_id"] + pc], on="bout_id", suffixes=("_a", "_b"))
+    y = m["y"].to_numpy(dtype=int)
+    a_won = y < 3
+
+    def parts(sfx):
+        P = m[[f"{c}{sfx}" for c in pc]].to_numpy(dtype=float)
+        pa = P[:, :3].sum(axis=1)
+        return (((pa >= 0.5) == a_won).astype(float), -np.log(np.clip(np.where(a_won, pa, 1 - pa), 1e-6, 1)),
+                -np.log(np.clip(P[np.arange(len(y)), y], 1e-6, 1)))
+
+    ha, la, oa = parts("_a")
+    hb, lb, ob = parts("_b")
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, len(m), (n_boot, len(m)))
+    out: dict[str, Any] = {"n": int(len(m))}
+    for name, d in (("d_win", hb - ha), ("d_win_ll", lb - la), ("d_out_ll", ob - oa)):
+        bs = d[idx].mean(axis=1)
+        out[name] = (float(d.mean()), float(np.percentile(bs, 2.5)), float(np.percentile(bs, 97.5)))
     return out
 
 
@@ -778,11 +1280,16 @@ def train(progress: Callable[[float, str], None] | None = None, with_backtest: b
     old = load()
     if not with_backtest and (old is None or old.get("feature_signature") != feature_signature()):
         with_backtest = True      # the features changed: the stored accuracy no longer describes this model
-    evaluation = backtest(D, lambda p, m: progress(0.1 + 0.7 * p, m)) if with_backtest else (old or {}).get("evaluation")
+    if with_backtest:
+        ev = backtest(D, lambda p, m: progress(0.1 + 0.7 * p, m))
+        evaluation, per_bout = public_evaluation(ev), ev.get("_bouts")
+    else:
+        evaluation, per_bout = (old or {}).get("evaluation"), (old or {}).get("backtest_bouts")
     progress(0.85, "Fitting the final fight-pick model")
     model = FightPickModel().fit(D)
-    bundle = {"model": model, "evaluation": evaluation, "trained_at": db.utcnow_iso(), "n_bouts": int(len(D)),
-              "data_until": str(D["date"].max()), "feature_signature": feature_signature()}
+    # the per-bout backtest probabilities stay in the model file (for paired comparisons), out of the exported JSON
+    bundle = {"model": model, "evaluation": evaluation, "backtest_bouts": per_bout, "trained_at": db.utcnow_iso(),
+              "n_bouts": int(len(D)), "data_until": str(D["date"].max()), "feature_signature": feature_signature()}
     get_settings().models_dir.mkdir(parents=True, exist_ok=True)
     joblib.dump(bundle, _path())
     progress(1.0, f"Fight-pick model trained on {len(D)} bouts")
@@ -836,6 +1343,34 @@ def _live_extras(ctx) -> Extras:
     return _EXTRAS[key]
 
 
+_SEQ: dict[int, tuple["CareerStats", "Replacements"]] = {}
+
+
+def _live_sequential(ctx) -> tuple["CareerStats", "Replacements"]:
+    key = id(ctx)
+    if key not in _SEQ:
+        _SEQ.clear()
+        _SEQ[key] = (CareerStats(ctx), Replacements(ctx))
+    return _SEQ[key]
+
+
+def bout_format(weight_class: str | None, f1: str | None, f2: str | None, is_main_event: bool,
+                champions: dict[str, dict[str, str | None]]) -> tuple[float, float]:
+    """(title fight, scheduled rounds) of an announced bout.
+
+    A title fight whenever the current undisputed or interim champion of the bout's division is in it (co-main
+    title fights included); 5 rounds for title fights and main events, otherwise 3. When the division is unknown
+    (catchweight, not stated) only a main event with a champion in it counts as a title fight."""
+    ids = {f for f in (f1, f2) if f}
+    if weight_class in champions:
+        holders = {v for v in (champions[weight_class].get("undisputed"), champions[weight_class].get("interim")) if v}
+        title = bool(ids & holders)
+    else:
+        holders = {v for d in champions.values() for v in (d.get("undisputed"), d.get("interim")) if v}
+        title = bool(ids & holders) and bool(is_main_event)
+    return float(title), 5.0 if (title or is_main_event) else 3.0
+
+
 def predict_card(event: dict) -> dict[str, Any]:
     """Picks for every announced bout of an upcoming event."""
     from .features.builder import FeatureContext   # noqa: F401
@@ -844,6 +1379,8 @@ def predict_card(event: dict) -> dict[str, Any]:
     bundle = load()
     if bundle is None:
         return {"available": False, "message": "The fight-pick model has not been trained yet."}
+    if bundle.get("feature_signature") != feature_signature():
+        return {"available": False, "message": "The fight-pick model is being retrained with new features."}
     model: FightPickModel = bundle["model"]
     card = _card(event["event_id"]) if event.get("event_id") else []
     if not card:
@@ -859,20 +1396,19 @@ def predict_card(event: dict) -> dict[str, Any]:
     A = _side(st, ids_a, when, phys, dob, extras, ids_b, event.get("country"), wcs)
     B = _side(st, ids_b, when, phys, dob, extras, ids_a, event.get("country"), wcs)
     ratings = _live_ratings(ctx)
+    career, repl = _live_sequential(ctx)
+    replacement = repl.live(event, card)
     for frame, ids_ in ((A, ids_a), (B, ids_b)):
-        rc = pd.DataFrame(_rating_cols(ratings, ids_, when))
-        for c in rc.columns:
-            frame[c] = rc[c].to_numpy()
-    champs = {}
+        _attach_sequential(frame, ids_, when, ratings, career)
+        frame["repl"] = [float(rp == f) if f else math.nan for f, (rp, _) in zip(ids_, replacement)]
+        frame["repl_days"] = [d if f and rp == f else math.nan for f, (rp, d) in zip(ids_, replacement)]
     try:
-        cs = ctx.champs.state_at(when, ctx.ranks.at(when))
-        champs = {v for d in cs.values() for v in (d.get("undisputed"), d.get("interim")) if v}
+        champs = ctx.champs.state_at(when, ctx.ranks.at(when))
     except Exception:
-        champs = set()
+        champs = {}
     rounds, ctx_rows = [], []
     for r in card:
-        title = float(bool(r["fighter1_id"] in champs or r["fighter2_id"] in champs) and bool(r["is_main_event"]))
-        rd = 5.0 if (r["is_main_event"] or title) else 3.0
+        title, rd = bout_format(r["weight_class"], r["fighter1_id"], r["fighter2_id"], bool(r["is_main_event"]), champs)
         rounds.append(rd)
         ctx_rows.append(_context(r["weight_class"], rd, title, float("Women" in (r["weight_class"] or "")),
                                  event.get("city"), event.get("event_type"), when, event.get("country")))
@@ -935,13 +1471,17 @@ def predict_card(event: dict) -> dict[str, Any]:
     return {"available": True, "event": {"event_id": event.get("event_id"), "name": event["name"], "date": event["date"]},
             "bouts": bouts, "model": {"trained_at": bundle["trained_at"], "n_bouts": bundle["n_bouts"],
                                       "data_until": bundle["data_until"]},
-            "evaluation": bundle.get("evaluation"), "disclaimer": DISCLAIMER,
-            "method": ("Gradient-boosted trees trained on every decisive UFC bout since 2005 with point-in-time "
-                       "features of both fighters (Elo, record, finishing and being-finished history, striking and "
-                       "grappling rates, recent form, late-round output, average fight time, official rank, age, reach, "
-                       "height, stance, layoff, home country / region, weight-class moves, previous wins over the "
-                       "opponent) and the bout context (3 or 5 rounds, title fight, division). The pick is the more likely winner; method and round are the most likely "
-                       "for that winner. Debuting fighters have no UFC history, so their picks are weaker.")}
+            "evaluation": public_evaluation(bundle.get("evaluation")), "disclaimer": DISCLAIMER,
+            "method": ("Gradient-boosted trees blended with a logistic regression, trained on every decisive UFC bout "
+                       "since 2005 with point-in-time features of both fighters (Elo, record, finishing and "
+                       "being-finished history, striking and grappling rates, control time, where the strikes land, "
+                       "knockdowns absorbed, recent form, late-round output, average fight time, official rank, age, "
+                       "reach, height, stance, layoff, home country / region, weight-class moves, previous wins over "
+                       "the opponent, short-notice replacements) and the bout context (3 or 5 rounds, title fight, "
+                       "division). Missing reach / height / stance count as typical for the division. The pick is the "
+                       "more likely winner; method and round are the most likely for that winner (the round from how "
+                       "often finishes by that method came in each round over the last 10 years). Debuting fighters "
+                       "have no UFC history, so their picks are weaker.")}
 
 
 def upcoming_picks() -> list[dict[str, Any]]:
@@ -960,4 +1500,5 @@ def upcoming_picks() -> list[dict[str, Any]]:
     return out
 
 
-__all__ = ["train", "load", "predict_card", "upcoming_picks", "backtest", "training_data", "DISCLAIMER", "json"]
+__all__ = ["train", "load", "predict_card", "upcoming_picks", "backtest", "paired_bootstrap", "training_data",
+           "bout_format", "DISCLAIMER", "json"]
