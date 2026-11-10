@@ -27,12 +27,34 @@ from . import wiki_parsers as W
 
 log = get_logger("sources.pre_ufc")
 
-PARSER_VERSION = "1"
-_HEADER = "{|\n!Res.\n!Record\n!Opponent\n!Method\n!Event\n!Date\n!Round\n!Time\n!Location\n!Notes\n"
+PARSER_VERSION = "2"
+# {{MMA record start}} opens the table and emits the header row; the first data row may follow without "|-"
+_HEADER = "{|\n!Res.\n!Record\n!Opponent\n!Method\n!Event\n!Date\n!Round\n!Time\n!Location\n!Notes\n|-\n"
 _START_RE = re.compile(r"\{\{\s*MMA record start[^}]*\}\}", re.I)
-_END_RE = re.compile(r"\{\{\s*(?:end|MMA record end)\s*\}\}", re.I)
+_BOX_START_RE = re.compile(r"\{\{\s*start box\s*\}\}", re.I)          # older articles: a bare table
+_END_RE = re.compile(r"\{\{\s*(?:end|end box|MMA record end)\s*\}\}", re.I)
 _SECTION_RE = re.compile(r"mixed martial arts record|mma record", re.I)
 _SKIP_RE = re.compile(r"amateur|exhibition|boxing|kickboxing|grappling|muay thai", re.I)
+_NUM_DATE_RE = re.compile(r"^\s*(\d{1,2})/(\d{1,2})/(\d{4})\s*$")
+
+
+def _date(cell) -> str | None:
+    d = W.cell_date(cell.raw)
+    if d:
+        return d
+    m = _NUM_DATE_RE.match(cell.text)           # old tables: 11/29/2008 (US order)
+    if m:
+        try:
+            return date(int(m.group(3)), int(m.group(1)), int(m.group(2))).isoformat()
+        except ValueError:
+            return None
+    return None
+
+
+def _columns(labels: list[str]) -> dict[str, int | None]:
+    labels = [lbl.split("/")[-1].strip().strip("'").lower() for lbl in labels]
+    return {name: next((i for i, lbl in enumerate(labels) if lbl.startswith(name)), None)
+            for name in ("res", "method", "event", "date")}
 
 
 def _result(text: str) -> str | None:
@@ -62,20 +84,26 @@ def parse_record(wikitext: str) -> list[dict[str, Any]]:
         path = " / ".join(sec.path)        # "Mixed martial arts record / Professional" is a sub-section
         if not _SECTION_RE.search(path) or _SKIP_RE.search(path):
             continue
-        body = _END_RE.sub("|}", _START_RE.sub(_HEADER, sec.body))
+        body = _END_RE.sub("|}", _BOX_START_RE.sub("{|", _START_RE.sub(_HEADER, sec.body)))
         for table in W.parse_tables(body):
             grid = W.table_grid(table)
-            labels = [lbl.split("/")[-1].strip() for lbl in grid.labels]
-            col = {name: next((i for i, lbl in enumerate(labels) if lbl.startswith(name)), None)
-                   for name in ("res", "method", "event", "date")}
+            rows = grid.rows
+            col = _columns(grid.labels)
             if col["res"] is None or col["date"] is None:
-                continue
-            for row in grid.rows:
+                # older articles write the header as an ordinary row of bold cells (Result | Date | ...)
+                for k, row in enumerate(rows[:4]):
+                    c2 = _columns([c.text if c else "" for c in row])
+                    if c2["res"] is not None and c2["date"] is not None:
+                        col, rows = c2, rows[k + 1:]
+                        break
+                else:
+                    continue
+            for row in rows:
                 cells = {k: row[i] if i is not None and i < len(row) else None for k, i in col.items()}
                 if cells["res"] is None or cells["date"] is None:
                     continue
                 res = _result(cells["res"].text)
-                d = W.cell_date(cells["date"].raw)
+                d = _date(cells["date"])
                 if res is None or d is None:
                     continue
                 out.append({"date": d, "result": res,
@@ -103,6 +131,15 @@ def summarise(rows: list[dict[str, Any]], before: str | None) -> dict[str, Any]:
             "dec_wins": sum(r["method"] == "DEC" for r in wins),
             "ko_losses": sum(r["method"] == "KO" for r in losses), "sub_losses": sum(r["method"] == "SUB" for r in losses),
             "streak": streak, "first_fight": rows[0]["date"] if rows else None}
+
+
+_UFC_EVENT_RE = re.compile(r"(?<!Road to )\bUFC\b|Ultimate Fighting Championship")
+
+
+def inconsistent(rows: list[dict[str, Any]], before: str | None) -> bool:
+    """A "pre-UFC" record that already lists UFC events was copied from another article or mis-dated: reject it.
+    (Road to UFC is a separate tournament, not a UFC event.)"""
+    return any(_UFC_EVENT_RE.search(r["event"] or "") for r in rows if before is None or r["date"] < before)
 
 
 # --------------------------------------------------------------------------- storage
@@ -187,7 +224,7 @@ def update(progress: Callable[[float, str], None] | None = None, max_minutes: fl
         for f, title, as_of, revid in revs:
             recs = parse_record(content[revid]["wikitext"]) if revid and revid in content else []
             s = summarise(recs, as_of)
-            has = bool(revid) and bool(recs)
+            has = bool(revid) and bool(recs) and s["n_fights"] > 0 and not inconsistent(recs, as_of)
             found += has
             rows.append({"fighter_id": f, "wiki_title": title, "as_of": as_of, "revid": revid,
                          "has_record": int(has), **{k: (v if has else None) for k, v in s.items()},

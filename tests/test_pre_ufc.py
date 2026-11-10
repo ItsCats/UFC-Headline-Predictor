@@ -101,3 +101,40 @@ def test_summary_counts_only_fights_before_the_debut():
 
 def test_article_without_a_record_table():
     assert P.parse_record("==Early life==\nNothing here.") == []
+
+
+def test_records_listing_ufc_fights_before_the_debut_are_rejected():
+    rows = P.parse_record(ARTICLE)
+    assert not P.inconsistent(rows, "2024-04-13")          # UFC 300 is the debut itself
+    assert P.inconsistent(rows, "2025-01-01")              # a "pre-UFC" record containing UFC 300
+    assert not P.inconsistent([{"date": "2024-05-18", "event": "Road to UFC Season 3: Episode 2"}], "2024-08-24")
+
+
+def test_old_table_layouts():
+    old = """==MMA record==
+{{start box}}
+|-
+|align="center"| '''Result'''
+|align="center"| '''Record'''
+|align="center"| '''Opponent'''
+|align="center"| '''Method'''
+|align="center"| '''Event'''
+|align="center"| '''Date'''
+|-
+|{{yes2}}Win
+|2-0
+|A
+|Submission (armbar)
+|CG 10
+|11/29/2008
+|-
+|{{yes2}}Win
+|1-0
+|B
+|KO
+|CG 9
+|06/01/2008
+{{end box}}
+"""
+    rows = P.parse_record(old)
+    assert [(r["date"], r["method"]) for r in rows] == [("2008-06-01", "KO"), ("2008-11-29", "SUB")]
