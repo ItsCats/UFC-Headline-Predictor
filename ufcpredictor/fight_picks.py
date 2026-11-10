@@ -43,10 +43,31 @@ DISCLAIMER = ("Fight picks are statistical estimates from past UFC fight data, n
               "advice. MMA is unpredictable: even the model's most confident picks lose regularly, and method and "
               "round calls are right far less often than the winner.")
 
-SIDE_COLS = ["elo", "n_fights", "win_rate", "win_streak", "loss_streak", "ko_rate", "sub_rate", "dec_rate",
+BASE_SIDE = ["elo", "n_fights", "win_rate", "win_streak", "loss_streak", "ko_rate", "sub_rate", "dec_rate",
              "finished_rate", "slpm", "sapm", "sig_acc", "sig_def", "td15", "td_acc", "td_def", "sub15", "kd_rate",
              "age", "reach", "height", "southpaw", "layoff", "tenure", "title_fights", "main_events", "wins_last5",
              "opp_elo_last5", "elo_peak"]
+EXTRA_SIDE = ["home", "region_home", "rank", "is_champ", "avg_fight_min", "distance_rate", "late_output_ratio",
+              "slpm_last3", "sapm_last3", "fights_2y", "h2h_wins", "weight_move"]
+SIDE_COLS = BASE_SIDE + EXTRA_SIDE
+EXTRA_CONTEXT = ["apex", "altitude_m"]
+
+# feature groups that can be switched off (tested one by one in the backtest)
+GROUPS: dict[str, list[str]] = {
+    "home": ["home", "region_home"], "fight_time": ["avg_fight_min", "distance_rate"], "cardio": ["late_output_ratio"],
+    "rank": ["rank", "is_champ"], "rematch": ["h2h_wins"], "weight_move": ["weight_move"],
+    "form": ["slpm_last3", "sapm_last3", "fights_2y"], "venue": ["apex", "altitude_m"],
+}
+# groups left out of the production model; all off until the backtest shows which ones help
+EXCLUDED_GROUPS: tuple[str, ...] = tuple(GROUPS)
+
+
+def group_columns(groups) -> set[str]:
+    cols: set[str] = set()
+    for g in groups:
+        for c in GROUPS[g]:
+            cols |= {c} if c in EXTRA_CONTEXT else {f"a_{c}", f"b_{c}", f"d_{c}"}
+    return cols
 
 
 # --------------------------------------------------------------------------- features
@@ -60,11 +81,94 @@ def _method_class(method: str | None) -> str | None:
     return None
 
 
-def _side(st: pd.DataFrame, ids: list[str | None], when: str, phys: dict[str, dict], dob: dict[str, str]) -> pd.DataFrame:
+class Extras:
+    """Point-in-time lookups for the extended features: home country / region, official rank, late-round output
+    (cardio), fights in the last 2 years, previous wins over this opponent."""
+
+    def __init__(self, ctx):
+        import bisect
+
+        from .ingest.normalize import country_region
+
+        self._bisect = bisect
+        self.region = country_region
+        self.ctx = ctx
+        self.nat = ctx.nat
+        fb = ctx.history.fb[["fighter_id", "date"]].sort_values("date")
+        self.dates = {f: g["date"].tolist() for f, g in fb.groupby("fighter_id")}
+        b = ctx.history.bouts.dropna(subset=["fighter1_id", "fighter2_id"])
+        self.h2h: dict[frozenset, list[tuple[str, str]]] = {}
+        for r in b.itertuples(index=False):
+            if isinstance(r.winner_id, str):
+                self.h2h.setdefault(frozenset((r.fighter1_id, r.fighter2_id)), []).append((r.date, r.winner_id))
+        # cardio: significant strikes per minute in rounds 3+ vs rounds 1-2, cumulative before each bout
+        rows = db.query("""SELECT s.fighter_id, s.round r, s.sig_landed sig, b.round final_round, b.time_sec, e.date
+                           FROM bout_round_stats s JOIN bouts b USING(bout_id) JOIN events e ON e.event_id = b.event_id
+                           WHERE s.sig_landed IS NOT NULL""") if self._has_rounds() else []
+        acc: dict[tuple[str, str], list[float]] = {}
+        for r in rows:
+            mins = 5.0 if r["r"] < (r["final_round"] or 0) else (r["time_sec"] or 300) / 60
+            k = acc.setdefault((r["fighter_id"], r["date"]), [0.0, 0.0, 0.0, 0.0])
+            if r["r"] <= 2:
+                k[0] += r["sig"]; k[1] += mins
+            else:
+                k[2] += r["sig"]; k[3] += mins
+        per: dict[str, list] = {}
+        for (f, d), v in acc.items():
+            per.setdefault(f, []).append((d, v))
+        self.cardio: dict[str, tuple[list[str], np.ndarray]] = {}
+        for f, lst in per.items():
+            lst.sort()
+            self.cardio[f] = ([d for d, _ in lst], np.cumsum(np.array([v for _, v in lst]), axis=0))
+
+    @staticmethod
+    def _has_rounds() -> bool:
+        try:
+            return db.query("SELECT COUNT(*) n FROM bout_round_stats")[0]["n"] > 0
+        except Exception:
+            return False
+
+    def fights_2y(self, f, when):
+        ds = self.dates.get(f)
+        if not ds:
+            return 0.0
+        lo = (pd.Timestamp(when) - pd.Timedelta(days=730)).strftime("%Y-%m-%d")
+        return float(self._bisect.bisect_left(ds, when) - self._bisect.bisect_left(ds, lo))
+
+    def late_ratio(self, f, when):
+        c = self.cardio.get(f)
+        if not c:
+            return math.nan
+        i = self._bisect.bisect_left(c[0], when) - 1
+        if i < 0:
+            return math.nan
+        es, em, ls, lm = c[1][i]
+        if em < 5 or lm < 5 or es <= 0:
+            return math.nan
+        return float((ls / lm) / (es / em))
+
+    def h2h_wins(self, f, opp, when):
+        if not f or not opp:
+            return 0.0
+        return float(sum(1 for d, w in self.h2h.get(frozenset((f, opp)), []) if d < when and w == f))
+
+    def rank(self, f, when):
+        snap = self.ctx.ranks.at(when)
+        if snap is None:
+            return math.nan, math.nan
+        v = snap.rank.get(f)
+        if v is None:
+            return 16.0, 0.0
+        return float(v[1]), float(v[1] == 0)
+
+
+def _side(st: pd.DataFrame, ids: list[str | None], when: str, phys: dict[str, dict], dob: dict[str, str],
+          extras: "Extras | None" = None, opp_ids: list[str | None] | None = None, event_country: str | None = None,
+          weight_classes: list[str | None] | None = None) -> pd.DataFrame:
     """Per-fighter point-in-time features (rows aligned with ``ids``; unknown / debuting fighters get NaNs)."""
     rows = []
     t = pd.Timestamp(when)
-    for f in ids:
+    for idx, f in enumerate(ids):
         s = st.loc[f] if f is not None and f in st.index else None
         p = phys.get(f) or {}
         r: dict[str, float] = {}
@@ -102,6 +206,30 @@ def _side(st: pd.DataFrame, ids: list[str | None], when: str, phys: dict[str, di
         r["reach"] = float(p["reach_in"]) if p.get("reach_in") else math.nan
         r["height"] = float(p["height_in"]) if p.get("height_in") else math.nan
         r["southpaw"] = 1.0 if (p.get("stance") or "").lower() == "southpaw" else (0.0 if p.get("stance") else math.nan)
+        # ---- extended features
+        for c in EXTRA_SIDE:
+            r.setdefault(c, math.nan)
+        if extras is not None:
+            nat = extras.nat.get(f) if f else None
+            if nat and event_country:
+                r["home"] = float(nat == event_country)
+                ra, rb = extras.region(nat), extras.region(event_country)
+                r["region_home"] = float(ra == rb) if ra and rb else math.nan
+            r["rank"], r["is_champ"] = extras.rank(f, when) if f else (math.nan, math.nan)
+            r["fights_2y"] = extras.fights_2y(f, when) if f else 0.0
+            r["late_output_ratio"] = extras.late_ratio(f, when) if f else math.nan
+            r["h2h_wins"] = extras.h2h_wins(f, (opp_ids or [None] * len(ids))[idx], when)
+        if s is not None:
+            n = float(s["n_fights"])
+            r["avg_fight_min"] = float(s["time_sec"]) / 60 / n if n and s["time_sec"] else math.nan
+            dec_losses = float(s["losses"]) - float(s["finished_losses"])
+            r["distance_rate"] = (float(s["dec_wins"]) + dec_losses + float(s["draws"])) / n if n else math.nan
+            r["slpm_last3"] = float(s["slpm_last3"]) if not pd.isna(s["slpm_last3"]) else math.nan
+            r["sapm_last3"] = float(s["sapm_last3"]) if not pd.isna(s["sapm_last3"]) else math.nan
+            if weight_classes is not None:
+                now_w = DIV_WEIGHT.get((weight_classes[idx] or "").replace("Women's ", ""))
+                last_w = DIV_WEIGHT.get((s["weight_class"] or "").replace("Women's ", "")) if isinstance(s["weight_class"], str) else None
+                r["weight_move"] = float(now_w - last_w) if now_w and last_w else math.nan
         rows.append(r)
     return pd.DataFrame(rows, columns=SIDE_COLS)
 
@@ -110,10 +238,15 @@ DIV_WEIGHT = {"Strawweight": 115, "Flyweight": 125, "Bantamweight": 135, "Feathe
               "Welterweight": 170, "Middleweight": 185, "Light Heavyweight": 205, "Heavyweight": 265}
 
 
-def _context(weight_class: str | None, rounds: float, title: float, womens: float) -> dict[str, float]:
+def _context(weight_class: str | None, rounds: float, title: float, womens: float, city: str | None = None,
+             event_type: str | None = None, when: str | None = None, country: str | None = None) -> dict[str, float]:
+    from .insights_deep import CITY_ELEVATION_M
+
     wc = (weight_class or "").replace("Women's ", "")
+    apex = float((city or "").strip().lower() == "las vegas" and event_type == "fight_night" and (when or "") >= "2020-06-01")
     return {"weight_lbs": float(DIV_WEIGHT.get(wc, math.nan)), "five_rounds": float(rounds == 5),
-            "title": float(title), "womens": float(womens)}
+            "title": float(title), "womens": float(womens), "apex": apex,
+            "altitude_m": float(CITY_ELEVATION_M.get((city, country), 0.0)) if city else math.nan}
 
 
 def pair_matrix(A: pd.DataFrame, B: pd.DataFrame, ctx_rows: list[dict]) -> pd.DataFrame:
@@ -146,15 +279,19 @@ def training_data(ctx, start: str = TRAIN_START) -> pd.DataFrame:
     b["mclass"] = b["method"].map(_method_class)
     b = b[(b["result"] == "win") & b["mclass"].notna() & b["winner_id"].notna()]
     phys, dob = _phys()
+    extras = Extras(ctx)
+    city = {r["event_id"]: r["city"] for r in db.query("SELECT event_id, city FROM events")}
     parts = []
     for d, g in b.groupby("date", sort=True):
         ids = list(pd.unique(pd.concat([g["fighter1_id"], g["fighter2_id"]])))
         st = ctx.history.state_at(d, ids)
-        A = _side(st, list(g["fighter1_id"]), d, phys, dob)
-        B = _side(st, list(g["fighter2_id"]), d, phys, dob)
+        f1, f2, wcs = list(g["fighter1_id"]), list(g["fighter2_id"]), list(g["weight_class"])
+        country = g["event_country"].iloc[0] if "event_country" in g and isinstance(g["event_country"].iloc[0], str) else None
+        A = _side(st, f1, d, phys, dob, extras, f2, country, wcs)
+        B = _side(st, f2, d, phys, dob, extras, f1, country, wcs)
         rounds = g["scheduled_rounds"].fillna(3).to_numpy()
-        ctxr = [_context(w, r, t, wm) for w, r, t, wm in zip(g["weight_class"], rounds, g["is_title_bout"].fillna(0),
-                                                              g["is_womens"].fillna(0))]
+        ctxr = [_context(w, r, t, wm, city.get(e), et, d, country) for w, r, t, wm, e, et in zip(
+            g["weight_class"], rounds, g["is_title_bout"].fillna(0), g["is_womens"].fillna(0), g["event_id"], g["event_type"])]
         X = pair_matrix(A, B, ctxr)
         a_won = (g["winner_id"].to_numpy() == g["fighter1_id"].to_numpy())
         y = [CLASSES.index(("A_" if w else "B_") + m) for w, m in zip(a_won, g["mclass"])]
@@ -171,11 +308,16 @@ def training_data(ctx, start: str = TRAIN_START) -> pd.DataFrame:
 def _swap(X: pd.DataFrame) -> pd.DataFrame:
     """The same bouts seen from the other corner (features mirrored)."""
     S = X.copy()
+    cols = set(X.columns)
     for c in SIDE_COLS:
-        S[f"a_{c}"], S[f"b_{c}"] = X[f"b_{c}"].to_numpy(), X[f"a_{c}"].to_numpy()
-        S[f"d_{c}"] = -X[f"d_{c}"].to_numpy()
-    S["a_ko_vs_b_chin"], S["b_ko_vs_a_chin"] = X["b_ko_vs_a_chin"].to_numpy(), X["a_ko_vs_b_chin"].to_numpy()
-    S["elo_win_prob"] = 1 - X["elo_win_prob"].to_numpy()
+        if f"a_{c}" in cols and f"b_{c}" in cols:
+            S[f"a_{c}"], S[f"b_{c}"] = X[f"b_{c}"].to_numpy(), X[f"a_{c}"].to_numpy()
+        if f"d_{c}" in cols:
+            S[f"d_{c}"] = -X[f"d_{c}"].to_numpy()
+    if "a_ko_vs_b_chin" in cols:
+        S["a_ko_vs_b_chin"], S["b_ko_vs_a_chin"] = X["b_ko_vs_a_chin"].to_numpy(), X["a_ko_vs_b_chin"].to_numpy()
+    if "elo_win_prob" in cols:
+        S["elo_win_prob"] = 1 - X["elo_win_prob"].to_numpy()
     return S
 
 
@@ -208,14 +350,18 @@ def _full_proba(model, X: pd.DataFrame, k: int) -> np.ndarray:
 class FightPickModel:
     """Outcome (6 classes, corner-symmetric) + round-given-finish models."""
 
+    def __init__(self, excluded_groups=None):
+        self.excluded_groups = tuple(EXCLUDED_GROUPS if excluded_groups is None else excluded_groups)
+
     def fit(self, D: pd.DataFrame) -> "FightPickModel":
-        cols = _feature_cols(D)
+        drop = group_columns(self.excluded_groups)
+        cols = [c for c in _feature_cols(D) if c not in drop]
         self.cols = cols
-        X = pd.concat([D[cols], _swap(D[cols])], ignore_index=True)
+        X = pd.concat([D[cols], _swap(D)[cols]], ignore_index=True)
         y = np.concatenate([D["y"].to_numpy(), np.array(SWAP)[D["y"].to_numpy()]])
         self.outcome = _lgbm(6).fit(X, y)
         fin = D[(D["y"] % 3 != 2) & D["round"].between(1, 5)]
-        Xr = pd.concat([fin[cols], _swap(fin[cols])], ignore_index=True)
+        Xr = pd.concat([fin[cols], _swap(fin)[cols]], ignore_index=True)
         Xr["method_sub"] = np.concatenate([(fin["y"] % 3 == 1).astype(float).to_numpy()] * 2)
         yr = np.concatenate([fin["round"].astype(int).to_numpy() - 1] * 2)
         self.round = _lgbm(5).fit(Xr, yr)
@@ -225,21 +371,22 @@ class FightPickModel:
     def outcome_proba(self, X: pd.DataFrame) -> np.ndarray:
         """(n, 6) averaged over both corner orientations."""
         p1 = _full_proba(self.outcome, X[self.cols], 6)
-        p2 = _full_proba(self.outcome, _swap(X[self.cols]), 6)[:, SWAP]
+        p2 = _full_proba(self.outcome, _swap(X)[self.cols], 6)[:, SWAP]
         return (p1 + p2) / 2
 
     def round_proba(self, X: pd.DataFrame, method_sub: float, rounds: np.ndarray) -> np.ndarray:
         """(n, 5) P(round | finish by the method), zero beyond the scheduled rounds, renormalised."""
         Xr = X[self.cols].copy()
         Xr["method_sub"] = method_sub
-        p = (_full_proba(self.round, Xr, 5) + _full_proba(self.round, _swap(X[self.cols]).assign(method_sub=method_sub), 5)) / 2
+        p = (_full_proba(self.round, Xr, 5) + _full_proba(self.round, _swap(X)[self.cols].assign(method_sub=method_sub), 5)) / 2
         mask = np.arange(1, 6)[None, :] <= np.asarray(rounds)[:, None]
         p = p * mask
         return p / np.clip(p.sum(axis=1, keepdims=True), 1e-12, None)
 
 
 # --------------------------------------------------------------------------- evaluation
-def backtest(D: pd.DataFrame, progress: Callable[[float, str], None] | None = None) -> dict[str, Any]:
+def backtest(D: pd.DataFrame, progress: Callable[[float, str], None] | None = None,
+             excluded_groups=None) -> dict[str, Any]:
     """Rolling origin: each year from FIRST_TEST_YEAR predicted by a model trained on all earlier bouts."""
     progress = progress or (lambda p, m: None)
     years = sorted({int(d[:4]) for d in D["date"] if int(d[:4]) >= FIRST_TEST_YEAR})
@@ -249,7 +396,7 @@ def backtest(D: pd.DataFrame, progress: Callable[[float, str], None] | None = No
         te = D[D["date"].str.startswith(str(y))]
         if len(tr) < 1000 or te.empty:
             continue
-        m = FightPickModel().fit(tr)
+        m = FightPickModel(excluded_groups).fit(tr)
         P = m.outcome_proba(te)
         prior = np.bincount(np.concatenate([tr["y"], np.array(SWAP)[tr["y"]]]), minlength=6) / (2 * len(tr))
         sched = np.where(te["five_rounds"].to_numpy() > 0, 5.0, 3.0)
@@ -361,6 +508,17 @@ def _card(event_id: str) -> list[dict]:
     return sorted(by_src[best], key=lambda r: r["bout_order"])
 
 
+_EXTRAS: dict[int, Extras] = {}
+
+
+def _live_extras(ctx) -> Extras:
+    key = id(ctx)
+    if key not in _EXTRAS:
+        _EXTRAS.clear()
+        _EXTRAS[key] = Extras(ctx)
+    return _EXTRAS[key]
+
+
 def predict_card(event: dict) -> dict[str, Any]:
     """Picks for every announced bout of an upcoming event."""
     from .features.builder import FeatureContext   # noqa: F401
@@ -379,8 +537,10 @@ def predict_card(event: dict) -> dict[str, Any]:
     ids_b = [r["fighter2_id"] for r in card]
     st = ctx.history.state_at(when, [f for f in ids_a + ids_b if f])
     phys, dob = _phys()
-    A = _side(st, ids_a, when, phys, dob)
-    B = _side(st, ids_b, when, phys, dob)
+    extras = _live_extras(ctx)
+    wcs = [r["weight_class"] for r in card]
+    A = _side(st, ids_a, when, phys, dob, extras, ids_b, event.get("country"), wcs)
+    B = _side(st, ids_b, when, phys, dob, extras, ids_a, event.get("country"), wcs)
     champs = {}
     try:
         cs = ctx.champs.state_at(when, ctx.ranks.at(when))
@@ -392,7 +552,8 @@ def predict_card(event: dict) -> dict[str, Any]:
         title = float(bool(r["fighter1_id"] in champs or r["fighter2_id"] in champs) and bool(r["is_main_event"]))
         rd = 5.0 if (r["is_main_event"] or title) else 3.0
         rounds.append(rd)
-        ctx_rows.append(_context(r["weight_class"], rd, title, float("Women" in (r["weight_class"] or ""))))
+        ctx_rows.append(_context(r["weight_class"], rd, title, float("Women" in (r["weight_class"] or "")),
+                                 event.get("city"), event.get("event_type"), when, event.get("country")))
     X = pair_matrix(A, B, ctx_rows)
     P = model.outcome_proba(X)
     R_ko = model.round_proba(X, 0.0, np.array(rounds))
