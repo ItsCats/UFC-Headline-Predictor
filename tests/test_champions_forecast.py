@@ -195,8 +195,11 @@ def test_tail_caps_wilson_and_monotone():
                   [0.01, 0.02, 0.03, 0.05, 0.07, 0.1]])
     out = CF._apply_tail(P, {2: 0.3, 3: u, 5: u, 7: u, 10: u}, exempt=np.array([False, False, True]))
     assert (np.diff(out, axis=1) >= 0).all() and (out[:2, 1:] <= max(u, 0.3) + 1e-12).all()
-    assert out[1, 0] <= out[1, 1] == 0.3                         # a 1-year value above the 2-year cap is lowered
-    assert np.allclose(out[2], P[2]) and np.allclose(out[0, :2], [0.1, 0.2])
+    assert out[1, 0] <= out[1, 1] < 0.3                          # a 1-year value above the 2-year cap is lowered
+    assert np.allclose(out[2], P[2]) and out[0, 0] == 0.1 and abs(out[0, 1] - 0.2) < 0.005
+    # soft cap: high values approach the cap without all landing on it, and keep their order
+    sc = CF._soft_cap(np.array([0.1, 0.3, 0.5, 0.9]), 0.36)
+    assert sc[0] == 0.1 and (np.diff(sc) > 0).all() and (sc < 0.36).all()
 
 
 def test_cap_divisions_keeps_fixed():

@@ -331,13 +331,22 @@ def _fit_tail_caps(past: dict[int, tuple[np.ndarray, np.ndarray]]) -> dict[int, 
     return caps
 
 
+def _soft_cap(p: np.ndarray, cap: float) -> np.ndarray:
+    """Values up to 60% of the cap are kept; above that they approach the cap smoothly instead of all sitting
+    exactly on it, so the ranking stays visible (monotone, never above the cap)."""
+    knee = 0.6 * cap
+    span = cap - knee
+    p = np.asarray(p, dtype=float)
+    return np.where(p <= knee, p, knee + span * (1 - np.exp(-(p - knee) / max(span, 1e-9))))
+
+
 def _apply_tail(P: np.ndarray, caps: dict[int, float], exempt: np.ndarray | None = None) -> np.ndarray:
     """Cap each horizon's column, then make every row monotone (no horizon above a later one). ``exempt`` rows
     (booked title fights, whose chance comes from the fight-pick model) are left unchanged."""
     out = np.array(P, dtype=float, copy=True)
     for j, k in enumerate(HORIZONS):
         if k in caps:
-            out[:, j] = np.minimum(out[:, j], caps[k])
+            out[:, j] = _soft_cap(out[:, j], caps[k])
     out = np.minimum.accumulate(out[:, ::-1], axis=1)[:, ::-1]
     if exempt is not None and exempt.any():
         out[exempt] = P[exempt]
@@ -668,7 +677,8 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
         for fid, b in booked.items():
             i = pos[fid]
             if b["years_until"] <= k:   # wins the booked fight, or (if not) the model's usual chance afterwards
-                pk[i] = b["p_win"] + (1 - b["p_win"]) * min(pk[i], tail_caps.get(k, 1.0))
+                pk[i] = b["p_win"] + (1 - b["p_win"]) * (float(_soft_cap(np.array([pk[i]]), tail_caps[k])[0])
+                                                          if k in tail_caps else pk[i])
                 fixed[i] = True
         # a division can only crown so many new champions: cap each division's total at its historical average
         # (fighters with a booked title fight keep their probability; the rest of the division shrinks)
