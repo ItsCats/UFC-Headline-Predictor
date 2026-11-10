@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 import numpy as np
+import pytest
 
 from ufcpredictor import db
 from ufcpredictor import fight_picks as F
@@ -57,8 +58,13 @@ def test_predict_card(tmp_db, monkeypatch, tmp_path):
     F._CACHE.clear()
     res = F.train(progress=lambda p, m: None, with_backtest=False)
     assert res["n_bouts"] > 0
-    fighters = [r["fighter_id"] for r in db.query("SELECT fighter_id FROM fighters LIMIT 4")]
     ev_date = (date.today() + timedelta(days=10)).isoformat()
+    c = _ctx()
+    champ = c.champs.state_at(ev_date, c.ranks.at(ev_date))["Lightweight"]["undisputed"]   # title bouts: lightweight
+    assert champ
+    fighters = [r["fighter_id"] for r in db.query("SELECT fighter_id FROM fighters WHERE fighter_id LIKE 'li%' "
+                                                  "ORDER BY fighter_id") if r["fighter_id"] != champ][:4]
+    lw_opp, lw_champ = fighters[3], champ
     with db.session() as conn:
         db.upsert_many(conn, "events", [{"event_id": "up1", "name": "UFC 999: A vs. B", "date": ev_date,
                                          "event_type": "numbered", "status": "scheduled", "source": "t", "retrieved_at": "x"}], ["event_id"])
@@ -66,13 +72,18 @@ def test_predict_card(tmp_db, monkeypatch, tmp_path):
             {"event_id": "up1", "source": "espn", "bout_order": 0, "is_main_event": 1, "fighter1_name": "A", "fighter2_name": "B",
              "fighter1_id": fighters[0], "fighter2_id": fighters[1], "weight_class": "Lightweight", "first_seen_at": "x", "last_seen_at": "2026-01-02"},
             {"event_id": "up1", "source": "espn", "bout_order": 1, "is_main_event": 0, "fighter1_name": "C", "fighter2_name": "New Guy",
-             "fighter1_id": fighters[2], "fighter2_id": None, "weight_class": "Lightweight", "first_seen_at": "x", "last_seen_at": "2026-01-02"}],
+             "fighter1_id": fighters[2], "fighter2_id": None, "weight_class": "Lightweight", "first_seen_at": "x", "last_seen_at": "2026-01-02"},
+            {"event_id": "up1", "source": "espn", "bout_order": 2, "is_main_event": 0, "fighter1_name": "D", "fighter2_name": "Champ",
+             "fighter1_id": lw_opp, "fighter2_id": lw_champ, "weight_class": "Lightweight", "first_seen_at": "x", "last_seen_at": "2026-01-02"}],
             ["event_id", "source", "fighter1_name", "fighter2_name"])
     from ufcpredictor import predict as PR
     monkeypatch.setattr(PR, "live_context", _ctx)
     card = F.predict_card(db.query("SELECT * FROM events WHERE event_id='up1'")[0])
-    assert card["available"] and len(card["bouts"]) == 2 and card["disclaimer"]
-    main, debut = card["bouts"]
+    assert card["available"] and len(card["bouts"]) == 3 and card["disclaimer"]
+    main, debut, title = card["bouts"]
+    # a champion defending the title outside the main event: still a 5-round title fight
+    assert title["title_fight"] and title["scheduled_rounds"] == 5
+    assert not any(str(k).startswith("_") for k in (card["evaluation"] or {}))
     assert main["scheduled_rounds"] == 5 and abs(sum(main["outcomes"].values()) - 1) < 1e-6
     assert main["pick"]["method"] in ("KO/TKO", "Submission", "Decision")
     assert (main["pick"]["round"] is None) == (main["pick"]["method"] == "Decision")
@@ -127,3 +138,163 @@ def test_pick_explanations_point_the_right_way(tmp_db):
     contrib = (c1 - c2) / 2
     contrib_sw = (c2 - c1) / 2
     assert np.allclose(contrib, -contrib_sw)
+    # the new stat features have readable labels
+    labels = {f[0]: f[1] for f in F.FACTORS}
+    assert labels["control"] == "Control time" and labels["ko_durability"] == "Durability vs knockouts"
+    assert labels["replacement"] == "Short-notice replacement"
+    assert all(F._BASE_TO_FACTOR.get(c) for c in F.STATS2 + F.REPL_SIDE)
+
+
+def test_missing_physical_data_carries_no_signal(tmp_db):
+    from .helpers import add_detail_stats
+
+    make_world(n_events=60)
+    add_detail_stats()
+    D = F.training_data(_ctx(), start="2000-01-01")
+    m = F.FightPickModel().fit(D)
+    imp = m.imputer
+    phys = ("reach", "height", "southpaw", "age", "home", "region_home")
+    X = D.head(40).reset_index(drop=True)
+    # a fighter without reach / height / stance / age on record is treated as a typical fighter of the division
+    gone = X.copy()
+    for c in phys:
+        gone[f"a_{c}"] = np.nan
+    filled = imp.transform(gone)
+    for c in phys:
+        assert filled[f"a_{c}"].notna().all()
+        assert np.allclose(filled[f"d_{c}"], filled[f"a_{c}"] - filled[f"b_{c}"])
+    key = f"{int(X['weight_lbs'][0])}|0"
+    assert filled["a_reach"][0] == imp.by_div["reach"].get(key, imp.median["reach"])
+    assert filled["a_southpaw"].eq(0).all() and filled["a_home"].eq(0).all()
+    # ... so "missing" and "typical for the division" give exactly the same prediction
+    typical = X.copy()
+    for c in phys:
+        typical[f"a_{c}"] = filled[f"a_{c}"]
+        typical[f"d_{c}"] = typical[f"a_{c}"] - typical[f"b_{c}"]
+    assert np.allclose(m.outcome_proba(gone), m.outcome_proba(typical))
+    # the medians come from the training rows only
+    early = D[D["date"] < D["date"].iloc[len(D) // 2]]
+    assert F.Imputer().fit(early).median["reach"] == np.nanmedian(np.concatenate([early["a_reach"], early["b_reach"]]))
+
+
+def test_title_fight_rule():
+    champs = {"Lightweight": {"undisputed": "champ", "interim": "interim"}, "Welterweight": {"undisputed": "ww", "interim": None}}
+    assert F.bout_format("Lightweight", "champ", "x", False, champs) == (1.0, 5.0)     # co-main title fight
+    assert F.bout_format("Lightweight", "y", "interim", False, champs) == (1.0, 5.0)   # interim title
+    assert F.bout_format("Lightweight", "x", "y", True, champs) == (0.0, 5.0)          # non-title main event
+    assert F.bout_format("Lightweight", "ww", "y", False, champs) == (0.0, 3.0)        # champion of another division
+    assert F.bout_format("Catch Weight", "champ", "y", False, champs) == (0.0, 3.0)
+    assert F.bout_format("Catch Weight", "champ", "y", True, champs) == (1.0, 5.0)
+    assert F.bout_format(None, "x", "y", False, {}) == (0.0, 3.0)
+
+
+def test_round_prior():
+    import pandas as pd
+
+    rows = []
+    # more than 10 years before the last bout: only round-3 KOs (ignored); recent: KOs mostly in round 1, subs round 2
+    rows += [{"date": "2005-06-01", "y": 0, "round": 3, "five_rounds": 0.0}] * 50
+    rows += [{"date": "2020-06-01", "y": 0, "round": 1, "five_rounds": 0.0}] * 60
+    rows += [{"date": "2021-06-01", "y": 3, "round": 2, "five_rounds": 0.0}] * 20
+    rows += [{"date": "2022-06-01", "y": 1, "round": 2, "five_rounds": 0.0}] * 30
+    rows += [{"date": "2022-06-01", "y": 2, "round": 3, "five_rounds": 0.0}] * 100      # decisions ignored
+    rows += [{"date": "2023-06-01", "y": 4, "round": 4, "five_rounds": 1.0}] * 10
+    pr = F.RoundPrior().fit(pd.DataFrame(rows))
+    ko = pr.proba(0.0, [3, 5])
+    sub = pr.proba(1.0, [3, 5])
+    assert np.allclose(ko.sum(axis=1), 1) and np.allclose(sub.sum(axis=1), 1)
+    assert np.all(ko[0, 3:] == 0)                                          # no rounds 4-5 in 3-round bouts
+    assert np.allclose(ko[0, :3], (np.array([60, 20, 0]) + 1) / 83)         # Laplace-smoothed shares
+    assert int(np.argmax(sub[0])) == 1 and int(np.argmax(sub[1])) == 3
+    assert np.allclose(ko[1], 1 / 5)                                        # no 5-round KOs: uniform
+    # the model's round_proba is this prior
+    m = F.FightPickModel()
+    m.rounds = pr
+    assert np.allclose(m.round_proba(None, 0.0, np.array([3.0, 5.0])), ko)
+
+
+def test_backtest_per_bout_probabilities_and_bootstrap(tmp_db, monkeypatch):
+    make_world(n_events=60)
+    D = F.training_data(_ctx(), start="2000-01-01")
+    years = sorted({d[:4] for d in D["date"]})
+    monkeypatch.setattr(F, "FIRST_TEST_YEAR", int(years[-1]))
+    ev = F.backtest(D, seeds=(7, 11), min_train=100)
+    assert ev["available"]
+    R = ev["_bouts"]
+    assert len(R) == ev["n_bouts"] and np.allclose(R[[f"p{k}" for k in range(6)]].sum(axis=1), 1)
+    assert "_bouts" not in F.public_evaluation(ev) and "missing_physical_bouts" in ev
+    same = F.paired_bootstrap(R, R, n_boot=200)
+    assert same["n"] == len(R) and all(same[k] == (0.0, 0.0, 0.0) for k in ("d_win", "d_win_ll", "d_out_ll"))
+    worse = R.copy()
+    worse[[f"p{k}" for k in range(6)]] = 1 / 6
+    d = F.paired_bootstrap(R, worse, n_boot=200)
+    assert d["d_out_ll"][0] == pytest.approx(np.log(6) + np.mean(np.log(R[[f"p{k}" for k in range(6)]].to_numpy()[np.arange(len(R)), R["y"]])))
+
+
+def test_career_stats_and_replacements_are_point_in_time(tmp_db):
+    from .helpers import add_detail_stats
+
+    w = make_world(n_events=40)
+    add_detail_stats()
+    ctx = _ctx()
+    cs = F.CareerStats(ctx)
+    b = ctx.history.bouts.sort_values(["date", "bout_order"], ascending=[True, False])
+    first = b.iloc[0]
+    v = cs.before(first["fighter1_id"], first["bout_id"], first["date"])
+    assert np.isnan(v[F.STATS2.index("ko_loss_rate")]) and np.isnan(v[F.STATS2.index("ctrl15")])
+    # after all bouts: KO-loss rate = KO losses / UFC fights, last result = the last bout's
+    f = ctx.history.fb["fighter_id"].value_counts().index[0]
+    mine = b[(b["fighter1_id"] == f) | (b["fighter2_id"] == f)]
+    ko_losses = ((mine["winner_id"] != f) & (mine["method"] == "KO/TKO")).sum()
+    live = cs.live(f, "2100-01-01")
+    assert abs(live[F.STATS2.index("ko_loss_rate")] - ko_losses / len(mine)) < 1e-9
+    assert live[F.STATS2.index("last_res")] == (1.0 if mine.iloc[-1]["winner_id"] == f else -1.0)
+    # the value before a bout equals the live value on that date (training and serving agree)
+    k = mine.iloc[-1]
+    assert np.allclose(cs.before(f, k["bout_id"], k["date"]), cs.live(f, k["date"]), equal_nan=True)
+    # replacements from the withdrawals table: the stayed opponent's new opponent replaced the withdrawn fighter
+    bt = w["bouts"][-5]
+    ev_date = next(e["date"] for e in w["events"] if e["event_id"] == bt["event_id"])
+    with db.session() as conn:
+        db.upsert_many(conn, "withdrawals", [{"event_id": bt["event_id"], "fighter_id": "someone_else",
+                                              "opponent": bt["fighter1_name"], "note_date": ev_date, "event_date": ev_date,
+                                              "days_before": 9}], ["event_id", "fighter_id", "note_date"])
+    D = F.training_data(_ctx(), start="2000-01-01")
+    row = D[D["bout_id"] == bt["bout_id"]].iloc[0]
+    assert row["b_repl"] == 1 and row["a_repl"] == 0 and row["b_repl_days"] == 9
+    assert D.loc[D["date"] < ev_date, "a_repl"].isna().all()                   # before the data starts: unknown
+    assert (D.loc[(D["date"] >= ev_date) & (D["bout_id"] != bt["bout_id"]), "a_repl"] == 0).all()
+
+
+def test_live_replacements(tmp_db):
+    from types import SimpleNamespace
+
+    import pandas as pd
+
+    ev_day = date(2030, 6, 1)
+
+    def iso(n):
+        return (ev_day - timedelta(days=n)).isoformat() + "T00:00:00Z"
+
+    card = [{"fighter1_id": "a", "fighter2_id": "b", "fighter1_name": "Alpha One", "fighter2_name": "Bravo Two",
+             "first_seen_at": iso(10)},
+            {"fighter1_id": "c", "fighter2_id": "e", "fighter1_name": "Charlie", "fighter2_name": "Echo", "first_seen_at": iso(10)},
+            {"fighter1_id": "g", "fighter2_id": "h", "fighter1_name": "Golf", "fighter2_name": "Hotel", "first_seen_at": iso(60)}]
+    with db.session() as conn:
+        db.upsert_many(conn, "events", [{"event_id": "up", "name": "UFC X", "date": ev_day.isoformat(), "status": "scheduled",
+                                         "source": "t"}], ["event_id"])
+        db.upsert_many(conn, "withdrawals", [{"event_id": "up", "fighter_id": "gone", "opponent": "Alpha One",
+                                              "note_date": iso(12)[:10], "event_date": ev_day.isoformat(), "days_before": 12}],
+                       ["event_id", "fighter_id", "note_date"])
+        db.upsert_many(conn, "scheduled_bouts", [{"event_id": "up", "source": "espn", "bout_order": i, "is_main_event": int(i == 0),
+                                                  "last_seen_at": iso(1), **r} for i, r in enumerate(card)],
+                       ["event_id", "source", "fighter1_name", "fighter2_name"])
+        # c was logged earlier on this card against someone else: c stayed, e stepped in
+        db.upsert_many(conn, "pick_log", [{"event_id": "up", "pair": "c|old", "kind": "first", "fighter1_id": "c",
+                                           "fighter2_id": "old", "made_at": iso(30)}], ["event_id", "pair", "kind"])
+    bouts = pd.DataFrame(columns=["event_id", "bout_id", "fighter1_id", "fighter2_id", "fighter1_name", "fighter2_name"])
+    R = F.Replacements(SimpleNamespace(history=SimpleNamespace(bouts=bouts)))
+    out = R.live({"event_id": "up", "date": ev_day.isoformat()}, card)
+    assert out[0] == ("b", 12.0)          # from the withdrawal note: Alpha One's opponent pulled out
+    assert out[1] == ("e", 10.0)          # a late addition to an announced card
+    assert out[2][0] is None              # booked two months out
