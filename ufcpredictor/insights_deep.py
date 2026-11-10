@@ -1787,9 +1787,16 @@ def judging(since_year: int | None = None, until_year: int | None = None, divisi
     return I._jsonable(out)
 
 
+def withdrawals(**kw) -> dict:
+    """When fighters pull out of booked bouts, and why (see ufcpredictor/withdrawals.py)."""
+    from . import withdrawals as W
+
+    return W.view(**kw)
+
+
 VIEWS: dict[str, Callable[..., dict]] = {
     "fighter_stats": fighter_stats, "geography": geography, "striking": striking, "grappling": grappling,
-    "rounds": rounds, "events": events, "physical": physical, "judging": judging,
+    "rounds": rounds, "events": events, "physical": physical, "judging": judging, "withdrawals": withdrawals,
 }
 
 __all__ = ["fighter_stats", "geography", "striking", "grappling", "rounds", "events", "physical", "judging",

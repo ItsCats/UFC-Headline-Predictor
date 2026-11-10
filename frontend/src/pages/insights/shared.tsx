@@ -1,6 +1,6 @@
 /** Shared filter controls and helpers for the Insights tabs. */
-import type { ReactNode } from "react";
-import { isStaticMode } from "../../api/client";
+import { useEffect, useState, type ReactNode } from "react";
+import { api, isStaticMode } from "../../api/client";
 import { DIVISIONS } from "../../lib/constants";
 import { Note, Warnings } from "../../components/States";
 import { DefinitionsBlock } from "../../components/Common";
@@ -10,13 +10,44 @@ import { num, pct } from "../../lib/format";
 const THIS_YEAR = new Date().getFullYear();
 export const YEARS = Array.from({ length: THIS_YEAR - 1993 + 1 }, (_, i) => THIS_YEAR - i);
 
+/** Era presets the online snapshot was exported with (insights/filters.json); loaded once. */
+let presetsPromise: Promise<number[]> | null = null;
+function loadSincePresets(): Promise<number[]> {
+  if (!presetsPromise) {
+    presetsPromise = api.insights("filters" as never, {})
+      .then((r) => {
+        const p = (r as { since_presets?: unknown } | null)?.since_presets;
+        return Array.isArray(p) ? p.filter((x): x is number => typeof x === "number") : [];
+      })
+      .catch(() => []);
+  }
+  return presetsPromise;
+}
+
+function useSincePresets(): number[] | null {
+  const [p, setP] = useState<number[] | null>(null);
+  useEffect(() => {
+    if (!isStaticMode()) return;
+    let live = true;
+    loadSincePresets().then((v) => live && setP(v));
+    return () => { live = false; };
+  }, []);
+  return p;
+}
+
 export function SinceYear({ value, onChange }: { value: number | null; onChange: (v: number | null) => void }) {
+  const presets = useSincePresets();
+  const staticMode = isStaticMode();
+  // online snapshot: only the exported era presets exist; the desktop app takes any year
+  const options = staticMode ? (presets ?? []) : YEARS;
+  const last = options.length ? Math.max(...options) : null;
+  const label = (y: number) => (staticMode ? (y === last && THIS_YEAR - y <= 3 ? `Last ${THIS_YEAR - y + 1} years (${y}+)` : `Since ${y}`) : String(y));
   return (
-    <label className="field" style={{ width: 130 }}>
-      <span>Since year</span>
-      <select className="select" disabled={isStaticMode()} value={value ?? ""} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}>
+    <label className="field" style={{ width: staticMode ? 190 : 130 }}>
+      <span>{staticMode ? "Era" : "Since year"}</span>
+      <select className="select" value={value ?? ""} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}>
         <option value="">All time</option>
-        {YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
+        {options.map((y) => <option key={y} value={y}>{label(y)}</option>)}
       </select>
     </label>
   );
@@ -26,7 +57,7 @@ export function DivisionSelect({ value, onChange }: { value: string; onChange: (
   return (
     <label className="field" style={{ width: 210 }}>
       <span>Division</span>
-      <select className="select" disabled={isStaticMode()} value={value} onChange={(e) => onChange(e.target.value)}>
+      <select className="select" value={value} onChange={(e) => onChange(e.target.value)}>
         <option value="">All divisions</option>
         {DIVISIONS.map((d) => <option key={d} value={d}>{d}</option>)}
       </select>
@@ -47,10 +78,9 @@ export function NumberSelect({ label, value, options, onChange, width = 120 }: {
   );
 }
 
-/** Static snapshot: the filter controls above are disabled (insights are exported with default filters). */
+/** Static snapshot: division and era filters work (pre-computed); the other options need the desktop app. */
 export function StaticFilterNote() {
-  if (!isStaticMode()) return null;
-  return <span className="small muted" style={{ alignSelf: "center", paddingBottom: 8 }}>Filters are available in the desktop app.</span>;
+  return null;
 }
 
 /** Notes, warnings and definitions that accompany every insights response. */

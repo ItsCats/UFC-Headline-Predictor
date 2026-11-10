@@ -266,6 +266,19 @@ CREATE TABLE IF NOT EXISTS bout_round_stats (
     distance_landed INTEGER, clinch_landed INTEGER, ground_landed INTEGER,
     PRIMARY KEY (bout_id, fighter_id, round)
 );
+CREATE TABLE IF NOT EXISTS withdrawals (
+    event_id TEXT NOT NULL,
+    fighter_id TEXT NOT NULL,        -- the fighter whose roster note reports the change
+    opponent TEXT,
+    note_date TEXT NOT NULL,         -- date the withdrawal was reported
+    event_date TEXT,
+    days_before INTEGER,
+    reason TEXT,                     -- category (Injury, Illness / medical, Weight / weight cut, ...)
+    reason_text TEXT,
+    event_type TEXT,
+    note TEXT,
+    PRIMARY KEY (event_id, fighter_id, note_date)
+);
 CREATE TABLE IF NOT EXISTS event_article_state (
     event_id TEXT NOT NULL,
     horizon INTEGER NOT NULL,          -- days before the event (0 = current article, live)

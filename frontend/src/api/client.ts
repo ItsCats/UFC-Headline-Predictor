@@ -532,7 +532,9 @@ async function staticRequest<T>(
     const insight = /^\/insights\/([a-z_]+)$/.exec(path);
     if (insight) {
       const kind = insight[1];
-      const file = kind === "leaders" ? `insights/leaders_${safeName(str("category") || "wins")}.json` : `insights/${kind}.json`;
+      // filtered views are pre-computed per division x era preset (export.py: filter_suffix)
+      const suffix = (str("division") ? `__d-${safeName(str("division"))}` : "") + (str("since_year") ? `__s-${str("since_year")}` : "");
+      const file = kind === "leaders" ? `insights/leaders_${safeName(str("category") || "wins")}${suffix}.json` : `insights/${kind}${suffix}.json`;
       return out(loadStatic<unknown>(file, kind === "leaders" ? `The "${str("category") || "wins"}" leaderboard` : `The ${kind} insights`, signal));
     }
     if (/^\/jobs\/\d+$/.test(path)) throw desktopOnly("Background jobs", rawPath);
@@ -606,7 +608,7 @@ export const api = {
   insights: (
     kind:
       | "overview" | "countries" | "divisions" | "trends" | "leaders" | "methods" | "upsets"
-      | "fighter_stats" | "geography" | "striking" | "grappling" | "rounds" | "events" | "physical" | "judging",
+      | "fighter_stats" | "geography" | "striking" | "grappling" | "rounds" | "events" | "physical" | "judging" | "withdrawals",
     query: Query = {},
     signal?: AbortSignal,
   ) => get<unknown>(`/insights/${kind}`, query, signal),

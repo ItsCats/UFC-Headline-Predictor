@@ -1188,6 +1188,13 @@ def step_roster(progress: Progress, full: bool = False) -> dict[str, Any]:
     except UFCPError as exc:
         log.warning("roster history incomplete: %s", exc)
         out["history"] = {"error": str(exc)}
+    try:   # withdrawal timing (Insights): matched from the roster history's dated notes
+        from .. import withdrawals
+
+        out["withdrawals"] = withdrawals.build(progress=lambda p, m: None)
+    except Exception as exc:     # the stats page must never break the data update
+        log.warning("withdrawal analysis failed: %s", exc)
+        out["withdrawals"] = {"error": str(exc)}
     return out
 
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
@@ -29,6 +30,55 @@ LEADER_CATEGORIES = ["wins", "ko_wins", "sub_wins", "title_fight_wins", "main_ev
 def safe_name(s: str) -> str:
     """File-system/URL-safe key (mirrored in the frontend)."""
     return re.sub(r"[^A-Za-z0-9_-]+", "_", s).strip("_")[:120] or "x"
+
+
+def filter_suffix(division: str | None, since_year: int | None) -> str:
+    """File-name suffix of a filtered insights view (mirrored in the frontend's static loader)."""
+    out = ""
+    if division:
+        out += f"__d-{safe_name(division)}"
+    if since_year:
+        out += f"__s-{int(since_year)}"
+    return out
+
+
+def since_presets(latest_year: int) -> list[int]:
+    """Era presets offered by the online site's "since year" filter: modern era, last ~7 years, last 3 years."""
+    return sorted({2015, 2020, latest_year - 2})
+
+
+def _export_insight_filters(out: Path, progress) -> list[str]:
+    """Every insights view for every division x era preset (the desktop app computes any filter on demand)."""
+    from . import insights as I
+    from . import insights_deep as D
+    from .ingest.normalize import DIVISIONS
+
+    latest = db.query("SELECT MAX(date) d FROM events WHERE status='completed'")[0]["d"]
+    year = int(latest[:4]) if latest else date.today().year
+    sinces = since_presets(year)
+    views: dict[str, Callable[..., Any]] = {
+        "overview": I.overview, "countries": I.countries, "divisions": I.divisions, "trends": I.trends,
+        "methods": I.methods_by_round, "upsets": lambda **kw: I.upsets(limit=30, **kw),
+        **{f"leaders_{c}": (lambda c=c, **kw: I.leaders(c, limit=25, **kw)) for c in LEADER_CATEGORIES},
+        **{k: f for k, f in D.VIEWS.items() if k != "withdrawals"},
+    }
+    combos = [(dv, sy) for dv in [None, *DIVISIONS] for sy in [None, *sinces] if dv or sy]
+    warnings: list[str] = []
+    failed = 0
+    for i, (dv, sy) in enumerate(combos):
+        for kind, fn in views.items():
+            try:
+                _write(out / f"{kind}{filter_suffix(dv, sy)}.json", fn(division=dv, since_year=sy))
+            except Exception as exc:
+                failed += 1
+                log.debug("insights %s %s %s failed: %s", kind, dv, sy, exc)
+        if i % 10 == 0:
+            progress(0.86 + 0.1 * i / len(combos), f"Insights filters {i}/{len(combos)}")
+    _write(out / "filters.json", {"divisions": list(DIVISIONS), "since_presets": sinces, "views": sorted(views),
+                                  "latest_year": year})
+    if failed:
+        warnings.append(f"{failed} filtered insights views could not be computed (empty selections).")
+    return warnings
 
 
 def _write(path: Path, obj: Any) -> None:
@@ -144,6 +194,9 @@ def export_site(out: Path, progress: Callable[[float, str], None] | None = None,
             _write(d / "insights" / f"{kind}.json", fn())
         except Exception as exc:
             warnings.append(f"Insights '{kind}' unavailable: {exc}")
+    # the online site has no server: pre-compute every division x era-preset filter combination
+    progress(0.86, "Insights filter combinations")
+    warnings += _export_insight_filters(d / "insights", progress)
     history = db.query("SELECT id, created_at, event_name, event_date, top_pair, top_prob, main_event_announced, "
                        "outcome_pair, outcome_rank, outcome_prob FROM predictions ORDER BY id DESC LIMIT 300")
     for h in history:

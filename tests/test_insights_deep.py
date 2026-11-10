@@ -239,6 +239,8 @@ def test_synthetic_world_all_views_and_api(tmp_db, monkeypatch):
     make_world(n_events=40, fighters_per_div=10)
     add_detail_stats()
     for name, fn in D.VIEWS.items():
+        if name == "withdrawals":      # built from roster-history notes, which the synthetic world has none of
+            continue
         for kw in ({}, {"division": "Lightweight"}, {"since_year": 2016}):
             o = fn(**kw, **({"min_fighters": 1} if name == "geography" else {}))
             _json_ok(o)

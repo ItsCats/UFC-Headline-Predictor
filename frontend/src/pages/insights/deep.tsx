@@ -19,7 +19,7 @@ import { DivisionSelect, SinceYear, StaticFilterNote } from "./shared";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Row = Record<string, any>;
-export type DeepKind = "fighter_stats" | "geography" | "striking" | "grappling" | "rounds" | "events" | "physical" | "judging";
+export type DeepKind = "fighter_stats" | "geography" | "striking" | "grappling" | "rounds" | "events" | "physical" | "judging" | "withdrawals";
 
 /** Raw deep-insights payload: base fields + view-specific keys (read defensively). */
 export type DeepPayload = InsightsBase & Row;

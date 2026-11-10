@@ -18,6 +18,7 @@ import { MethodsTab } from "./insights/MethodsTab";
 import { TrendsTab } from "./insights/TrendsTab";
 import { UpsetsTab } from "./insights/UpsetsTab";
 import { EventsTab } from "./insights/EventsTab";
+import { WithdrawalsTab } from "./insights/WithdrawalsTab";
 import { FighterStatsTab } from "./insights/FighterStatsTab";
 import { GeographyTab } from "./insights/GeographyTab";
 import { GrapplingTab } from "./insights/GrapplingTab";
@@ -39,6 +40,7 @@ const TABS = [
   { key: "rounds", label: "Rounds & time" },
   { key: "methods", label: "Methods by round" },
   { key: "events", label: "Events & venues" },
+  { key: "withdrawals", label: "Withdrawals & late changes" },
   { key: "physical", label: "Physical & age" },
   { key: "judging", label: "Judging & Elo" },
   { key: "upsets", label: "Biggest upsets" },
@@ -101,6 +103,7 @@ export function Insights() {
           {tab === "grappling" && <GrapplingTab />}
           {tab === "rounds" && <RoundsTab />}
           {tab === "events" && <EventsTab />}
+          {tab === "withdrawals" && <WithdrawalsTab />}
           {tab === "physical" && <PhysicalTab />}
           {tab === "judging" && <JudgingTab />}
         </div>

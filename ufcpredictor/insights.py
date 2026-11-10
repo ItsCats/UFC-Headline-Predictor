@@ -96,8 +96,9 @@ LEADER_CATEGORIES: dict[str, str] = {
                    "ends a streak; no contests are skipped (they neither extend nor end it). With a division filter "
                    "only the wins in that division are counted."),
     "elo_peak": "Highest Elo rating reached after any UFC bout in the selected years.",
-    "elo_current": ("Elo rating after the fighter's latest UFC bout, active fighters only (fought within 2 years "
-                    "of the reference date)."),
+    "elo_current": ("Elo rating after the fighter's latest UFC bout, active fighters only: fought within 2 years "
+                    "of the reference date and - for the current view - still on the UFC roster (retired and "
+                    "released fighters are left out)."),
     "finish_rate": (f"Share of the fighter's UFC wins that came by KO/TKO or submission; minimum "
                     f"{FINISH_RATE_MIN_FIGHTS} UFC bouts (ties broken by number of finishes)."),
     "sig_strikes_landed": "Significant strikes landed (UFCStats per-fight totals; bouts without this stat are skipped).",
@@ -609,6 +610,17 @@ def _state_as_of(data: _Data, ref: str | None) -> pd.DataFrame:
     st = a.groupby("fighter_id", sort=False).agg(elo=("post_elo", "last"), last_date=("date", "last"))
     cutoff = (pd.Timestamp(ref) - pd.Timedelta(days=ACTIVE_DAYS)).strftime("%Y-%m-%d")
     st["active"] = st["last_date"] >= cutoff
+    if ref >= (data.latest_date or ""):
+        # "active" today also means still under contract: retired / released fighters (no longer on the UFC
+        # roster, sources/roster.py) are not active even if their last bout was recent
+        try:
+            from .sources import roster
+
+            gone = {f for f, v in roster.unavailable().items() if v and v.get("code") != "suspended"}
+        except Exception:
+            gone = set()
+        if gone:
+            st.loc[st.index.isin(list(gone)), "active"] = False
     return st
 
 
@@ -890,7 +902,7 @@ def countries(since_year: int | None = None, min_fighters: int = 3, min_fights: 
         "champions_ever": ("Distinct fighters who won a UFC title bout (undisputed OR interim) in the selected years; "
                            "undisputed_champions_ever counts undisputed title-bout wins only."),
         "title_fight_wins": "Wins in UFC title bouts (undisputed or interim).",
-        "active_fighters": (f"Fighters whose latest UFC bout (any division) is within {ACTIVE_DAYS} days of the "
+        "active_fighters": (f"Fighters still on the UFC roster whose latest UFC bout (any division) is within {ACTIVE_DAYS} days of the "
                             "reference date (newest bout in the database, or in until_year when set)."),
         "mean_elo_active": "Mean Elo of the active fighters (Elo after their latest bout up to the reference date).",
         "score": (f"Ranking score for 'best fighters' = mean Elo of the country's top {SCORE_TOP_N} active fighters; "
