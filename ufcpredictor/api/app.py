@@ -140,6 +140,13 @@ def create_app() -> FastAPI:
 
         return services._clean(run_tracking())
 
+    @app.get("/api/live-record")
+    def live_record_view():
+        """Scored fight picks and the headliner calls made before announcements."""
+        from ..live_record import live_record
+
+        return services._clean(live_record())
+
     @app.get("/api/picks/{event_id}")
     def fight_picks(event_id: str):
         """Winner / method / round picks for every announced bout of an upcoming event."""

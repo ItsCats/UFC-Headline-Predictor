@@ -129,6 +129,12 @@ def export_site(out: Path, progress: Callable[[float, str], None] | None = None,
     fc = load_forecast()
     _write(d / "forecast_champions.json", {"available": True, **fc} if fc else
            {"available": False, "message": "No champion forecast in this snapshot yet."})
+    try:   # live track record: scored fight picks + headliner calls made before announcements
+        from .live_record import live_record
+
+        _write(d / "live_record.json", live_record())
+    except Exception as exc:
+        warnings.append(f"Live record unavailable: {exc}")
     # fight picks (winner / method / round) for every announced bout of the upcoming events
     try:
         from .fight_picks import upcoming_picks

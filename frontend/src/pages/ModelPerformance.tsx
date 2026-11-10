@@ -6,6 +6,7 @@ import { api, isStaticMode } from "../api/client";
 import { useApi } from "../api/hooks";
 import type { CalibrationSeries, ModelPerformanceResponse } from "../api/types";
 import { AccuracySection } from "../components/Accuracy";
+import { LiveRecord } from "../components/LiveRecord";
 import { Badge } from "../components/Badges";
 import { ChartLegend, ThemedTooltip, useAxisProps, type SeriesSpec } from "../components/charts";
 import { Card, PageHeader, Segmented } from "../components/Common";
@@ -231,6 +232,7 @@ export function ModelPerformance() {
       </PageHeader>
       <div style={{ marginBottom: 20 }}>
         <AccuracySection />
+        <LiveRecord />
       </div>
       <h2 style={{ fontSize: 20, margin: "8px 0 14px" }}>Historical backtest</h2>
       {st.error && <ErrorPanel error={st.error} onRetry={st.reload} title="Could not load model performance" />}

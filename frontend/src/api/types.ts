@@ -887,3 +887,63 @@ export interface FightPicksResponse {
   disclaimer?: string;
   method?: string;
 }
+
+// ------------------------------------------------------------------------------------------------ live record
+
+export interface LivePick {
+  made_at: string;
+  days_ahead: number;
+  winner: string;
+  p_win: number;
+  method: string;
+  p_method: number;
+  round: number | null;
+  status: string | null;
+  actual_winner_id: string | null;
+  actual_method: string | null;
+  actual_round: number | null;
+  winner_hit: number | null;
+  method_hit: number | null;
+  round_hit: number | null;
+  fighter1: string;
+  fighter2: string;
+}
+
+export interface PickSummary {
+  n: number;
+  winner_hits: number;
+  method_hits: number;
+  round_hits: number;
+  winner_rate: number | null;
+  method_rate: number | null;
+  round_rate_when_method_right: number | null;
+}
+
+export interface CalledIt {
+  event_name: string;
+  event_date: string;
+  main_event: string;
+  best_rank: number;
+  rank_at_last_prediction: number;
+  probability: number | null;
+  called_on: string;
+  days_before_event: number;
+  first_pick: LivePick | null;
+  last_pick: LivePick | null;
+  perfect_call: boolean;
+  perfect_with_round: boolean;
+}
+
+export interface LiveRecordResponse {
+  generated_at: string;
+  fight_picks: {
+    all: PickSummary;
+    main_events: PickSummary;
+    pending_events: number;
+    recent_events: { event_name: string; event_date: string; bouts: LivePick[]; summary: { n: number; winner_hits: number; method_hits: number } }[];
+  };
+  called_it: CalledIt[];
+  perfect_calls: number;
+  definitions: Record<string, string>;
+  disclaimer: string;
+}

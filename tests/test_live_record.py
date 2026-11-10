@@ -1,0 +1,65 @@
+"""Live record: fight picks scored against real results, 'called it' headliner hits and perfect calls."""
+from __future__ import annotations
+
+import json
+from datetime import date, timedelta
+
+from ufcpredictor import db
+from ufcpredictor import live_record as L
+
+
+def _seed(tmp_db):
+    db.init_db()
+    past = (date.today() - timedelta(days=6)).isoformat()
+    with db.session() as conn:
+        db.upsert_many(conn, "events", [
+            {"event_id": "sched", "name": "UFC 990: A vs. B", "date": past, "event_type": "numbered", "status": "scheduled",
+             "source": "espn", "retrieved_at": "x"},
+            {"event_id": "done", "name": "UFC 990: A vs. B", "date": past, "event_type": "numbered", "status": "completed",
+             "source": "ufcstats_mirror", "retrieved_at": "x"}], ["event_id"])
+        db.upsert_many(conn, "fighters", [{"fighter_id": f, "name": f.upper(), "name_norm": f, "source": "t", "retrieved_at": "x"}
+                                          for f in ("a", "b", "c", "d", "e", "f")], ["fighter_id"])
+        db.upsert_many(conn, "bouts", [
+            {"bout_id": "m", "event_id": "done", "bout_order": 0, "is_main_event": 1, "fighter1_id": "a", "fighter2_id": "b",
+             "fighter1_name": "A", "fighter2_name": "B", "winner_id": "a", "result": "win", "method": "KO/TKO", "round": 2,
+             "source": "t", "retrieved_at": "x"},
+            {"bout_id": "c1", "event_id": "done", "bout_order": 1, "is_main_event": 0, "fighter1_id": "c", "fighter2_id": "d",
+             "fighter1_name": "C", "fighter2_name": "D", "winner_id": "d", "result": "win", "method": "DEC_U", "round": 3,
+             "source": "t", "retrieved_at": "x"}], ["bout_id"])
+        # headliner prediction made 40 days early, ranking A vs B #1, scored against the announcement
+        payload = {"matchups": [{"rank": 1, "probability": 0.21, "fighter1": {"fighter_id": "a"}, "fighter2": {"fighter_id": "b"}}],
+                   "fighters": []}
+        conn.execute("""INSERT INTO predictions(created_at, event_id, event_name, event_date, days_ahead, model_version,
+                        main_event_announced, top_pair, top_prob, payload, outcome_pair, outcome_rank, outcome_prob, scored_at)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                     ((date.today() - timedelta(days=46)).isoformat() + "T10:00:00Z", "sched", "UFC 990: A vs. B", past, 40,
+                      "v", 0, "A vs B", 0.21, json.dumps(payload), "A vs B", 1, 0.21, "x"))
+        conn.execute("INSERT INTO scheduled_bouts(event_id, source, bout_order, is_main_event, fighter1_name, fighter2_name, "
+                     "fighter1_id, fighter2_id, weight_class, first_seen_at, last_seen_at) VALUES "
+                     "('sched','espn',0,1,'A','B','a','b','Lightweight',?,?)",
+                     ((date.today() - timedelta(days=30)).isoformat() + "T00:00:00Z", "x"))
+
+    def pick(pair, f1, f2, winner, method, rnd, main):
+        base = {"event_id": "sched", "pair": pair, "event_name": "UFC 990: A vs. B", "event_date": past, "fighter1_id": f1,
+                "fighter2_id": f2, "fighter1_name": f1.upper(), "fighter2_name": f2.upper(), "is_main_event": main,
+                "made_at": "x", "days_ahead": 5, "winner_id": winner, "winner_name": winner.upper(), "p_win": 0.6,
+                "method": method, "p_method": 0.3, "round": rnd, "payload": "{}"}
+        return [{**base, "kind": "first"}, {**base, "kind": "last"}]
+
+    with db.session() as conn:
+        db.upsert_many(conn, "pick_log", pick("a|b", "a", "b", "a", "KO/TKO", 2, 1) + pick("c|d", "c", "d", "c", "Decision", None, 0)
+                       + pick("e|f", "e", "f", "e", "Submission", 1, 0), ["event_id", "pair", "kind"])
+
+
+def test_score_and_called_it(tmp_db):
+    _seed(tmp_db)
+    res = L.score_fight_picks()
+    assert res == {"scored": 4, "cancelled": 2}            # e vs f never happened (2 rows: first + last)
+    rec = L.live_record()
+    fp = rec["fight_picks"]["all"]
+    assert fp["n"] == 2 and fp["winner_hits"] == 1 and fp["method_hits"] == 1 and fp["round_hits"] == 1
+    assert rec["fight_picks"]["main_events"]["winner_rate"] == 1.0
+    calls = rec["called_it"]
+    assert len(calls) == 1 and calls[0]["best_rank"] == 1 and calls[0]["days_before_event"] == 40
+    assert calls[0]["perfect_call"] and calls[0]["perfect_with_round"] and rec["perfect_calls"] == 1
+    assert calls[0]["last_pick"]["winner"] == "A" and calls[0]["last_pick"]["actual_method"] == "KO/TKO"

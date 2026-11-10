@@ -195,4 +195,11 @@ def run_tracking() -> dict[str, Any]:
         log.warning("auto predictions skipped: %s", exc)
         out["auto_predictions"] = {"error": str(exc)}
     out["completed_scoring"] = score_logged_predictions()
+    try:   # fight picks: score finished events, log today's picks for upcoming cards
+        from .live_record import run as run_live_record
+
+        out["fight_picks"] = run_live_record()
+    except Exception as exc:
+        log.warning("fight-pick tracking failed: %s", exc)
+        out["fight_picks"] = {"error": str(exc)}
     return out

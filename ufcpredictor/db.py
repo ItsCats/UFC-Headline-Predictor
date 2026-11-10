@@ -279,6 +279,22 @@ CREATE TABLE IF NOT EXISTS withdrawals (
     note TEXT,
     PRIMARY KEY (event_id, fighter_id, note_date)
 );
+CREATE TABLE IF NOT EXISTS pick_log (
+    event_id TEXT NOT NULL,
+    pair TEXT NOT NULL,              -- the two fighter ids, sorted, joined by '|'
+    kind TEXT NOT NULL,              -- 'first' (never overwritten) | 'last' (latest pick before fight night)
+    event_name TEXT, event_date TEXT,
+    fighter1_id TEXT, fighter2_id TEXT, fighter1_name TEXT, fighter2_name TEXT,
+    is_main_event INTEGER,
+    made_at TEXT, days_ahead INTEGER,
+    winner_id TEXT, winner_name TEXT, p_win REAL, method TEXT, p_method REAL, round INTEGER,
+    payload TEXT,
+    status TEXT,                     -- NULL (pending) | scored | no_contest_or_cancelled
+    actual_winner_id TEXT, actual_method TEXT, actual_round INTEGER,
+    winner_hit INTEGER, method_hit INTEGER, round_hit INTEGER,
+    scored_at TEXT,
+    PRIMARY KEY (event_id, pair, kind)
+);
 CREATE TABLE IF NOT EXISTS event_article_state (
     event_id TEXT NOT NULL,
     horizon INTEGER NOT NULL,          -- days before the event (0 = current article, live)

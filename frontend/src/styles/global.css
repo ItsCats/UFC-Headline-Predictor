@@ -2184,3 +2184,13 @@ details.disclosure.card > summary {
   .pick-fighters { grid-template-columns: 1fr 1fr; }
   .pick-bar { grid-column: 1 / -1; grid-row: 2; }
 }
+
+/* ---------------------------------------------------------------- live record */
+.called-list { display: flex; flex-direction: column; gap: 10px; }
+.called-row { border: 1px solid var(--border); border-radius: 6px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+.called-row.perfect { border-color: var(--accent); box-shadow: inset 4px 0 0 var(--accent); }
+.called-head { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: flex-start; }
+.called-event { font-weight: 700; }
+.called-main { font-size: 18px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.01em; }
+.hit { color: var(--good, #0b8a0b); font-weight: 800; }
+.miss { color: var(--accent); font-weight: 800; }

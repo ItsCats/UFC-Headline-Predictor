@@ -17,6 +17,7 @@ import type {
   ApiErrorBody,
   ChampionForecastResponse,
   FightPicksResponse,
+  LiveRecordResponse,
   DashboardResponse,
   DataIssuesResponse,
   DiagnosticsResponse,
@@ -496,6 +497,8 @@ async function staticRequest<T>(
         return out(loadStatic<ModelPerformanceResponse>("model_performance.json", "Model performance", signal));
       case "/accuracy":
         return out(loadStatic<AccuracyResponse>("accuracy.json", "The live accuracy record", signal));
+      case "/live-record":
+        return out(loadStatic<LiveRecordResponse>("live_record.json", "The live track record", signal));
       case "/picks": {
         const id = str("event_id");
         return out(
@@ -596,6 +599,7 @@ export const api = {
 
   modelPerformance: (signal?: AbortSignal) => get<ModelPerformanceResponse>("/model/performance", undefined, signal).then(guardPerformance),
   /** Live track record + Bayesian accuracy estimate (static: data/accuracy.json). */
+  liveRecord: (signal?: AbortSignal) => get<LiveRecordResponse>("/live-record", undefined, signal),
   accuracy: (signal?: AbortSignal) => get<AccuracyResponse>("/accuracy", undefined, signal).then(guardAccuracy),
   /** Who will win a UFC title in the next 1-10 years, and when (static: data/forecast_champions.json). */
   /** Winner / method / round picks for every announced bout of an event. */
