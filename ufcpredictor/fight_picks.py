@@ -58,8 +58,14 @@ GROUPS: dict[str, list[str]] = {
     "rank": ["rank", "is_champ"], "rematch": ["h2h_wins"], "weight_move": ["weight_move"],
     "form": ["slpm_last3", "sapm_last3", "fights_2y"], "venue": ["apex", "altitude_m"],
 }
-# groups left out of the production model; all off until the backtest shows which ones help
-EXCLUDED_GROUPS: tuple[str, ...] = tuple(GROUPS)
+# groups left out of the production model. Backtest 2015-2026 (5,819 bouts), leave-one-group-out: every group helped
+# except venue (UFC Apex / altitude), which made the picks slightly worse. With the rest: winner 62.4% (was 62.0%),
+# exact winner+method 32.9%, method 52.8%, round 47.2%, outcome log loss 1.6155 (was 1.6195).
+EXCLUDED_GROUPS: tuple[str, ...] = ("venue",)
+
+
+def feature_signature() -> str:
+    return "v2:" + ",".join(sorted(set(GROUPS) - set(EXCLUDED_GROUPS)))
 
 
 def group_columns(groups) -> set[str]:
@@ -318,7 +324,7 @@ def _swap(X: pd.DataFrame) -> pd.DataFrame:
         S["a_ko_vs_b_chin"], S["b_ko_vs_a_chin"] = X["b_ko_vs_a_chin"].to_numpy(), X["a_ko_vs_b_chin"].to_numpy()
     if "elo_win_prob" in cols:
         S["elo_win_prob"] = 1 - X["elo_win_prob"].to_numpy()
-    return S
+    return S.copy()     # de-fragment after the column swaps
 
 
 FEATURES: list[str] | None = None
@@ -361,7 +367,7 @@ class FightPickModel:
         y = np.concatenate([D["y"].to_numpy(), np.array(SWAP)[D["y"].to_numpy()]])
         self.outcome = _lgbm(6).fit(X, y)
         fin = D[(D["y"] % 3 != 2) & D["round"].between(1, 5)]
-        Xr = pd.concat([fin[cols], _swap(fin)[cols]], ignore_index=True)
+        Xr = pd.concat([fin[cols], _swap(fin)[cols]], ignore_index=True).copy()
         Xr["method_sub"] = np.concatenate([(fin["y"] % 3 == 1).astype(float).to_numpy()] * 2)
         yr = np.concatenate([fin["round"].astype(int).to_numpy() - 1] * 2)
         self.round = _lgbm(5).fit(Xr, yr)
@@ -376,8 +382,7 @@ class FightPickModel:
 
     def round_proba(self, X: pd.DataFrame, method_sub: float, rounds: np.ndarray) -> np.ndarray:
         """(n, 5) P(round | finish by the method), zero beyond the scheduled rounds, renormalised."""
-        Xr = X[self.cols].copy()
-        Xr["method_sub"] = method_sub
+        Xr = X[self.cols].assign(method_sub=method_sub)
         p = (_full_proba(self.round, Xr, 5) + _full_proba(self.round, _swap(X)[self.cols].assign(method_sub=method_sub), 5)) / 2
         mask = np.arange(1, 6)[None, :] <= np.asarray(rounds)[:, None]
         p = p * mask
@@ -467,14 +472,14 @@ def train(progress: Callable[[float, str], None] | None = None, with_backtest: b
     ctx = FeatureContext()
     progress(0.05, "Fight-pick training data")
     D = training_data(ctx)
-    evaluation = backtest(D, lambda p, m: progress(0.1 + 0.7 * p, m)) if with_backtest else None
-    if evaluation is None:
-        old = load()
-        evaluation = (old or {}).get("evaluation")
+    old = load()
+    if not with_backtest and (old is None or old.get("feature_signature") != feature_signature()):
+        with_backtest = True      # the features changed: the stored accuracy no longer describes this model
+    evaluation = backtest(D, lambda p, m: progress(0.1 + 0.7 * p, m)) if with_backtest else (old or {}).get("evaluation")
     progress(0.85, "Fitting the final fight-pick model")
     model = FightPickModel().fit(D)
     bundle = {"model": model, "evaluation": evaluation, "trained_at": db.utcnow_iso(), "n_bouts": int(len(D)),
-              "data_until": str(D["date"].max())}
+              "data_until": str(D["date"].max()), "feature_signature": feature_signature()}
     get_settings().models_dir.mkdir(parents=True, exist_ok=True)
     joblib.dump(bundle, _path())
     progress(1.0, f"Fight-pick model trained on {len(D)} bouts")
@@ -600,8 +605,9 @@ def predict_card(event: dict) -> dict[str, Any]:
             "evaluation": bundle.get("evaluation"), "disclaimer": DISCLAIMER,
             "method": ("Gradient-boosted trees trained on every decisive UFC bout since 2005 with point-in-time "
                        "features of both fighters (Elo, record, finishing and being-finished history, striking and "
-                       "grappling rates, age, reach, height, stance, layoff) and the bout context (3 or 5 rounds, title "
-                       "fight, division). The pick is the more likely winner; method and round are the most likely "
+                       "grappling rates, recent form, late-round output, average fight time, official rank, age, reach, "
+                       "height, stance, layoff, home country / region, weight-class moves, previous wins over the "
+                       "opponent) and the bout context (3 or 5 rounds, title fight, division). The pick is the more likely winner; method and round are the most likely "
                        "for that winner. Debuting fighters have no UFC history, so their picks are weaker.")}
 
 
