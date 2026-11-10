@@ -825,3 +825,65 @@ export const LEADER_CATEGORIES = [
   "takedowns_landed",
   "knockdowns",
 ] as const;
+
+// ------------------------------------------------------------------------------------------------ fight picks
+
+export interface PickFighter {
+  fighter_id: string | null;
+  name: string;
+  elo: number | null;
+  ufc_fights: number;
+}
+
+export interface BoutPick {
+  bout_order: number;
+  is_main_event: boolean;
+  weight_class: string | null;
+  scheduled_rounds: number;
+  title_fight: boolean;
+  fighter1: PickFighter;
+  fighter2: PickFighter;
+  /** P(fighter 1 wins); fighter 2 = 1 - this (draws / no contests left out). */
+  p_fighter1_wins: number;
+  pick: {
+    winner: string;
+    winner_id: string | null;
+    p_win: number;
+    method: string;
+    /** P(the pick wins by this method). */
+    p_method: number;
+    p_method_given_win: number;
+    round: { round: number; p_given_method: number } | null;
+  };
+  outcomes: Record<string, number>;
+  p_decision: number;
+  p_ko: number;
+  p_sub: number;
+  /** P(the bout ends inside the distance in that round), either fighter. */
+  finish_by_round: Record<string, number>;
+  debut: string[];
+}
+
+export interface FightPicksEvaluation {
+  available: boolean;
+  n_bouts?: number;
+  years?: number[];
+  winner_accuracy?: number;
+  elo_winner_accuracy?: number;
+  exact_outcome_accuracy?: number;
+  method_accuracy_given_winner?: number;
+  round_accuracy_finishes?: number | null;
+  share_decisions?: number;
+  confidence_buckets?: { from: number; to: number; n: number; mean_confidence: number; win_accuracy: number }[];
+}
+
+export interface FightPicksResponse {
+  available: boolean;
+  message?: string;
+  event?: { event_id: string | null; name: string; date: string };
+  bouts?: BoutPick[];
+  model?: { trained_at: string; n_bouts: number; data_until: string };
+  evaluation?: FightPicksEvaluation | null;
+  disclaimer?: string;
+  method?: string;
+}

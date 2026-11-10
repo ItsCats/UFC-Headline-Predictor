@@ -99,6 +99,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--no-browser", action="store_true")
     sub.add_parser("forecast", help="future-champion forecast (who wins a UFC title in the next 1-10 years, and when)")
     sub.add_parser("track", help="score announced main events against earlier predictions + predict unannounced events")
+    fp = sub.add_parser("picks", help="train the fight-pick model (winner / method / round for every bout) and show picks")
+    fp.add_argument("--no-backtest", action="store_true", help="skip the year-by-year evaluation (reuse the last one)")
     ex = sub.add_parser("export", help="write a static snapshot of the site (for Netlify) to a folder")
     ex.add_argument("--out", default="site")
     sub.add_parser("status", help="data sources + model status")
@@ -188,6 +190,23 @@ def main(argv: list[str] | None = None) -> int:
             for f in res["fighters"][:20]:
                 print(f"  {f['name']:<26} {str(f['division']):<22} 5y {f['p_within']['5']:6.1%}  10y {f['p_within']['10']:6.1%}"
                       f"  most likely {f['most_likely_year'] or '-'}")
+        elif args.cmd == "picks":
+            from .fight_picks import train as train_picks, upcoming_picks
+
+            res = train_picks(_progress, with_backtest=not args.no_backtest)
+            ev = res.get("evaluation") or {}
+            if ev.get("available"):
+                print(f"backtest {ev['years'][0]}-{ev['years'][1]} ({ev['n_bouts']} bouts): winner right "
+                      f"{ev['winner_accuracy']:.1%} (higher Elo: {ev['elo_winner_accuracy']:.1%}), method right "
+                      f"{ev['method_accuracy_given_winner']:.1%} when the winner is right, exact winner+method "
+                      f"{ev['exact_outcome_accuracy']:.1%}, round of finishes {ev['round_accuracy_finishes'] or 0:.1%}")
+            for card in upcoming_picks()[:2]:
+                print(f"\n{card['event']['name']} ({card['event']['date']})")
+                for b in card["bouts"]:
+                    pk = b["pick"]
+                    rnd = f" R{pk['round']['round']}" if pk["round"] else ""
+                    print(f"  {b['fighter1']['name']} vs {b['fighter2']['name']}: {pk['winner']} by {pk['method']}{rnd} "
+                          f"({pk['p_win']:.0%} to win)")
         elif args.cmd == "track":
             from .tracking import live_accuracy, run_tracking
 

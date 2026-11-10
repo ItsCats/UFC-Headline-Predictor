@@ -129,6 +129,18 @@ def export_site(out: Path, progress: Callable[[float, str], None] | None = None,
     fc = load_forecast()
     _write(d / "forecast_champions.json", {"available": True, **fc} if fc else
            {"available": False, "message": "No champion forecast in this snapshot yet."})
+    # fight picks (winner / method / round) for every announced bout of the upcoming events
+    try:
+        from .fight_picks import upcoming_picks
+
+        picks = upcoming_picks()
+        for pk in picks:
+            _write(d / "picks" / f"{safe_name(pk['event']['event_id'])}.json", pk)
+        _write(d / "picks" / "index.json", {"events": [{"event_id": pk["event"]["event_id"], "name": pk["event"]["name"],
+                                                         "date": pk["event"]["date"], "bouts": len(pk["bouts"])}
+                                                        for pk in picks]})
+    except Exception as exc:
+        warnings.append(f"Fight picks unavailable: {exc}")
     # predictions: every upcoming event + the next two not-yet-scheduled numbered events
     progress(0.15, "Predictions")
     preds_index = []

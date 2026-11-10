@@ -2149,3 +2149,38 @@ details.disclosure.card > summary {
 .stat-bench { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
 .stat-bench.better { color: var(--good, #1a7f37); }
 .stat-bench.worse { color: var(--text-muted); }
+
+/* ---------------------------------------------------------------- fight picks */
+.picks-disclaimer { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 14px; }
+.picks-acc {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.picks-acc > div { border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
+.picks-acc-num { font-size: 22px; font-weight: 800; color: var(--accent); }
+.picks-acc-lbl { font-size: 12px; font-weight: 700; color: var(--text-primary); }
+.picks-acc-sub { font-size: 11px; color: var(--text-muted); }
+.pick-list { display: flex; flex-direction: column; }
+.pick-row { padding: 14px 0; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+.pick-row:first-child { border-top: none; }
+.pick-meta { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); }
+.pick-fighters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, 1.4fr) minmax(0, 1fr); gap: 12px; align-items: center; }
+.pick-name { display: flex; flex-direction: column; min-width: 0; font-weight: 600; color: var(--text-secondary); }
+.pick-name.right { text-align: right; align-items: flex-end; }
+.pick-name.win { color: var(--text-primary); font-weight: 800; }
+.pick-name a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.pick-bar { display: flex; align-items: center; gap: 6px; }
+.pick-pct { font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; width: 34px; text-align: center; }
+.pick-track { flex: 1; display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--border); }
+.pick-fill { display: block; height: 100%; background: var(--border-strong); }
+.pick-fill.lead { background: var(--accent); }
+.pick-label {
+  font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em;
+  background: var(--text-primary); color: var(--bg, #fff); padding: 2px 6px; border-radius: 3px; margin-right: 4px;
+}
+@media (max-width: 600px) {
+  .pick-fighters { grid-template-columns: 1fr 1fr; }
+  .pick-bar { grid-column: 1 / -1; grid-row: 2; }
+}

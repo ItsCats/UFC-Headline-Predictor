@@ -14,6 +14,7 @@ import { useAxisProps } from "../components/charts";
 import { Card, FighterLink, PageHeader } from "../components/Common";
 import { DataTable } from "../components/DataTable";
 import { ErrorPanel } from "../components/ErrorPanel";
+import { FightPicks } from "../components/FightPicks";
 import { IconAlert, IconChevron, IconInfo, IconTarget } from "../components/Icons";
 import { ImpactBar, ProbBar } from "../components/ProbBar";
 import { EmptyState, SkeletonCard, Warnings } from "../components/States";
@@ -728,6 +729,7 @@ export function Predictor() {
             <Disclaimer text={result.disclaimer} />
             <EventHeader r={result} />
             {result.announced_main_event && <AnnouncedMainEvent a={result.announced_main_event} />}
+            {result.event.event_id && <FightPicks eventId={result.event.event_id} />}
             <Warnings items={result.data_warnings} />
             <Card title="Most likely main events" sub={`P(this exact pairing headlines) · ${result.matchups.length} candidates shown + other`} flush>
               <MatchupTable r={result} />

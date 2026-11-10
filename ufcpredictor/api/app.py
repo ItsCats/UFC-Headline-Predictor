@@ -140,6 +140,17 @@ def create_app() -> FastAPI:
 
         return services._clean(run_tracking())
 
+    @app.get("/api/picks/{event_id}")
+    def fight_picks(event_id: str):
+        """Winner / method / round picks for every announced bout of an upcoming event."""
+        from .. import db as _db
+        from ..fight_picks import predict_card
+
+        rows = _db.query("SELECT * FROM events WHERE event_id=?", (event_id,))
+        if not rows:
+            raise HTTPException(404, f"Unknown event '{event_id}'")
+        return services._clean(predict_card(rows[0]))
+
     @app.get("/api/forecast/champions")
     def champion_forecast():
         """Who will win a UFC title in the next 1-10 years (and when)."""

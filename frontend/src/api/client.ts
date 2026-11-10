@@ -16,6 +16,7 @@ import type {
   AccuracyResponse,
   ApiErrorBody,
   ChampionForecastResponse,
+  FightPicksResponse,
   DashboardResponse,
   DataIssuesResponse,
   DiagnosticsResponse,
@@ -495,6 +496,17 @@ async function staticRequest<T>(
         return out(loadStatic<ModelPerformanceResponse>("model_performance.json", "Model performance", signal));
       case "/accuracy":
         return out(loadStatic<AccuracyResponse>("accuracy.json", "The live accuracy record", signal));
+      case "/picks": {
+        const id = str("event_id");
+        return out(
+          loadStatic<FightPicksResponse>(`picks/${safeName(id)}.json`, "The fight picks", signal).catch((e: unknown) => {
+            if (e instanceof ApiError && e.type === "NotInSnapshot") {
+              return { available: false, message: "No fight picks for this event in the online snapshot (no announced card yet)." } as FightPicksResponse;
+            }
+            throw e;
+          }),
+        );
+      }
       case "/forecast/champions":
         return out(
           loadStatic<ChampionForecastResponse>("forecast_champions.json", "The future-champions forecast", signal).catch((e: unknown) => {
@@ -586,6 +598,11 @@ export const api = {
   /** Live track record + Bayesian accuracy estimate (static: data/accuracy.json). */
   accuracy: (signal?: AbortSignal) => get<AccuracyResponse>("/accuracy", undefined, signal).then(guardAccuracy),
   /** Who will win a UFC title in the next 1-10 years, and when (static: data/forecast_champions.json). */
+  /** Winner / method / round picks for every announced bout of an event. */
+  fightPicks: (eventId: string, signal?: AbortSignal) =>
+    isStaticMode()
+      ? get<FightPicksResponse>("/picks", { event_id: eventId }, signal)
+      : get<FightPicksResponse>(`/picks/${encodeURIComponent(eventId)}`, undefined, signal),
   championForecast: (signal?: AbortSignal) =>
     get<ChampionForecastResponse>("/forecast/champions", undefined, signal).then(guardChampionForecast),
 

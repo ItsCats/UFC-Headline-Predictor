@@ -65,6 +65,15 @@ jobs:
       - name: Retrain the headliner model on the latest data (daily)
         run: python -m ufcpredictor train
 
+      - name: Fight picks - retrain the winner / method / round model (daily; year-by-year check weekly)
+        run: |
+          if [ ! -f data/models/fight_picks.joblib ] || [ -n "$(find data/models/fight_picks.joblib -mtime +6 2>/dev/null)" ] \
+             || [ "${{ inputs.retrain }}" = "true" ]; then
+            python -m ufcpredictor picks || echo "::warning::fight-pick training failed (site still deploys)"
+          else
+            python -m ufcpredictor picks --no-backtest || echo "::warning::fight-pick training failed (site still deploys)"
+          fi
+
       - name: Future Champions forecast (daily, so retirements / releases drop out quickly)
         run: python -m ufcpredictor forecast
 
