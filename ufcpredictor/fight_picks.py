@@ -567,7 +567,8 @@ def backtest(D: pd.DataFrame, progress: Callable[[float, str], None] | None = No
             recs.append({"year": y, "y": yv, "p_true": p[yv], "pa": pa, "a_won": yv < 3, "pick_a": pick_a,
                          "pick": pick, "elo_a": r["elo_win_prob"], "prior_true": prior[yv],
                          "method_true": yv % 3, "method_pred_for_winner": int(np.argmax(p[(yv // 3) * 3:(yv // 3) * 3 + 3])),
-                         "round_hit": rnd_hit, "five": r["five_rounds"]})
+                         "round_hit": rnd_hit, "five": r["five_rounds"],
+                         "debut": bool(r["a_n_fights"] == 0 or r["b_n_fights"] == 0)})
         progress((i + 1) / len(years), f"Fight-pick backtest {y}")
     R = pd.DataFrame(recs)
     if R.empty:
@@ -588,6 +589,12 @@ def backtest(D: pd.DataFrame, progress: Callable[[float, str], None] | None = No
     out = {
         "available": True, "n_bouts": int(len(R)), "years": [int(R["year"].min()), int(R["year"].max())],
         "winner_accuracy": float(R["win_hit"].mean()),
+        # fights where at least one fighter makes the UFC debut (no UFC statistics for them yet)
+        "debut_bouts": int(R["debut"].sum()),
+        "debut_winner_accuracy": float(R.loc[R["debut"], "win_hit"].mean()) if R["debut"].any() else None,
+        "debut_winner_log_loss": float(-np.log(np.clip(np.where(R.loc[R["debut"], "a_won"], R.loc[R["debut"], "pa"],
+                                                              1 - R.loc[R["debut"], "pa"]), 1e-9, 1)).mean())
+        if R["debut"].any() else None,
         "elo_winner_accuracy": float(R["elo_hit"].mean()),
         "winner_log_loss": float(-np.mean(np.log(np.clip(np.where(R["a_won"], R["pa"], 1 - R["pa"]), 1e-6, 1)))),
         "exact_outcome_accuracy": float(R["exact_hit"].mean()),
