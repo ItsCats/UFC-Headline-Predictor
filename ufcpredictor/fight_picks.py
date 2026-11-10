@@ -48,20 +48,27 @@ BASE_SIDE = ["elo", "n_fights", "win_rate", "win_streak", "loss_streak", "ko_rat
              "age", "reach", "height", "southpaw", "layoff", "tenure", "title_fights", "main_events", "wins_last5",
              "opp_elo_last5", "elo_peak"]
 EXTRA_SIDE = ["home", "region_home", "rank", "is_champ", "avg_fight_min", "distance_rate", "late_output_ratio",
-              "slpm_last3", "sapm_last3", "fights_2y", "h2h_wins", "weight_move"]
+              "slpm_last3", "sapm_last3", "fights_2y", "h2h_wins", "weight_move",
+              "adj_strike_off", "adj_strike_def", "adj_td_off", "adj_td_def", "glicko", "glicko_rd",
+              "pre_ufc_fights", "pre_ufc_win_rate", "pre_ufc_finish_rate", "pre_ufc_ko_rate", "pre_ufc_sub_rate",
+              "pre_ufc_streak", "pro_fights"]
 SIDE_COLS = BASE_SIDE + EXTRA_SIDE
-EXTRA_CONTEXT = ["apex", "altitude_m"]
+EXTRA_CONTEXT = ["apex", "altitude_m", "glicko_win_prob"]
 
 # feature groups that can be switched off (tested one by one in the backtest)
 GROUPS: dict[str, list[str]] = {
     "home": ["home", "region_home"], "fight_time": ["avg_fight_min", "distance_rate"], "cardio": ["late_output_ratio"],
     "rank": ["rank", "is_champ"], "rematch": ["h2h_wins"], "weight_move": ["weight_move"],
     "form": ["slpm_last3", "sapm_last3", "fights_2y"], "venue": ["apex", "altitude_m"],
+    "adjusted": ["adj_strike_off", "adj_strike_def", "adj_td_off", "adj_td_def"],
+    "glicko": ["glicko", "glicko_rd", "glicko_win_prob"],
+    "pre_ufc": ["pre_ufc_fights", "pre_ufc_win_rate", "pre_ufc_finish_rate", "pre_ufc_ko_rate", "pre_ufc_sub_rate",
+                "pre_ufc_streak", "pro_fights"],
 }
 # groups left out of the production model. Backtest 2015-2026 (5,819 bouts), leave-one-group-out: every group helped
 # except venue (UFC Apex / altitude), which made the picks slightly worse. With the rest: winner 62.4% (was 62.0%),
 # exact winner+method 32.9%, method 52.8%, round 47.2%, outcome log loss 1.6155 (was 1.6195).
-EXCLUDED_GROUPS: tuple[str, ...] = ("venue",)
+EXCLUDED_GROUPS: tuple[str, ...] = ("venue", "adjusted", "glicko", "pre_ufc")
 
 
 def feature_signature() -> str:
@@ -100,6 +107,8 @@ class Extras:
         self.region = country_region
         self.ctx = ctx
         self.nat = ctx.nat
+        from .sources.pre_ufc import records
+        self.pre = records()      # pro record before the UFC debut, read from the article as of the debut
         fb = ctx.history.fb[["fighter_id", "date"]].sort_values("date")
         self.dates = {f: g["date"].tolist() for f, g in fb.groupby("fighter_id")}
         b = ctx.history.bouts.dropna(subset=["fighter1_id", "fighter2_id"])
@@ -168,6 +177,118 @@ class Extras:
         return float(v[1]), float(v[1] == 0)
 
 
+class Ratings:
+    """Sequential, point-in-time ratings over every UFC bout (oldest first).
+
+    * Opponent-adjusted rates: in each bout, what a fighter landed per minute minus what that opponent had been
+      absorbing on average before the bout (offence), what the fighter absorbed minus what the opponent had been
+      landing (defence, lower = better), and the same for takedowns per 15 min. A fighter's value is the running
+      mean of these residuals, shrunk toward 0 with SHRINK pseudo-bouts, so few-fight samples stay modest.
+    * Glicko-1: rating + rating deviation (RD). RD shrinks with every bout and grows back during inactivity (full
+      uncertainty after ~5 years out), so a 3-fight fighter's rating counts for less than a veteran's.
+    ``pre[(fighter_id, bout_id)]`` holds the values *before* that bout; ``state`` the values after the last one.
+    """
+    SHRINK = 3.0
+    RD0, RD_MIN, C = 350.0, 50.0, 20.0     # C: RD growth per month of inactivity (full uncertainty after ~25 years out)
+    Q = math.log(10) / 400
+
+    def __init__(self, ctx):
+        fb = ctx.history.fb
+        stats = {(r.bout_id, r.fighter_id): r for r in fb[["bout_id", "fighter_id", "s_sig_l", "o_sig_l", "s_td_l", "o_td_l",
+                                                           "total_time_sec"]].itertuples(index=False)}
+        b = ctx.history.bouts.dropna(subset=["fighter1_id", "fighter2_id"]).sort_values(["date", "bout_order"],
+                                                                                        ascending=[True, False])
+        self.pre: dict[tuple[str, str], tuple] = {}
+        st: dict[str, dict] = {}
+
+        def get(f):
+            return st.setdefault(f, {"n": 0, "lpm": 0.0, "apm": 0.0, "tdo": 0.0, "tda": 0.0, "off": 0.0, "dfn": 0.0,
+                                     "tdoff": 0.0, "tddef": 0.0, "r": 1500.0, "rd": self.RD0, "last": None})
+
+        lg = {"lpm": 3.3, "td": 1.3}     # league priors for opponents without history
+        for r in b.itertuples(index=False):
+            a, o = get(r.fighter1_id), get(r.fighter2_id)
+            for f, s_ in ((r.fighter1_id, a), (r.fighter2_id, o)):
+                s_["rd_now"] = self._rd_at(s_, r.date)
+            self.pre[(r.fighter1_id, r.bout_id)] = self._features(a)
+            self.pre[(r.fighter2_id, r.bout_id)] = self._features(o)
+            # opponent-adjusted residuals
+            sa, so = stats.get((r.bout_id, r.fighter1_id)), stats.get((r.bout_id, r.fighter2_id))
+            mins = (sa.total_time_sec / 60) if sa is not None and sa.total_time_sec else 0
+            if sa is not None and so is not None and mins >= 1 and not pd.isna(sa.s_sig_l) and not pd.isna(so.s_sig_l):
+                for me, op, mine, theirs in ((a, o, sa, so), (o, a, so, sa)):
+                    lpm, apm = mine.s_sig_l / mins, theirs.s_sig_l / mins
+                    td_o = (mine.s_td_l or 0) / mins * 15
+                    td_a = (theirs.s_td_l or 0) / mins * 15
+                    op_apm = op["apm"] / op["n"] if op["n"] else lg["lpm"]
+                    op_lpm = op["lpm"] / op["n"] if op["n"] else lg["lpm"]
+                    op_tda = op["tda"] / op["n"] if op["n"] else lg["td"]
+                    op_tdo = op["tdo"] / op["n"] if op["n"] else lg["td"]
+                    me["_res"] = (lpm - op_apm, apm - op_lpm, td_o - op_tda, td_a - op_tdo, lpm, apm, td_o, td_a)
+                for me in (a, o):
+                    off, dfn, tdo_r, tda_r, lpm, apm, td_o, td_a = me.pop("_res")
+                    me["off"] += off; me["dfn"] += dfn; me["tdoff"] += tdo_r; me["tddef"] += tda_r
+                    me["lpm"] += lpm; me["apm"] += apm; me["tdo"] += td_o; me["tda"] += td_a; me["n"] += 1
+            # Glicko-1 update (decisive results and draws; no contests skipped)
+            if r.result in ("win", "draw"):
+                s_a = 0.5 if r.result == "draw" else float(r.winner_id == r.fighter1_id)
+                ra, rda, rb, rdb = a["r"], a["rd_now"], o["r"], o["rd_now"]
+                a["r"], a["rd"] = self._update(ra, rda, rb, rdb, s_a)
+                o["r"], o["rd"] = self._update(rb, rdb, ra, rda, 1 - s_a)
+            else:
+                a["rd"], o["rd"] = a["rd_now"], o["rd_now"]
+            a["last"] = o["last"] = r.date
+        self.state = st
+
+    def _rd_at(self, s_, when):
+        if s_["last"] is None:
+            return s_["rd"]
+        months = max((pd.Timestamp(when) - pd.Timestamp(s_["last"])).days / 30.44, 0)
+        return min(math.sqrt(s_["rd"] ** 2 + self.C ** 2 * months), self.RD0)
+
+    def _features(self, s_):
+        k = s_["n"] + self.SHRINK
+        return (s_["off"] / k, s_["dfn"] / k, s_["tdoff"] / k, s_["tddef"] / k, s_["r"], s_.get("rd_now", s_["rd"]))
+
+    def _g(self, rd):
+        return 1 / math.sqrt(1 + 3 * self.Q ** 2 * rd ** 2 / math.pi ** 2)
+
+    def _update(self, r, rd, ro, rdo, score):
+        g = self._g(rdo)
+        e = 1 / (1 + 10 ** (-g * (r - ro) / 400))
+        d2 = 1 / (self.Q ** 2 * g ** 2 * e * (1 - e))
+        new_rd = math.sqrt(1 / (1 / rd ** 2 + 1 / d2))
+        return r + self.Q * new_rd ** 2 * g * (score - e), max(new_rd, self.RD_MIN)
+
+    def win_prob(self, ra, rda, rb, rdb):
+        g = self._g(math.sqrt(rda ** 2 + rdb ** 2))
+        return 1 / (1 + 10 ** (-g * (ra - rb) / 400))
+
+    def before(self, f, bout_id):
+        return self.pre.get((f, bout_id))
+
+    def live(self, f, when):
+        s_ = self.state.get(f)
+        if s_ is None:
+            return None
+        return self._features({**s_, "rd_now": self._rd_at(s_, when)})
+
+
+_FEAT_IDX = {"adj_strike_off": 0, "adj_strike_def": 1, "adj_td_off": 2, "adj_td_def": 3, "glicko": 4, "glicko_rd": 5}
+
+
+def _rating_cols(ratings: "Ratings | None", ids, when, bout_ids=None) -> list[dict]:
+    out = []
+    for i, f in enumerate(ids):
+        v = None
+        if ratings is not None and f:
+            v = ratings.before(f, bout_ids[i]) if bout_ids is not None else ratings.live(f, when)
+        if v is None:
+            v = (math.nan, math.nan, math.nan, math.nan, 1500.0, Ratings.RD0)
+        out.append({k: float(v[j]) for k, j in _FEAT_IDX.items()})
+    return out
+
+
 def _side(st: pd.DataFrame, ids: list[str | None], when: str, phys: dict[str, dict], dob: dict[str, str],
           extras: "Extras | None" = None, opp_ids: list[str | None] | None = None, event_country: str | None = None,
           weight_classes: list[str | None] | None = None) -> pd.DataFrame:
@@ -225,6 +346,17 @@ def _side(st: pd.DataFrame, ids: list[str | None], when: str, phys: dict[str, di
             r["fights_2y"] = extras.fights_2y(f, when) if f else 0.0
             r["late_output_ratio"] = extras.late_ratio(f, when) if f else math.nan
             r["h2h_wins"] = extras.h2h_wins(f, (opp_ids or [None] * len(ids))[idx], when)
+            pre = extras.pre.get(f) if f else None
+            if pre and pre["n_fights"]:
+                n_pre = float(pre["n_fights"])
+                decided = n_pre - float(pre["nc"] or 0)
+                r["pre_ufc_fights"] = n_pre
+                r["pre_ufc_win_rate"] = float(pre["wins"]) / decided if decided else math.nan
+                r["pre_ufc_finish_rate"] = (float(pre["ko_wins"]) + float(pre["sub_wins"])) / pre["wins"] if pre["wins"] else math.nan
+                r["pre_ufc_ko_rate"] = float(pre["ko_wins"]) / n_pre
+                r["pre_ufc_sub_rate"] = float(pre["sub_wins"]) / n_pre
+                r["pre_ufc_streak"] = float(pre["streak"])
+                r["pro_fights"] = n_pre + (float(s["n_fights"]) if s is not None else 0.0)
         if s is not None:
             n = float(s["n_fights"])
             r["avg_fight_min"] = float(s["time_sec"]) / 60 / n if n and s["time_sec"] else math.nan
@@ -267,6 +399,10 @@ def pair_matrix(A: pd.DataFrame, B: pd.DataFrame, ctx_rows: list[dict]) -> pd.Da
     out["a_ko_vs_b_chin"] = A["ko_rate"].to_numpy(dtype=float) + B["finished_rate"].to_numpy(dtype=float)
     out["b_ko_vs_a_chin"] = B["ko_rate"].to_numpy(dtype=float) + A["finished_rate"].to_numpy(dtype=float)
     out["elo_win_prob"] = 1 / (1 + 10 ** ((B["elo"].to_numpy(dtype=float) - A["elo"].to_numpy(dtype=float)) / 400))
+    ga, gb = A["glicko"].to_numpy(dtype=float), B["glicko"].to_numpy(dtype=float)
+    rda, rdb = A["glicko_rd"].to_numpy(dtype=float), B["glicko_rd"].to_numpy(dtype=float)
+    gq = 1 / np.sqrt(1 + 3 * Ratings.Q ** 2 * (rda ** 2 + rdb ** 2) / math.pi ** 2)
+    out["glicko_win_prob"] = 1 / (1 + 10 ** (-gq * (ga - gb) / 400))
     ctx = pd.DataFrame(ctx_rows)
     for c in ctx.columns:
         out[c] = ctx[c].to_numpy(dtype=float)
@@ -286,6 +422,7 @@ def training_data(ctx, start: str = TRAIN_START) -> pd.DataFrame:
     b = b[(b["result"] == "win") & b["mclass"].notna() & b["winner_id"].notna()]
     phys, dob = _phys()
     extras = Extras(ctx)
+    ratings = Ratings(ctx)
     city = {r["event_id"]: r["city"] for r in db.query("SELECT event_id, city FROM events")}
     parts = []
     for d, g in b.groupby("date", sort=True):
@@ -295,6 +432,11 @@ def training_data(ctx, start: str = TRAIN_START) -> pd.DataFrame:
         country = g["event_country"].iloc[0] if "event_country" in g and isinstance(g["event_country"].iloc[0], str) else None
         A = _side(st, f1, d, phys, dob, extras, f2, country, wcs)
         B = _side(st, f2, d, phys, dob, extras, f1, country, wcs)
+        bids = list(g["bout_id"])
+        for frame, ids_ in ((A, f1), (B, f2)):
+            rc = pd.DataFrame(_rating_cols(ratings, ids_, d, bids))
+            for c in rc.columns:
+                frame[c] = rc[c].to_numpy()
         rounds = g["scheduled_rounds"].fillna(3).to_numpy()
         ctxr = [_context(w, r, t, wm, city.get(e), et, d, country) for w, r, t, wm, e, et in zip(
             g["weight_class"], rounds, g["is_title_bout"].fillna(0), g["is_womens"].fillna(0), g["event_id"], g["event_type"])]
@@ -324,6 +466,8 @@ def _swap(X: pd.DataFrame) -> pd.DataFrame:
         S["a_ko_vs_b_chin"], S["b_ko_vs_a_chin"] = X["b_ko_vs_a_chin"].to_numpy(), X["a_ko_vs_b_chin"].to_numpy()
     if "elo_win_prob" in cols:
         S["elo_win_prob"] = 1 - X["elo_win_prob"].to_numpy()
+    if "glicko_win_prob" in cols:
+        S["glicko_win_prob"] = 1 - X["glicko_win_prob"].to_numpy()
     return S.copy()     # de-fragment after the column swaps
 
 
@@ -514,6 +658,15 @@ def _card(event_id: str) -> list[dict]:
 
 
 _EXTRAS: dict[int, Extras] = {}
+_RATINGS: dict[int, "Ratings"] = {}
+
+
+def _live_ratings(ctx) -> "Ratings":
+    key = id(ctx)
+    if key not in _RATINGS:
+        _RATINGS.clear()
+        _RATINGS[key] = Ratings(ctx)
+    return _RATINGS[key]
 
 
 def _live_extras(ctx) -> Extras:
@@ -546,6 +699,11 @@ def predict_card(event: dict) -> dict[str, Any]:
     wcs = [r["weight_class"] for r in card]
     A = _side(st, ids_a, when, phys, dob, extras, ids_b, event.get("country"), wcs)
     B = _side(st, ids_b, when, phys, dob, extras, ids_a, event.get("country"), wcs)
+    ratings = _live_ratings(ctx)
+    for frame, ids_ in ((A, ids_a), (B, ids_b)):
+        rc = pd.DataFrame(_rating_cols(ratings, ids_, when))
+        for c in rc.columns:
+            frame[c] = rc[c].to_numpy()
     champs = {}
     try:
         cs = ctx.champs.state_at(when, ctx.ranks.at(when))

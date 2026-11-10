@@ -279,6 +279,19 @@ CREATE TABLE IF NOT EXISTS withdrawals (
     note TEXT,
     PRIMARY KEY (event_id, fighter_id, note_date)
 );
+CREATE TABLE IF NOT EXISTS pre_ufc_records (
+    fighter_id TEXT PRIMARY KEY,
+    wiki_title TEXT,
+    as_of TEXT,                      -- UFC debut date (record read as of the day before); NULL = not debuted yet
+    revid INTEGER,
+    has_record INTEGER,
+    n_fights INTEGER, wins INTEGER, losses INTEGER, draws INTEGER, nc INTEGER,
+    ko_wins INTEGER, sub_wins INTEGER, dec_wins INTEGER, ko_losses INTEGER, sub_losses INTEGER,
+    streak INTEGER, first_fight TEXT,
+    rows_json TEXT,
+    parser_version TEXT,
+    retrieved_at TEXT
+);
 CREATE TABLE IF NOT EXISTS pick_log (
     event_id TEXT NOT NULL,
     pair TEXT NOT NULL,              -- the two fighter ids, sorted, joined by '|'

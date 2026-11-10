@@ -78,3 +78,30 @@ def test_predict_card(tmp_db, monkeypatch, tmp_path):
     assert (main["pick"]["round"] is None) == (main["pick"]["method"] == "Decision")
     assert set(main["finish_by_round"]) == {"1", "2", "3", "4", "5"}
     assert debut["debut"] == ["New Guy"] and debut["scheduled_rounds"] == 3
+
+
+def test_ratings_are_point_in_time_and_glicko_rd_shrinks(tmp_db):
+    make_world(n_events=40)
+    ctx = _ctx()
+    R = F.Ratings(ctx)
+    b = ctx.history.bouts.dropna(subset=["fighter1_id", "fighter2_id"]).sort_values("date")
+    first = b.iloc[0]
+    # before anyone's first bout: neutral rating, maximum uncertainty, no adjusted stats yet
+    off, dfn, tdo, tdd, r, rd = R.before(first["fighter1_id"], first["bout_id"])
+    assert r == 1500.0 and rd == F.Ratings.RD0 and off == 0.0
+    # a fighter with several bouts ends with a smaller rating deviation than a newcomer
+    busiest = ctx.history.fb["fighter_id"].value_counts().index[0]
+    assert R.state[busiest]["rd"] < F.Ratings.RD0
+    # Glicko win probability is symmetric
+    p = R.win_prob(1700, 80, 1500, 200)
+    assert 0.5 < p < 1 and abs(p + R.win_prob(1500, 200, 1700, 80) - 1) < 1e-9
+
+
+def test_new_feature_groups_are_switchable(tmp_db):
+    make_world(n_events=30)
+    D = F.training_data(_ctx(), start="2000-01-01")
+    for g in ("adjusted", "glicko", "pre_ufc"):
+        assert F.group_columns([g]) <= set(D.columns)
+    on = F.FightPickModel(excluded_groups=()).fit(D)
+    off = F.FightPickModel(excluded_groups=("adjusted", "glicko", "pre_ufc")).fit(D)
+    assert "d_glicko" in on.cols and "d_glicko" not in off.cols

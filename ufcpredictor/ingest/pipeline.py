@@ -32,7 +32,7 @@ STAT_FIELDS = ("kd", "sig_landed", "sig_attempted", "total_landed", "total_attem
                "sub_att", "rev", "ctrl_sec", "head_landed", "body_landed", "leg_landed", "distance_landed",
                "clinch_landed", "ground_landed")
 STEP_ORDER = ["ufcstats_mirror", "espn", "wikipedia_events", "roster", "wikipedia_rankings", "official_rankings",
-              "wikipedia_pageviews", "sherdog", "ufcstats_direct", "finalize"]
+              "wikipedia_pageviews", "pre_ufc_records", "sherdog", "ufcstats_direct", "finalize"]
 
 
 def _noop(p: float, msg: str) -> None:
@@ -1198,6 +1198,13 @@ def step_roster(progress: Progress, full: bool = False) -> dict[str, Any]:
     return out
 
 
+def step_pre_ufc_records(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
+    """Pro records before the UFC debut (Wikipedia record tables as of the debut) - a fight-pick feature for debutants."""
+    from ..sources import pre_ufc
+
+    return pre_ufc.update(progress=progress, max_minutes=60.0 if full else 20.0)
+
+
 STEPS: dict[str, Callable[..., dict]] = {
     "ufcstats_mirror": step_ufcstats_mirror,
     "espn": step_espn,
@@ -1206,12 +1213,13 @@ STEPS: dict[str, Callable[..., dict]] = {
     "wikipedia_rankings": step_wikipedia_rankings,
     "official_rankings": step_official_rankings,
     "wikipedia_pageviews": step_wikipedia_pageviews,
+    "pre_ufc_records": step_pre_ufc_records,
     "sherdog": step_sherdog,
     "ufcstats_direct": step_ufcstats_direct,
     "finalize": step_finalize,
 }
 STEP_SOURCE = {"ufcstats_mirror": "ufcstats_mirror", "espn": "espn", "wikipedia_events": "wikipedia", "roster": "wikipedia",
-               "wikipedia_rankings": "wikipedia", "official_rankings": None, "wikipedia_pageviews": "wikimedia_pageviews",
+               "wikipedia_rankings": "wikipedia", "official_rankings": None, "wikipedia_pageviews": "wikimedia_pageviews", "pre_ufc_records": "wikipedia",
                "sherdog": "sherdog", "ufcstats_direct": "ufcstats_direct", "finalize": None}
 
 
