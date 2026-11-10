@@ -37,6 +37,25 @@ def _collapse_initials(toks: list[str]) -> list[str]:
     return out
 
 
+# Curated name variants that no generic rule bridges: the name another source (Wikipedia rankings, ESPN) uses ->
+# the UFCStats name. Applied only when the UFCStats name belongs to exactly one fighter and the variant is not the
+# name of a different fighter, so a rebuild resolves them without hand edits to the database.
+KNOWN_ALIASES: dict[str, str] = {
+    "Carlos Diego Ferreira": "Diego Ferreira",
+    "Mizuki Inoue": "Mizuki",
+    "Stephen Erceg": "Steve Erceg",
+    "Antônio Rogério Nogueira": "Rogerio Nogueira",
+    "Antonio Rogerio Nogueira": "Rogerio Nogueira",
+    "Oleksiy Oliynyk": "Aleksei Oleinik",
+    "Oleksiy Oliinyk": "Aleksei Oleinik",
+    "Alexey Oleynik": "Aleksei Oleinik",
+    "Darya Zheleznyakova": "Daria Zhelezniakova",
+    "Dariya Zheleznyakova": "Daria Zhelezniakova",
+    "Sergey Spivak": "Serghei Spivac",
+    "Sergei Spivac": "Serghei Spivac",
+}
+
+
 @dataclass
 class Match:
     fighter_id: str | None
@@ -75,6 +94,14 @@ class FighterIndex:
                 lst = self.by_key.setdefault(alias_norm, [])
                 if fid not in lst:
                     lst.append(fid)
+        real_names = {normalize_name(n) for n in self.names.values()}
+        for variant, canonical in KNOWN_ALIASES.items():
+            owners = [f for f in self.by_key.get(normalize_name(canonical), []) if normalize_name(self.names[f]) == normalize_name(canonical)]
+            key = normalize_name(variant)
+            if len(owners) == 1 and key not in real_names:
+                lst = self.by_key.setdefault(key, [])
+                if owners[0] not in lst:
+                    lst.append(owners[0])
         self._choices = list(self.by_key.keys())
 
     # ------------------------------------------------------------------

@@ -59,13 +59,16 @@ class FighterScorer:
         return pd.Series(lr.coef_[0], index=names[: len(lr.coef_[0])])
 
 
-def generate_pairs(ff: pd.DataFrame, scores: np.ndarray, cfg: ModelConfig, max_pairs: int | None = None) -> np.ndarray:
+def generate_pairs(ff: pd.DataFrame, scores: np.ndarray, cfg: ModelConfig, max_pairs: int | None = None,
+                   forced: list[tuple[int, int]] | None = None) -> np.ndarray:
     """Return an (n, 2) int array of row-index pairs (i < j) into ``ff``.
 
     Per division: every "anchor" (top ``per_division_k`` by stage-A score, plus champions) is paired with every
     "opponent" (top ``per_division_k2``). Across adjacent divisions of the same gender (moves up/down, superfights,
     catch-weight headliners): top ``cross_k1`` of one division x top ``cross_k2`` of the other.
     Optionally capped to the ``max_pairs`` pairs with the highest prior score s_i + s_j (champion pairs always kept).
+    ``forced`` pairs are always included and never capped. When None, the pairs the rankings list against each
+    other for this event (``builder.listed_pairs``: the 'next fight' columns) are used.
     """
     n = len(ff)
     if n < 2:
@@ -106,10 +109,17 @@ def generate_pairs(ff: pd.DataFrame, scores: np.ndarray, cfg: ModelConfig, max_p
             for a in top2_a:
                 for b in o1[: cfg.cross_k2]:
                     add(a, b)
-    arr = np.array(sorted(pairs), dtype=int).reshape(-1, 2)
-    if max_pairs and len(arr) > max_pairs:
+    if forced is None:
+        from .builder import listed_pairs
+
+        forced = listed_pairs(ff)
+    must = {(min(i, j), max(i, j)) for i, j in forced if i != j and 0 <= i < n and 0 <= j < n}
+    arr = np.array(sorted(pairs - must), dtype=int).reshape(-1, 2)
+    if max_pairs and len(arr) > max(0, max_pairs - len(must)):
         prior = scores[arr[:, 0]] + scores[arr[:, 1]]
         keep_champ = champ[arr[:, 0]] | champ[arr[:, 1]]
-        order = np.argsort(-(prior + np.where(keep_champ, 1e6, 0.0)), kind="stable")[:max_pairs]
+        order = np.argsort(-(prior + np.where(keep_champ, 1e6, 0.0)), kind="stable")[:max(0, max_pairs - len(must))]
         arr = arr[np.sort(order)]
+    if must:
+        arr = np.array(sorted(set(map(tuple, arr.tolist())) | must), dtype=int).reshape(-1, 2)
     return arr

@@ -160,6 +160,10 @@ class RankSnapshot:
     champion: dict[str, str] = field(default_factory=dict)
     interim: dict[str, str] = field(default_factory=dict)
     next_fight: dict[str, str] = field(default_factory=dict)              # fighter -> event text
+    # rankings 'next fight' columns resolved point-in-time (see features/next_fight.py): the event the text names
+    # (None = unresolved) and the listed opponent's fighter id
+    next_fight_event: dict[str, str | None] = field(default_factory=dict)
+    next_fight_opponent: dict[str, str] = field(default_factory=dict)
     note: dict[str, str] = field(default_factory=dict)
     nationality: dict[str, str] = field(default_factory=dict)
     # divisions the snapshot lists at all (None = unknown -> treat every division as listed)
@@ -182,11 +186,12 @@ class RankingsHistory:
             f"SELECT snapshot_id, source, published_at, as_of_label FROM rankings_snapshots "
             f"WHERE source IN ({','.join('?' for _ in sources)}) ORDER BY published_at", tuple(sources))
         entries = db.read_df(
-            "SELECT snapshot_id, division, rank, is_champion, is_interim, fighter_id, next_fight_event, note, nationality "
-            "FROM ranking_entries")
+            "SELECT snapshot_id, division, rank, is_champion, is_interim, fighter_id, next_fight_event, "
+            "next_fight_opponent, note, nationality FROM ranking_entries")
         by_snap = {k: g for k, g in entries.groupby("snapshot_id")}
         self.max_age_days = max_age_days
         self.snaps: list[RankSnapshot] = []
+        opp_names: dict[int, dict[str, tuple[str, str]]] = {}     # snapshot -> fighter -> (opponent text, division)
         for s in snaps:
             g = by_snap.get(s["snapshot_id"])
             if g is None or not g["fighter_id"].notna().any():
@@ -221,12 +226,33 @@ class RankingsHistory:
                 # values come from pandas: missing = NaN (truthy!), so test with isinstance
                 if isinstance(e.next_fight_event, str) and e.next_fight_event:
                     rs.next_fight[e.fighter_id] = e.next_fight_event
+                    if isinstance(e.next_fight_opponent, str) and e.next_fight_opponent.strip():
+                        opp_names.setdefault(len(self.snaps), {})[e.fighter_id] = (e.next_fight_opponent, div)
                 if isinstance(e.note, str) and e.note:
                     rs.note[e.fighter_id] = e.note
                 if isinstance(e.nationality, str) and e.nationality:
                     rs.nationality[e.fighter_id] = e.nationality
             self.snaps.append(rs)
         self._keys = [s.published_at for s in self.snaps]
+        self._resolve_next_fights(opp_names)
+
+    def _resolve_next_fights(self, opp_names: dict[int, dict[str, tuple[str, str]]]) -> None:
+        """Event and opponent of every listed next fight, using only what was public at the snapshot (the event
+        codes of this and earlier snapshots, the event schedule and fighter names) - never later bouts."""
+        from .next_fight import EventCodeResolver
+
+        if not any(s.next_fight for s in self.snaps):
+            return
+        events = db.query("SELECT event_id, name, date, event_type, event_number, status, wiki_title FROM events")
+        self.events = EventCodeResolver(events, [(s.published_date, list(s.next_fight.values())) for s in self.snaps])
+        resolve_name = _opponent_resolver()
+        for i, s in enumerate(self.snaps):
+            for fid, text in s.next_fight.items():
+                s.next_fight_event[fid] = self.events.resolve(text, i)
+            for fid, (name, div) in opp_names.get(i, {}).items():
+                opp = resolve_name(name, s.published_date, div)
+                if opp and opp != fid:
+                    s.next_fight_opponent[fid] = opp
 
     def __len__(self) -> int:
         return len(self.snaps)
@@ -247,6 +273,36 @@ class RankingsHistory:
     @staticmethod
     def unavailable_note(note: str | None) -> bool:
         return isinstance(note, str) and bool(_UNAVAILABLE_RE.search(note))
+
+    events = None     # EventCodeResolver once next-fight data exist
+
+
+def _opponent_resolver():
+    """name, date, division -> fighter id with the ingest entity resolution (aliases, name variants, fuzzy)."""
+    from ..ingest.normalize import normalize_name
+
+    cache: dict[tuple, str | None] = {}
+    try:
+        from ..ingest.pipeline import load_index
+
+        index = load_index()
+    except Exception:          # pragma: no cover - database without the ingest tables
+        index = None
+        exact: dict[str, list[str]] = defaultdict(list)
+        for r in db.query("SELECT fighter_id, name FROM fighters"):
+            exact[normalize_name(r["name"])].append(r["fighter_id"])
+
+    def resolve(name: str, on: str, division: str | None) -> str | None:
+        key = (name, on[:7], division)
+        if key not in cache:
+            if index is not None:
+                cache[key] = index.resolve(name, on_date=on, division=division if division in DIVISIONS else None).fighter_id
+            else:
+                c = exact.get(normalize_name(name), [])
+                cache[key] = c[0] if len(c) == 1 else None
+        return cache[key]
+
+    return resolve
 
 
 # --------------------------------------------------------------------- popularity

@@ -46,7 +46,7 @@ FIGHTER_FEATURES = [
     "pv_3m", "pv_12m_max", "pv_trend",
     "host_match", "region_match", "cis_at_gulf_event", "booked", "booked_gap_days", "is_womens",
     "last_win_vs_ranked", "last_win_vs_top5", "last_main_win", "art_mentioned", "art_on_card",
-    "roster_off", "recent_setback",
+    "roster_off", "recent_setback", "nf_listed_this", "nf_listed_other",
 ]
 
 PAIR_SYMMETRIC = [
@@ -307,6 +307,18 @@ class FeatureContext:
             f["rank_eff"] = np.where(f["is_champion"] + f["is_interim"] > 0, 0.0,
                                      np.minimum(f["elo_rank_div"].fillna(UNRANKED), UNRANKED))
             f["rank_source"] = "derived (Elo)"
+        # rankings 'next fight' column, resolved point-in-time: listed for THIS event / another event / unresolved
+        nf = next_fight_status(snap, event, cutoff, self.ranks.events)
+        if snap is not None:
+            f["nf_status"] = [nf.get(x, (None, None))[0] for x in pool]
+            f["nf_opponent"] = [nf.get(x, (None, None))[1] for x in pool]
+            f["nf_listed_this"] = (f["nf_status"] == "this").astype(float)
+            f["nf_listed_other"] = (f["nf_status"] == "other").astype(float)
+        else:
+            f["nf_status"] = None
+            f["nf_opponent"] = None
+            f["nf_listed_this"] = math.nan
+            f["nf_listed_other"] = math.nan
         # popularity
         pv = [self.pop.features(x, cutoff, last_bout_date=d) for x, d in zip(pool, st["date"])]
         f["pv_3m"] = [p[0] for p in pv]
@@ -488,6 +500,7 @@ class FeatureContext:
         P["any_unavailable_note"] = np.fmax(A["rank_unavailable_note"].to_numpy(dtype=float), B["rank_unavailable_note"].to_numpy(dtype=float))
         P["any_next_fight_listed"] = np.fmax(A["rank_next_fight_listed"].to_numpy(dtype=float), B["rank_next_fight_listed"].to_numpy(dtype=float))
         P["any_womens"] = np.fmax(A["is_womens"].to_numpy(dtype=float), B["is_womens"].to_numpy(dtype=float))
+        P.update(next_fight_pair_features(ff, A, B))
         # rematch features
         n_meet, days_meet, inconcl, meet_title = [], [], [], []
         tcut = pd.Timestamp(cutoff)
@@ -563,6 +576,111 @@ class FeatureContext:
             for i, fid in enumerate(order):
                 q[(d, fid)] = float(i + 1)
         return q
+
+
+NEXT_FIGHT_PAIR_FEATURES = ["nf_this_mutual", "nf_this_count", "nf_other_count", "nf_mutual_other", "nf_mutual_unresolved",
+                            "nf_this_rule_top"]
+
+
+def next_fight_status(snap, event: EventSpec, cutoff: str, resolver) -> dict[str, tuple[str | None, str | None]]:
+    """fighter -> (status, listed opponent id) from the rankings 'next fight' column of the snapshot in force.
+
+    status: 'this' (listed for the target event), 'other' (for a different, still upcoming event - likely
+    unavailable), 'unresolved' (an event the text cannot be tied to without guessing), None (outdated listing of an
+    event before the cutoff). Numbered codes are compared by number, so they never need guessing; a non-numbered
+    code is always a different card than a numbered target (and vice versa)."""
+    from .next_fight import code_key
+
+    out: dict[str, tuple[str | None, str | None]] = {}
+    if snap is None or not snap.next_fight:
+        return out
+    target_num = N_event_number(event.name) if event.event_type == "numbered" else None
+    target_key = code_key(event.name)
+    for fid, text in snap.next_fight.items():
+        ev_id = snap.next_fight_event.get(fid)
+        num = N_event_number(text)
+        ev_date = resolver.date_of(ev_id) if (resolver is not None and ev_id) else None
+        if ev_id is not None and event.event_id is not None and ev_id == event.event_id:
+            status = "this"
+        elif ev_date is not None and ev_date < cutoff:
+            status = None                          # stale: that card already took place before the cutoff
+        elif num is not None:
+            status = "this" if target_num is not None and num == target_num else "other"
+        elif ev_id is not None:
+            status = "other"
+        elif target_key and any(ch.isdigit() for ch in target_key) and code_key(text) == target_key:
+            status = "this"                        # e.g. a hypothetical / not-yet-linked card named like the code
+        elif event.event_type == "numbered":
+            status = "other"                       # a Fight Night / named card is never the numbered target
+        else:
+            status = "unresolved"
+        out[fid] = (status, snap.next_fight_opponent.get(fid))
+    return out
+
+
+def N_event_number(text: str | None) -> int | None:
+    from ..ingest.normalize import event_number, strip_headliners
+
+    return event_number(strip_headliners(text or ""))
+
+
+def next_fight_pair_features(ff: pd.DataFrame, A: pd.DataFrame, B: pd.DataFrame) -> dict[str, np.ndarray]:
+    """Pair features from the rankings 'next fight' columns (see ``next_fight_status``)."""
+    n = len(A)
+    if "nf_listed_this" not in ff.columns or ff["nf_listed_this"].isna().all():     # no rankings snapshot
+        return {c: np.full(n, np.nan) for c in NEXT_FIGHT_PAIR_FEATURES}
+    sa, sb = A["nf_status"].to_numpy(dtype=object), B["nf_status"].to_numpy(dtype=object)
+    oa, ob = A["nf_opponent"].to_numpy(dtype=object), B["nf_opponent"].to_numpy(dtype=object)
+    ida, idb = A["fighter_id"].to_numpy(dtype=object), B["fighter_id"].to_numpy(dtype=object)
+    a_lists_b = np.array([x is not None and x == y for x, y in zip(oa, idb)])
+    b_lists_a = np.array([x is not None and x == y for x, y in zip(ob, ida)])
+
+    def mutual(status: str) -> np.ndarray:
+        return ((a_lists_b & (sa == status)) | (b_lists_a & (sb == status))).astype(float)
+
+    out = {
+        "nf_this_mutual": mutual("this"),
+        "nf_this_count": ((sa == "this").astype(float) + (sb == "this").astype(float)),
+        "nf_other_count": ((sa == "other").astype(float) + (sb == "other").astype(float)),
+        "nf_mutual_other": mutual("other"),
+        "nf_mutual_unresolved": mutual("unresolved"),
+    }
+    top = best_listed_pair(ff)
+    out["nf_this_rule_top"] = np.array([float(top is not None and frozenset((x, y)) == top) for x, y in zip(ida, idb)])
+    return out
+
+
+def best_listed_pair(ff: pd.DataFrame) -> frozenset | None:
+    """The best-ranked pairing listed for the target event (rank 0 = champion, unranked = UNRANKED): the review's
+    'trivial rule' (the best-ranked bout listed for an event is usually its main event)."""
+    if "nf_status" not in ff.columns:
+        return None
+    rank = ff["rank_eff"].to_dict() if "rank_eff" in ff.columns else {}
+    best, key = None, None
+    for fid, st, opp in zip(ff.index, ff["nf_status"], ff["nf_opponent"]):
+        if st != "this" or not isinstance(opp, str):
+            continue
+        ra, rb = rank.get(fid, UNRANKED), rank.get(opp, UNRANKED)
+        ra = UNRANKED if ra is None or (isinstance(ra, float) and math.isnan(ra)) else ra
+        rb = UNRANKED if rb is None or (isinstance(rb, float) and math.isnan(rb)) else rb
+        k = (min(ra, rb), max(ra, rb), min(fid, opp), max(fid, opp))
+        if key is None or k < key:
+            best, key = frozenset((fid, opp)), k
+    return best
+
+
+def listed_pairs(ff: pd.DataFrame) -> list[tuple[int, int]]:
+    """Row-index pairs of ``ff`` listed against each other for the target event (or for a card that cannot be
+    resolved and could be it) - always added to the candidate set."""
+    if "nf_status" not in ff.columns:
+        return []
+    pos = {fid: i for i, fid in enumerate(ff.index)}
+    out = set()
+    for fid, st, opp in zip(ff.index, ff["nf_status"], ff["nf_opponent"]):
+        if st in ("this", "unresolved") and isinstance(opp, str) and opp in pos and opp != fid:
+            i, j = pos[fid], pos[opp]
+            out.add((min(i, j), max(i, j)))
+    return sorted(out)
 
 
 PAIR_META_COLS = ["fighter1_id", "fighter2_id", "division"]

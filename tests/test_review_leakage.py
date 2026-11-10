@@ -312,8 +312,13 @@ def test_embargo_never_shorter_than_longest_horizon():
     from ufcpredictor.config import ModelConfig
     from ufcpredictor.features.dataset import effective_embargo
 
-    assert effective_embargo(ModelConfig()) == 90
-    assert fold_bounds(2020, ModelConfig()) == ("2018-10-03", "2019-10-03")
+    three = ModelConfig(horizons=(30, 60, 90))
+    assert effective_embargo(three) == 90
+    assert fold_bounds(2020, three) == ("2018-10-03", "2019-10-03")
+    # default: 120/150-day horizons are evaluated, so the embargo grows with them (even if not trained on)
+    assert effective_embargo(ModelConfig()) == 150
+    assert effective_embargo(ModelConfig(train_horizons=(30, 60, 90))) == 150
+    assert fold_bounds(2020, ModelConfig()) == ("2018-08-04", "2019-08-04")
     cfg = ModelConfig(horizons=(30, 60, 120), embargo_days=90)
     assert effective_embargo(cfg) == 120
     train_until, calib_until = fold_bounds(2020, cfg)

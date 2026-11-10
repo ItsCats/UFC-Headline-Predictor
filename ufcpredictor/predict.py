@@ -255,10 +255,16 @@ def known_bookings(event: dict | None, ctx: FeatureContext) -> dict[str, dict]:
     if snap:
         evs = {N.normalize_name(N.strip_headliners(e["name"])): e for e in db.query(
             "SELECT name, date, event_id FROM events WHERE status='scheduled'")}
+        by_id = {e["event_id"]: e for e in evs.values()}
         for fid, ev_text in snap.next_fight.items():
             if fid in out or not ev_text:
                 continue
-            e = evs.get(N.normalize_name(N.strip_headliners(ev_text)))
+            # the event the rankings text names, resolved like the training features (features/next_fight.py)
+            resolved = snap.next_fight_event.get(fid)
+            if resolved and resolved not in by_id and ctx.ranks.events is not None \
+                    and (ctx.ranks.events.date_of(resolved) or today) < today:
+                continue        # outdated listing: that card has already taken place
+            e = by_id.get(resolved) if resolved else evs.get(N.normalize_name(N.strip_headliners(ev_text)))
             if e and ev_id and e["event_id"] == ev_id:
                 continue
             if e is None and ev_text and event and N.normalize_name(N.strip_headliners(ev_text)) == N.normalize_name(N.strip_headliners(event.get("name", ""))):
@@ -419,6 +425,10 @@ def explain(row: pd.Series, contrib: pd.Series | None, fs1: dict, fs2: dict, eve
                f"{fs2['name']} ({_fmt_rank(fs2)}, {fs2['ufc_record']} UFC, {fs2['main_events']} main events).")
     if row.get("prior_meetings", 0) > 0:
         summary += f" Rematch ({int(row['prior_meetings'])} previous meeting(s))."
+    if (row.get("nf_this_mutual") or 0) > 0:
+        summary += " The UFC rankings already list this bout as the fighters' next fight, on this event."
+    elif (row.get("nf_mutual_other") or 0) > 0:
+        summary += " The UFC rankings list this bout for a different event."
     return {"summary": summary, "factors_up": ups, "factors_down": downs, "championship": championship,
             "availability": " ".join(avail)}
 
@@ -434,6 +444,8 @@ def _detail(feat: str, row: pd.Series) -> str:
         return f"{v:.0f} of 2" if feat != "prior_meetings" else f"{v:.0f}"
     if feat.startswith(("queue", "challenger_queue", "retrieval_")):
         return f"#{v:.0f}"
+    if feat in ("nf_this_mutual", "nf_mutual_other", "nf_mutual_unresolved", "nf_this_rule_top"):
+        return "yes" if v > 0 else "no"
     if feat.startswith(("is_", "div_", "booked_any", "booked_both", "both_", "any_", "champ", "title_x", "same_")):
         return "yes" if v > 0 else "no"
     if "days" in feat:
@@ -463,7 +475,7 @@ def predict_event(query: str, *, date_override: str | None = None, country: str 
         warnings.append("The event date is in the past.")
     h = float(min(max(days_ahead, min(cfg.horizons)), max(cfg.horizons)))
     if days_ahead < min(cfg.horizons) or days_ahead > max(cfg.horizons):
-        warnings.append(f"The model was trained for predictions {min(cfg.horizons)}-{max(cfg.horizons)} days before an event; "
+        warnings.append(f"The model was evaluated for predictions {min(cfg.horizons)}-{max(cfg.horizons)} days before an event; "
                         f"this event is {days_ahead} days away, so the estimate is less reliable.")
     spec = EventSpec(event.get("event_id"), event["name"], event["date"],
                      event.get("event_type") if event.get("event_type") in ("numbered", "fight_night", "tuf_finale", "special") else "fight_night",

@@ -37,8 +37,12 @@ class ModelConfig:
 
     # Days between the simulated prediction moment and the event date.
     # Main events are typically announced 4-10 weeks before an event, so the
-    # backtest simulates predictions made 30/60/90 days out.
-    horizons: tuple[int, ...] = (30, 60, 90)
+    # backtest simulates predictions made 30/60/90 days out; 120/150 cover the live predictions logged months ahead.
+    horizons: tuple[int, ...] = (30, 60, 90, 120, 150)
+    # Horizons used to train / calibrate the models (None = all of ``horizons``); the others are evaluated only.
+    # Measured 2026-11-10 (2023-26 folds): also training on 120/150 days cost 1.6x the runtime and made the 60-day
+    # log loss worse (3.52 -> 3.59), so they are evaluated only.
+    train_horizons: tuple[int, ...] | None = (30, 60, 90)
     primary_horizon: int = 60
     # Earliest event used for training (Elo is burned-in from 1993 onwards).
     train_start: str = "2008-01-01"
