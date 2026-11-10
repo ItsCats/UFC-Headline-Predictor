@@ -201,23 +201,63 @@ custom/hypothetical predictions and the job controls.
   with point-in-time features (record, Elo and divisional Elo rank, official rank, age, activity, finishing /
   striking / grappling rates, headlining and title history, division size and age) and their origin:
   **Dana White's Contender Series** contract (ESPN DWCS cards) and **The Ultimate Fighter** winners / finalists
-  (TUF finale tournament bouts). Labels: did the fighter win a title within *h* years of the snapshot.
-* **Model**: one logistic regression shared by all horizons, with log(horizon) interactions for age, experience,
-  tenure, rank and division age (so long horizons borrow strength from short ones). Probabilities are then
-  recalibrated per horizon (Platt scaling on the model's own historical out-of-sample forecasts) and each
-  division's total is capped at the historical average number of new champions per division over that horizon
-  (only one belt per division).
-* **Evaluation** (rolling origin; forecasts made in past years, scored with models trained only on outcomes known at
-  that time): AUC 0.89 at 1 year, 0.83 at 3 years, 0.79 at 5 years and 0.70 at 10 years; 12-21% of the model's
-  ten highest-rated fighters each year really won a title within the horizon (base rates 1-4%).
+  (TUF finale tournament bouts).
+* **Model: discrete-time hazard.** One person-year row per (snapshot, fighter, year *j* = 1-10 after the snapshot)
+  while the fighter has not yet won a title since the snapshot; label = first title in year *j*. Every fully
+  elapsed year is used, so a 2020 snapshot contributes years 1-6 (the old stacked "title within *h* years" labels
+  dropped a snapshot from horizon *h* until all *h* years had passed). One L2 logistic regression with log(*j*)
+  interactions for age, experience, tenure, rank, Elo gap and division age gives the yearly hazard *h_j*;
+  P(title within *k* years) = 1 − ∏_{j≤k}(1 − *h_j*), monotone in *k* by construction. Years beyond the longest
+  follow-up in the training data reuse that year's hazard (matters only for rolling fits early in the history).
+  Each division's total is then capped at its historical average number of new champions over that horizon
+  (fully elapsed windows only; only one belt per division), and the probabilities are made monotone in the horizon.
+* **Tail rule.** No forecast may exceed the upper 90% Wilson bound of how often past forecasts above 35% came
+  true at that horizon (out-of-sample, division-capped forecasts with a known outcome; at least 10 of them). The
+  caps never decrease with the horizon (a horizon borrows the largest cap of a shorter one), and after capping
+  each fighter's row is made monotone again (a 1-year value above the 2-year cap is lowered). A booked title
+  fight's win chance is exempt; the model part of that fighter's probability is capped. Live caps on 2026-11-10:
+  27% at 2 years, 36% at 3-10 years (none at 1 year: only 5 past forecasts above 35%). The 10-year bound on its
+  own would be 14% (240 forecasts averaging 69% came true 10%), but those are dominated by 2007-2009 forecasts
+  made from little history; 10-year forecasts made from 2010 on came true 21% (n=38, 90% upper bound 34%).
+  A nested isotonic fit of the tail was also tested and was worse (higher Brier and log loss at 1-7 years).
+* **Evaluation** (`evaluate()`, rolling origin: a forecast made at snapshot *Y* uses a model, caps, calibration and
+  tail caps fitted only on outcomes known at *Y*; same test rows for old and new; 10,735 forecasts at 1 year to
+  4,164 at 10 years). AUC / Brier:
+
+  | Horizon | Old stacked, raw | Old stacked + caps | Hazard, raw | Hazard + caps | **+ tail rule (published)** | Base rate | Top-10 hit rate |
+  |---|---|---|---|---|---|---|---|
+  | 1 year | 0.893 / 0.0093 | 0.896 / 0.0089 | 0.907 / 0.0091 | 0.908 / 0.0088 | **0.908 / 0.0088** | 0.9% | 14% |
+  | 2 years | 0.866 / 0.0171 | 0.871 / 0.0156 | 0.877 / 0.0165 | 0.880 / 0.0156 | **0.880 / 0.0156** | 1.7% | 19% |
+  | 3 years | 0.828 / 0.0251 | 0.837 / 0.0213 | 0.840 / 0.0233 | 0.845 / 0.0212 | **0.845 / 0.0211** | 2.3% | 22% |
+  | 5 years | 0.794 / 0.0398 | 0.815 / 0.0291 | 0.809 / 0.0346 | 0.820 / 0.0290 | **0.820 / 0.0289** | 3.1% | 24% |
+  | 7 years | 0.754 / 0.0564 | 0.778 / 0.0455 | 0.778 / 0.0457 | 0.786 / 0.0433 | **0.786 / 0.0434** | 3.7% | 22% |
+  | 10 years | 0.703 / 0.0871 | 0.712 / 0.0761 | 0.741 / 0.0608 | 0.743 / 0.0600 | **0.743 / 0.0599** | 3.9% | 22% |
+
+  Log loss (published) 0.0398, 0.0676, 0.0925, 0.1234, 0.1822, 0.2621: better than the old model + caps at every
+  horizon except 7 years (0.1812), and within ±0.0003 of hazard + caps everywhere. In the historical test the
+  tail rule rarely binds (early forecast years have few past high forecasts with known outcomes, so their bounds
+  are wide): for forecasts made from 2010 on, those above 35% averaged 40% / 43% / 46% / 54% and came true
+  22% / 30% / 22% / 19% at 3 / 5 / 7 / 10 years (without the rule: 46% / 49% / 50% / 55% vs 29% / 37% / 32% / 21%).
+  The live caps, fitted on all known outcomes, bind much harder. Forecasts of 20-35% are about right.
+* **Calibration**: the per-horizon Platt step, fitted the nested way (only on earlier snapshots' forecasts whose
+  outcome was known), made the hazard model worse at every horizon where it could be fitted (with caps: Brier
+  0.0088 → 0.0089 at 1 year, 0.0290 → 0.0301 at 5, 0.0433 → 0.0447 at 7; AUC lower), and so did a
+  horizon-pooled Platt and a hazard-level Platt. It is not applied; `evaluate()` still reports every stage
+  (raw, calibrated, capped, both, tail rule, isotonic tail) with a calibration table per horizon.
 * **Booked title fights**: a fighter already booked against the current champion (or, for a vacant belt, in a
   numbered main event between two top-5 fighters of a division without a champion) gets P(wins that fight) +
   P(loses) × the model's usual estimate for every horizon that includes the fight date; the rest of the division
-  shrinks so its total stays within the cap. The win chance comes from Elo, recalibrated on every UFC title fight
-  since 2005: Elo alone gave challengers 43.5% on average while they won 31% of 277 title fights, so the
-  challenger's chance is logit⁻¹(a + b · logit(Elo)) with a, b fitted on those fights (about −0.67 and 0.51 on
-  2026-11-09). Vacant belts use the plain Elo expectation. Example: Manel Kape (UFC 336 vs Joshua Van) 30% to win
-  the fight, 39% to be champion within a year.
+  shrinks so its total stays within the cap. The win chance is 0.5 × the fight-pick model (the Fight picks page's
+  probability, `fight_picks.predict_card`) + 0.5 × Elo recalibrated on every UFC title fight since 2005
+  (logit⁻¹(a + b · logit(Elo)); Elo alone gave challengers 43.5% while they won 31% of 277 title fights). Vacant
+  belts use the plain Elo expectation in the Elo half. If the fight-pick model is missing or fails, the
+  recalibrated Elo alone is used. Measured on 162 title fights against the champion in 2016-2026 (out-of-sample
+  fight-pick probabilities, every fit on earlier years only; challengers won 34.0%): log loss recalibrated Elo
+  0.6477, fight-pick model 0.6086, fight-pick model with a fitted challenger shift 0.6128, 50/50 blend 0.6111
+  (bootstrap 95% interval of the gain over Elo: 0.008-0.068). The challenger shift did not help out of sample, so
+  it is not used; a 75/25 blend measured 0.6059 but its interval nearly touches zero on this small sample.
+  Example (2026-11-10): Manel Kape (UFC 336 vs Joshua Van) 27% to win the fight; Josh Hokit (UFC 334 vs Ciryl
+  Gane) 36%.
 * **Retired / released fighters**: fighters no longer on the UFC roster (Wikipedia, *List of current UFC
   fighters*, refreshed every day) are removed before the division caps, so the rest of their division absorbs the
   probability; the page lists them with what the model would have given them. Roster names are matched to fight
@@ -225,8 +265,10 @@ custom/hypothetical predictions and the job controls.
   same division (655 of 656 listed fighters matched on 2026-11-09). The same list is used by live headliner
   predictions, together with suspensions that run past the event date.
 * **Limits**: injuries, weight changes, future retirements, signings and matchmaking cannot be predicted from public
-  statistics. Beyond about five years the model mostly cannot separate fighters, so 7- and 10-year probabilities
-  are flat and should be read as "who is in the conversation", not as a prophecy.
+  statistics. Beyond about five years the model separates fighters less well, and high 7- and 10-year
+  probabilities were overconfident (see Tail rule), so read them as "who is in the conversation", not as a
+  prophecy. The 10-year division caps rest on few complete snapshots for young divisions (Women's Bantamweight:
+  6.0 new champions per 10 years, from the 2014-2016 snapshots), so they rarely bind there.
 
 ## 11. Fight-by-fight picks (winner, method, round)
 
