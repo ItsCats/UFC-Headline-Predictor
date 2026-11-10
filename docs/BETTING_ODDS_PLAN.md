@@ -1,9 +1,23 @@
 # Plan: betting odds as a fight-pick input (proposal, not implemented)
 
 Status: **proposal for review.** Nothing in this plan has been built, and nothing will be until you approve it.
-Prices below come from third-party pages and a search summary of the official page (November 2026). The
-official sites could not be opened from the build environment, so **check every price and term yourself before
-paying for anything.**
+The Odds API prices below were **confirmed from a screenshot of the official pricing page (November 2026)**.
+The credit cost of historical requests (10 per market and region) comes from third-party pages; check it in the
+API documentation before paying.
+
+### The Odds API plans (official pricing page)
+
+| Plan | Price | Credits / month | Historical odds |
+|---|---|---|---|
+| Starter | Free | 500 | **No** ("most bookmakers") |
+| 20K | $30 / month | 20,000 | Yes |
+| 100K | $59 / month | 100,000 | Yes |
+| 5M | $119 / month | 5,000,000 | Yes |
+| 15M | (larger tier) | 15,000,000 | Yes |
+
+**Recommendation: one month of the 20K plan ($30), then drop to the free Starter plan.** The backfill needs
+historical odds (only available on paid plans) and about 5,000 credits. The daily live updates need about 30
+credits a month, which the free plan covers. Nothing needs the 100K or bigger plans.
 
 ## 1. Why odds
 
@@ -25,7 +39,7 @@ decides.
 
 | Option | What you get | Cost | Verdict |
 |---|---|---|---|
-| **The Odds API** (the-odds-api.com) | Live moneyline odds from many bookmakers (MMA is supported). Historical snapshots of MMA odds go back to about **mid-2020**. | Free tier is 500 credits a month. Paid plans are reported at **$30 a month for 20K credits** and **$59 a month for 100K**. A historical request costs **10 credits** per market and region. | **Recommended.** Official API with documented terms. |
+| **The Odds API** (the-odds-api.com) | Live moneyline odds from many bookmakers (MMA is supported). Historical snapshots of MMA odds go back to about **mid-2020**. | Free: 500 credits a month, no historical odds. **$30 a month for 20K credits** or **$59 a month for 100K**, both with historical odds. A historical request costs **10 credits** per market and region (reported). | **Recommended.** Official API with documented terms. |
 | Kaggle UFC datasets (e.g. "UFC Fights 2010–2020 with Betting Odds", "Ultimate UFC Dataset") | One odds figure per fighter per fight, 2010 to about 2023. | Free | Only after checking each dataset's licence, and whether its odds are opening or closing lines. The odds were originally collected from odds sites, so where they came from is murky. Useful at most for extending the backtest before 2020. |
 | Other odds APIs (OddsPapi, SportsGameOdds, SharpAPI, …) | Similar live coverage; some have larger free tiers. | Varies | Alternatives if The Odds API's terms don't fit. |
 | Scraping BestFightOdds or a sportsbook | Full line history | "Free" | **Not recommended.** Automated scraping of these sites is likely to conflict with their terms of use, and the project's rule is to respect robots.txt and terms of service. I could not check their robots.txt from here. |
@@ -103,7 +117,8 @@ About **1–1.5 days** of build time:
 
 ## 7. Decisions needed from you
 
-1. Use **The Odds API** (about $30 once for the backfill, then the free tier)? Or try free sources only first?
+1. Use **The Odds API**: the 20K plan for one month ($30) for the backfill, then the free Starter plan? Or try
+   free sources only first?
 2. Is it OK to show **"market favourite"** on the site, or keep odds as a hidden model input only?
 3. Should we try **method-of-victory prop odds** later? They need a paid plan every month, and historical
    coverage is thin.
