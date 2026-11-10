@@ -833,6 +833,8 @@ export interface PickFighter {
   name: string;
   elo: number | null;
   ufc_fights: number;
+  /** Pro record before the UFC debut (Wikipedia record table as of the debut), when known. */
+  pre_ufc?: { record: string; finishes: number } | null;
 }
 
 export interface BoutPick {

@@ -1202,7 +1202,11 @@ def step_pre_ufc_records(progress: Progress = _noop, full: bool = False) -> dict
     """Pro records before the UFC debut (Wikipedia record tables as of the debut) - a fight-pick feature for debutants."""
     from ..sources import pre_ufc
 
-    return pre_ufc.update(progress=progress, max_minutes=60.0 if full else 20.0)
+    try:   # the first runs fill the table (about 1,300 articles); afterwards only new fighters are read
+        have = db.query("SELECT COUNT(*) AS n FROM pre_ufc_records")[0]["n"]
+    except Exception:
+        have = 0
+    return pre_ufc.update(progress=progress, max_minutes=60.0 if full or have < 1000 else 20.0)
 
 
 STEPS: dict[str, Callable[..., dict]] = {

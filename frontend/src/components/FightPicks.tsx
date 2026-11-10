@@ -36,6 +36,11 @@ function Accuracy({ ev }: { ev: NonNullable<FightPicksResponse["evaluation"]> })
   );
 }
 
+function sideNote(f: BoutPick["fighter1"]) {
+  if (f.ufc_fights) return `Elo ${num(f.elo)}`;
+  return f.pre_ufc ? `UFC debut · ${f.pre_ufc.record} before the UFC` : "UFC debut";
+}
+
 function BoutRow({ b }: { b: BoutPick }) {
   const pa = b.p_fighter1_wins;
   const aWins = pa >= 0.5;
@@ -49,7 +54,7 @@ function BoutRow({ b }: { b: BoutPick }) {
       <div className="pick-fighters">
         <div className={`pick-name${aWins ? " win" : ""}`}>
           <FighterLink id={b.fighter1.fighter_id} name={b.fighter1.name} />
-          <span className="tiny muted">{b.fighter1.ufc_fights ? `Elo ${num(b.fighter1.elo)}` : "UFC debut"}</span>
+          <span className="tiny muted">{sideNote(b.fighter1)}</span>
         </div>
         <div className="pick-bar" aria-label={`${b.fighter1.name} ${pct(pa, 0)}, ${b.fighter2.name} ${pct(1 - pa, 0)}`}>
           <span className="pick-pct">{pct(pa, 0)}</span>
@@ -61,7 +66,7 @@ function BoutRow({ b }: { b: BoutPick }) {
         </div>
         <div className={`pick-name right${!aWins ? " win" : ""}`}>
           <FighterLink id={b.fighter2.fighter_id} name={b.fighter2.name} />
-          <span className="tiny muted">{b.fighter2.ufc_fights ? `Elo ${num(b.fighter2.elo)}` : "UFC debut"}</span>
+          <span className="tiny muted">{sideNote(b.fighter2)}</span>
         </div>
       </div>
       <div className="pick-call">
@@ -77,7 +82,8 @@ function BoutRow({ b }: { b: BoutPick }) {
         )}
       </div>
       {b.debut.length > 0 && (
-        <div className="tiny muted">{b.debut.join(" and ")} {b.debut.length > 1 ? "have" : "has"} no UFC fights yet - this pick relies on very little data.</div>
+        <div className="tiny muted">{b.debut.join(" and ")} {b.debut.length > 1 ? "have" : "has"} no UFC fights yet - this pick relies on
+          {[b.fighter1, b.fighter2].some((f) => !f.ufc_fights && f.pre_ufc) ? " the pre-UFC record and very little else." : " very little data."}</div>
       )}
     </div>
   );

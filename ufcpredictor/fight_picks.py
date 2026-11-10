@@ -68,7 +68,8 @@ GROUPS: dict[str, list[str]] = {
 # groups left out of the production model. Backtest 2015-2026 (5,819 bouts), leave-one-group-out: every group helped
 # except venue (UFC Apex / altitude), which made the picks slightly worse. With the rest: winner 62.4% (was 62.0%),
 # exact winner+method 32.9%, method 52.8%, round 47.2%, outcome log loss 1.6155 (was 1.6195).
-EXCLUDED_GROUPS: tuple[str, ...] = ("venue", "adjusted", "glicko", "pre_ufc")
+EXCLUDED_GROUPS: tuple[str, ...] = ("venue", "adjusted", "glicko")
+PRE_UFC_MAX_UFC_FIGHTS = 4      # pre-UFC record used for a fighter's first 3 UFC fights
 
 
 def feature_signature() -> str:
@@ -347,7 +348,10 @@ def _side(st: pd.DataFrame, ids: list[str | None], when: str, phys: dict[str, di
             r["late_output_ratio"] = extras.late_ratio(f, when) if f else math.nan
             r["h2h_wins"] = extras.h2h_wins(f, (opp_ids or [None] * len(ids))[idx], when)
             pre = extras.pre.get(f) if f else None
-            if pre and pre["n_fights"]:
+            n_ufc = float(s["n_fights"]) if s is not None else 0.0
+            # only while the UFC record is short: afterwards the UFC statistics say more (backtest: helps debut
+            # fights by +2.6 pts, while using it for veterans added noise)
+            if pre and pre["n_fights"] and n_ufc < PRE_UFC_MAX_UFC_FIGHTS:
                 n_pre = float(pre["n_fights"])
                 decided = n_pre - float(pre["nc"] or 0)
                 r["pre_ufc_fights"] = n_pre
@@ -356,7 +360,7 @@ def _side(st: pd.DataFrame, ids: list[str | None], when: str, phys: dict[str, di
                 r["pre_ufc_ko_rate"] = float(pre["ko_wins"]) / n_pre
                 r["pre_ufc_sub_rate"] = float(pre["sub_wins"]) / n_pre
                 r["pre_ufc_streak"] = float(pre["streak"])
-                r["pro_fights"] = n_pre + (float(s["n_fights"]) if s is not None else 0.0)
+                r["pro_fights"] = n_pre + n_ufc
         if s is not None:
             n = float(s["n_fights"])
             r["avg_fight_min"] = float(s["time_sec"]) / 60 / n if n and s["time_sec"] else math.nan
@@ -745,15 +749,23 @@ def predict_card(event: dict) -> dict[str, Any]:
         rounds_dist = {}
         for k in range(int(rounds[i])):
             rounds_dist[str(k + 1)] = float((p[0] + p[3]) * R_ko[i][k] + (p[1] + p[4]) * R_sub[i][k])
+        def pre_txt(fid):
+            pr = extras.pre.get(fid) if fid else None
+            if not pr or not pr["n_fights"]:
+                return None
+            txt = f"{pr['wins']}-{pr['losses']}" + (f"-{pr['draws']}" if pr["draws"] else "")
+            return {"record": txt, "finishes": int(pr["ko_wins"] + pr["sub_wins"])}
         name_a = ctx.names.get(r["fighter1_id"], r["fighter1_name"]) if r["fighter1_id"] else r["fighter1_name"]
         name_b = ctx.names.get(r["fighter2_id"], r["fighter2_name"]) if r["fighter2_id"] else r["fighter2_name"]
         bouts.append({
             "bout_order": r["bout_order"], "is_main_event": bool(r["is_main_event"]), "weight_class": r["weight_class"],
             "scheduled_rounds": int(rounds[i]), "title_fight": bool(ctx_rows[i]["title"]),
             "fighter1": {"fighter_id": r["fighter1_id"], "name": name_a, "elo": None if math.isnan(A["elo"][i]) else round(float(A["elo"][i]), 1),
-                         "ufc_fights": int(A["n_fights"][i]) if not math.isnan(A["n_fights"][i]) else 0},
+                         "ufc_fights": int(A["n_fights"][i]) if not math.isnan(A["n_fights"][i]) else 0,
+                         "pre_ufc": pre_txt(r["fighter1_id"])},
             "fighter2": {"fighter_id": r["fighter2_id"], "name": name_b, "elo": None if math.isnan(B["elo"][i]) else round(float(B["elo"][i]), 1),
-                         "ufc_fights": int(B["n_fights"][i]) if not math.isnan(B["n_fights"][i]) else 0},
+                         "ufc_fights": int(B["n_fights"][i]) if not math.isnan(B["n_fights"][i]) else 0,
+                         "pre_ufc": pre_txt(r["fighter2_id"])},
             "p_fighter1_wins": pa,
             "pick": {"winner": name_a if a_pick else name_b, "winner_id": r["fighter1_id"] if a_pick else r["fighter2_id"],
                      "p_win": pa if a_pick else 1 - pa, "method": METHOD_LABEL[meth_key], "p_method": float(wp[meth]),

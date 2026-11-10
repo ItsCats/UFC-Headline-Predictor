@@ -227,3 +227,35 @@ custom/hypothetical predictions and the job controls.
 * **Limits**: injuries, weight changes, future retirements, signings and matchmaking cannot be predicted from public
   statistics. Beyond about five years the model mostly cannot separate fighters, so 7- and 10-year probabilities
   are flat and should be read as "who is in the conversation", not as a prophecy.
+
+## 11. Fight-by-fight picks (winner, method, round)
+
+`ufcpredictor/fight_picks.py`, shown on the Event Predictor page and the dashboard; CLI `python -m ufcpredictor picks`.
+
+* **Model**: a LightGBM classifier over six outcomes (fighter A / B × KO-TKO / submission / decision), trained on
+  both corner orientations and averaged when predicting, so the order of the names never matters. The round of a
+  finish comes from a second model, P(round | method), limited to the scheduled rounds.
+* **Features** (all point-in-time, from the bouts before the fight): Elo, record, finish and decision rates, striking
+  and grappling rates, physical attributes, layoff, experience, home country / region, official rank, fight time and
+  late-round output (cardio), recent form, previous meetings, weight-class moves, and the **pre-UFC record** for a
+  fighter's first three UFC fights.
+* **Pre-UFC records** (`ufcpredictor/sources/pre_ufc.py`): the professional record table of the fighter's Wikipedia
+  article *as it stood the day before the UFC debut*, counting only fights before the debut. Fighters whose article
+  did not exist yet get no pre-UFC record, exactly as an observer at the time would have had none (391 of 1,302
+  fighters with articles). Records that already list UFC fights before the debut (copied from another article) are
+  rejected.
+* **Evaluation**: rolling origin; each year since 2015 is predicted by a model trained only on earlier years
+  (5,819 bouts). Every feature group is tested by adding or removing it; only groups that improve the backtest are
+  used.
+
+| Experiment (5,819 test bouts) | Winner | Winner, debut fights (1,162) | Outcome log loss | Adopted |
+|---|---|---|---|---|
+| v2 model (home, fight time, cardio, rank, rematch, weight move, form) | 62.4% | 60.8% | 1.6155 | yes |
+| + opponent-adjusted striking / takedown rates | 62.4% | - | 1.6154 (winner log loss worse) | no |
+| + Glicko rating and rating uncertainty | 62.1% | - | 1.6184 | no |
+| + pre-UFC record (all fights) | 62.6% | 62.7% | 1.6121 (winner log loss worse) | no |
+| **+ pre-UFC record (first 3 UFC fights only)** | **62.7%** | **63.4%** | **1.6130** | **yes** |
+| + venue (Apex, altitude) | no improvement | - | - | no |
+
+* **Limits**: the method and round are much harder than the winner (exact winner + method about 33%, round about
+  48% of finishes when the method is right). Picks are statistical estimates, not betting advice.
