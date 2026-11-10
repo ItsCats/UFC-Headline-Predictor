@@ -110,12 +110,23 @@ def _iso_z(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def _auth_headers() -> dict[str, str]:
+    """Wikimedia personal access token (env WIKIMEDIA_ACCESS_TOKEN, a GitHub secret in CI), if configured.
+    Authenticated clients get a much higher rate limit (about 5,000 instead of 500 requests per hour)."""
+    import os
+
+    tok = (os.environ.get("WIKIMEDIA_ACCESS_TOKEN") or "").strip()
+    return {"Authorization": f"Bearer {tok}"} if tok else {}
+
+
 class WikipediaClient:
     """Thin, polite wrapper around the MediaWiki Action API and the pageviews REST API."""
 
     def __init__(self, http: HttpClient | None = None, pageviews_http: HttpClient | None = None) -> None:
+        self.auth = _auth_headers()
         self.http = http or HttpClient(INFO.name, min_interval=1.0, respect_robots=False)
-        self.pageviews_http = pageviews_http or HttpClient("wikimedia_pageviews", min_interval=0.1)
+        # stay under the per-hour limit: ~4,800/h with a token, ~480/h without
+        self.pageviews_http = pageviews_http or HttpClient("wikimedia_pageviews", min_interval=0.75 if self.auth else 7.5)
         self.last_index_truncated = False
 
     # ------------------------------------------------------------------ core
@@ -124,7 +135,7 @@ class WikipediaClient:
         full = {"action": "query", "format": "json", "formatversion": "2", "maxlag": "5", **params}
         force = False
         for attempt in range(_MAXLAG_RETRIES + 1):
-            res = self.http.get(API_URL, params=full, cache_ttl=cache_ttl, force_refresh=force)
+            res = self.http.get(API_URL, params=full, headers=self.auth or None, cache_ttl=cache_ttl, force_refresh=force)
             try:
                 data = res.json()
             except ValueError as exc:
@@ -340,7 +351,7 @@ class WikipediaClient:
         last_complete = (today.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
         # complete months older than the last one are final; otherwise re-check daily
         ttl = FOREVER if em < last_complete else 24 * 3600
-        res = self.pageviews_http.get(url, cache_ttl=ttl, accept_status=(200, 404))
+        res = self.pageviews_http.get(url, headers=self.auth or None, cache_ttl=ttl, accept_status=(200, 404))
         if res.status == 404:
             return None
         try:

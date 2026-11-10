@@ -30,6 +30,8 @@ jobs:
     env:
       UFCP_DATA_DIR: ${{ github.workspace }}/data
       PYTHONUNBUFFERED: "1"
+      # optional: Wikimedia personal access token (higher Wikipedia API limits); empty = anonymous access
+      WIKIMEDIA_ACCESS_TOKEN: ${{ secrets.WIKIMEDIA_ACCESS_TOKEN }}
     steps:
       - uses: actions/checkout@v4
 
