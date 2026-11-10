@@ -32,7 +32,7 @@ STAT_FIELDS = ("kd", "sig_landed", "sig_attempted", "total_landed", "total_attem
                "sub_att", "rev", "ctrl_sec", "head_landed", "body_landed", "leg_landed", "distance_landed",
                "clinch_landed", "ground_landed")
 STEP_ORDER = ["ufcstats_mirror", "espn", "wikipedia_events", "roster", "wikipedia_rankings", "official_rankings",
-              "wikipedia_pageviews", "pre_ufc_records", "sherdog", "ufcstats_direct", "finalize"]
+              "wikipedia_pageviews", "pre_ufc_records", "espn_careers", "sherdog", "ufcstats_direct", "finalize"]
 
 
 def _noop(p: float, msg: str) -> None:
@@ -1209,6 +1209,13 @@ def step_pre_ufc_records(progress: Progress = _noop, full: bool = False) -> dict
     return pre_ufc.update(progress=progress, max_minutes=60.0 if full or have < 1000 else 20.0)
 
 
+def step_espn_careers(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
+    """ESPN: missing height / reach / stance / date of birth, and pre-UFC fight logs (seeded, then new fighters)."""
+    from ..sources import espn_careers
+
+    return espn_careers.update(progress=progress, max_minutes=45.0 if full else 15.0)
+
+
 STEPS: dict[str, Callable[..., dict]] = {
     "ufcstats_mirror": step_ufcstats_mirror,
     "espn": step_espn,
@@ -1218,12 +1225,13 @@ STEPS: dict[str, Callable[..., dict]] = {
     "official_rankings": step_official_rankings,
     "wikipedia_pageviews": step_wikipedia_pageviews,
     "pre_ufc_records": step_pre_ufc_records,
+    "espn_careers": step_espn_careers,
     "sherdog": step_sherdog,
     "ufcstats_direct": step_ufcstats_direct,
     "finalize": step_finalize,
 }
 STEP_SOURCE = {"ufcstats_mirror": "ufcstats_mirror", "espn": "espn", "wikipedia_events": "wikipedia", "roster": "wikipedia",
-               "wikipedia_rankings": "wikipedia", "official_rankings": None, "wikipedia_pageviews": "wikimedia_pageviews", "pre_ufc_records": "wikipedia",
+               "wikipedia_rankings": "wikipedia", "official_rankings": None, "wikipedia_pageviews": "wikimedia_pageviews", "pre_ufc_records": "wikipedia", "espn_careers": "espn",
                "sherdog": "sherdog", "ufcstats_direct": "ufcstats_direct", "finalize": None}
 
 

@@ -292,6 +292,21 @@ CREATE TABLE IF NOT EXISTS pre_ufc_records (
     parser_version TEXT,
     retrieved_at TEXT
 );
+CREATE TABLE IF NOT EXISTS espn_physicals (
+    fighter_id TEXT PRIMARY KEY,
+    height_in REAL, reach_in REAL, stance TEXT, dob TEXT,
+    fetched_at TEXT
+);
+CREATE TABLE IF NOT EXISTS espn_fight_log (       -- non-UFC professional fights before the UFC debut (ESPN)
+    fighter_id TEXT NOT NULL,
+    comp_id TEXT NOT NULL,
+    espn_id TEXT, league TEXT, date TEXT, result TEXT, method TEXT, opp_espn_id TEXT, round INTEGER,
+    PRIMARY KEY (fighter_id, comp_id)
+);
+CREATE TABLE IF NOT EXISTS espn_log_status (
+    fighter_id TEXT PRIMARY KEY,
+    espn_id TEXT, debut TEXT, n_fights INTEGER, done_at TEXT, version TEXT
+);
 CREATE TABLE IF NOT EXISTS pick_log (
     event_id TEXT NOT NULL,
     pair TEXT NOT NULL,              -- the two fighter ids, sorted, joined by '|'

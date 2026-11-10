@@ -263,9 +263,19 @@ def update(progress: Callable[[float, str], None] | None = None, max_minutes: fl
 
 
 def records() -> dict[str, dict[str, Any]]:
-    """``{fighter_id: summary}`` for fighters whose pre-UFC record is known."""
+    """``{fighter_id: summary}`` for fighters whose pre-UFC record is known.
+
+    ESPN fight logs (dated fights before the debut, far wider coverage) come first; the Wikipedia record table as of
+    the debut fills in fighters ESPN does not list."""
     try:
         rows = db.query("SELECT * FROM pre_ufc_records WHERE has_record=1")
     except Exception:
-        return {}
-    return {r["fighter_id"]: r for r in rows}
+        rows = []
+    out = {r["fighter_id"]: {**r, "source": "wikipedia"} for r in rows}
+    try:
+        from .espn_careers import summaries
+
+        out.update(summaries())
+    except Exception as exc:     # the ESPN tables may not exist yet
+        log.info("pre-UFC: ESPN fight logs unavailable: %s", exc)
+    return out

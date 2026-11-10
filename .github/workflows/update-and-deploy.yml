@@ -17,7 +17,7 @@ on:
         default: false
 
 permissions:
-  contents: read
+  contents: write     # the database backup is kept as an asset of a (private) "data-backup" release
 
 concurrency:
   group: ufc-pipeline
@@ -46,6 +46,20 @@ jobs:
             !data/artifacts/features
           key: ufc-data-${{ github.run_id }}
           restore-keys: ufc-data-
+
+      - name: Restore the database from the backup release if the cache was lost
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ ! -f data/ufc.sqlite3 ]; then
+            mkdir -p data
+            if gh release download data-backup -p ufc-db.sqlite3.gz -D /tmp --repo "${{ github.repository }}"; then
+              gunzip -c /tmp/ufc-db.sqlite3.gz > data/ufc.sqlite3
+              echo "Restored data/ufc.sqlite3 from the data-backup release"
+            else
+              echo "No cache and no backup release yet - starting from an empty database"
+            fi
+          fi
 
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
@@ -92,6 +106,21 @@ jobs:
             data
             !data/artifacts/features
           key: ufc-data-${{ github.run_id }}
+
+      - name: Back up the database (prediction log, pick log, track record) to the data-backup release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f data/ufc.sqlite3 ]; then
+            python -c "import sqlite3; s=sqlite3.connect('data/ufc.sqlite3'); d=sqlite3.connect('/tmp/ufc-db.sqlite3'); s.backup(d); d.close()"
+            gzip -f -9 /tmp/ufc-db.sqlite3
+            gh release view data-backup --repo "${{ github.repository }}" >/dev/null 2>&1 || \
+              gh release create data-backup --repo "${{ github.repository }}" --prerelease --title "Data backup" \
+                --notes "Latest copy of data/ufc.sqlite3, replaced by every pipeline run. Not a software release."
+            gh release upload data-backup /tmp/ufc-db.sqlite3.gz --clobber --repo "${{ github.repository }}" \
+              || echo "::warning::database backup upload failed"
+          fi
 
       - name: Upload site + logs (for inspection)
         if: always()
