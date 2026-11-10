@@ -16,3 +16,6 @@ frontend/.vite/
 Thumbs.db
 .vscode/
 .idea/
+
+# local agent worktrees / tool state
+.claude/
