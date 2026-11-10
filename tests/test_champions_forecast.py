@@ -182,6 +182,23 @@ def test_evaluate_reports_stages_on_same_rows():
         assert sum(c["count"] for c in a["calibration"]) == a["n_forecasts"]
 
 
+def test_tail_caps_wilson_and_monotone():
+    # 40 past 3-year forecasts above the threshold, 8 came true -> cap = upper 90% Wilson bound of 8/40
+    p3, y3 = np.full(40, 0.6), np.array([1] * 8 + [0] * 32)
+    caps = CF._fit_tail_caps({1: (np.full(5, 0.5), np.zeros(5)), 3: (p3, y3), 10: (np.full(50, 0.7), np.zeros(50))})
+    assert 1 not in caps and 2 not in caps                      # too few past high forecasts at 1 year
+    u = CF._wilson_upper(8, 40)
+    assert 0.31 < u < 0.33 and caps[3] == caps[5] == caps[7] == u
+    assert caps[10] == u                                         # never below a shorter horizon's cap
+    P = np.array([[0.1, 0.2, 0.5, 0.7, 0.8, 0.9],
+                  [0.4, 0.45, 0.5, 0.55, 0.6, 0.65],
+                  [0.01, 0.02, 0.03, 0.05, 0.07, 0.1]])
+    out = CF._apply_tail(P, {2: 0.3, 3: u, 5: u, 7: u, 10: u}, exempt=np.array([False, False, True]))
+    assert (np.diff(out, axis=1) >= 0).all() and (out[:2, 1:] <= max(u, 0.3) + 1e-12).all()
+    assert out[1, 0] <= out[1, 1] == 0.3                         # a 1-year value above the 2-year cap is lowered
+    assert np.allclose(out[2], P[2]) and np.allclose(out[0, :2], [0.1, 0.2])
+
+
 def test_cap_divisions_keeps_fixed():
     pk = np.array([0.5, 0.4, 0.4, 0.3])
     divs = np.array(["A", "A", "A", "B"], dtype=object)

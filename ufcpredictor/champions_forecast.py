@@ -292,11 +292,67 @@ class _Forecaster:
 
 # ------------------------------------------------------------------------------------------ evaluation
 # Post-processing stages scored by evaluate(): the model's raw output, + per-horizon Platt calibration, + division
-# caps, + both. Calibration and caps are fitted only on outcomes known at each forecast date (nested rolling fit).
-# Measured (docs/METHODOLOGY.md section 10): the caps lower the Brier score at every horizon, while the nested Platt
-# step makes the hazard model worse (higher Brier / log loss, lower AUC) - so the forecast publishes raw + caps.
-STAGES = ("raw", "calibrated", "capped", "calibrated_capped")
-PUBLISHED_STAGE = "capped"
+# caps, + both, + a tail rule (Wilson cap or isotonic). All are fitted only on outcomes known at each forecast date.
+# Measured (docs/METHODOLOGY.md section 10): the caps lower the Brier score at every horizon, the nested Platt
+# step makes the hazard model worse, and the tail rule below costs nothing - so the forecast publishes caps + tail.
+STAGES = ("raw", "calibrated", "capped", "calibrated_capped", "capped_tail", "capped_isotonic")
+PUBLISHED_STAGE = "capped_tail"
+# Tail rule: the forecasts above TAIL_THRESHOLD were overconfident (e.g. 10-year forecasts made from 2010 on averaged
+# 55% and came true 21%). Each horizon's probabilities are capped at the upper 90% Wilson bound of the realised rate
+# among past forecasts above the threshold (division-capped, outcome known), the caps made non-decreasing in the
+# horizon (a horizon without enough past forecasts borrows the largest cap of a shorter one).
+TAIL_THRESHOLD = 0.35
+TAIL_MIN_N = 10
+TAIL_Z = 1.6449        # two-sided 90% interval
+
+
+def _wilson_upper(x: float, n: float, z: float = TAIL_Z) -> float:
+    if n <= 0:
+        return 1.0
+    ph = x / n
+    centre = ph + z * z / (2 * n)
+    half = z * math.sqrt(ph * (1 - ph) / n + z * z / (4 * n * n))
+    return float(min(1.0, (centre + half) / (1 + z * z / n)))
+
+
+def _fit_tail_caps(past: dict[int, tuple[np.ndarray, np.ndarray]]) -> dict[int, float]:
+    """{horizon: cap} from past (forecast, outcome) pairs per horizon; non-decreasing in the horizon."""
+    caps: dict[int, float] = {}
+    best = None
+    for k in HORIZONS:
+        if k in past:
+            p, y = past[k]
+            top = p > TAIL_THRESHOLD
+            if top.sum() >= TAIL_MIN_N:
+                u = _wilson_upper(float(y[top].sum()), float(top.sum()))
+                best = u if best is None else max(best, u)
+        if best is not None:
+            caps[k] = best
+    return caps
+
+
+def _apply_tail(P: np.ndarray, caps: dict[int, float], exempt: np.ndarray | None = None) -> np.ndarray:
+    """Cap each horizon's column, then make every row monotone (no horizon above a later one). ``exempt`` rows
+    (booked title fights, whose chance comes from the fight-pick model) are left unchanged."""
+    out = np.array(P, dtype=float, copy=True)
+    for j, k in enumerate(HORIZONS):
+        if k in caps:
+            out[:, j] = np.minimum(out[:, j], caps[k])
+    out = np.minimum.accumulate(out[:, ::-1], axis=1)[:, ::-1]
+    if exempt is not None and exempt.any():
+        out[exempt] = P[exempt]
+    return out
+
+
+def _isotonic_tail(past_p: np.ndarray, past_y: np.ndarray, p: np.ndarray) -> np.ndarray:
+    """Alternative tail rule (measured, not published): isotonic fit of past outcomes, used only to lower
+    forecasts above TAIL_THRESHOLD."""
+    from sklearn.isotonic import IsotonicRegression
+
+    if (past_p > TAIL_THRESHOLD).sum() < TAIL_MIN_N:
+        return p
+    iso = IsotonicRegression(out_of_bounds="clip", y_min=0.0, y_max=1.0).fit(past_p, past_y)
+    return np.where(p > TAIL_THRESHOLD, np.minimum(p, iso.predict(p)), p)
 
 
 def _score(p: np.ndarray, y: np.ndarray, hits: list[float]) -> dict[str, Any]:
@@ -315,43 +371,68 @@ def evaluate(panel: pd.DataFrame, return_arrays: bool = False, method: str = "ha
     divs = panel["division"].to_numpy(dtype=object)
     this_year = date.today().year
     labels = {k: _labels(panel, k) for k in HORIZONS}
-    rec: dict[int, list[tuple[int, np.ndarray, np.ndarray, np.ndarray]]] = {k: [] for k in HORIZONS}
+    # per forecast year Y: every stage's (n_Y, len(HORIZONS)) matrix, outcomes, and which rows are scored per horizon
+    S: dict[int, dict[str, np.ndarray]] = {}
+    ymat: dict[int, np.ndarray] = {}
+    scored: dict[int, dict[int, np.ndarray]] = {}
+
+    def past(stage: str, Y: int) -> dict[int, tuple[np.ndarray, np.ndarray]]:
+        """Forecasts of earlier years whose k-year outcome was known at Y, per horizon."""
+        out_: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        for j, k in enumerate(HORIZONS):
+            ps = [(S[Yp][stage][o, j], ymat[Yp][o, j]) for Yp in S if Yp + k <= Y for kk, o in scored[Yp].items() if kk == k]
+            if ps:
+                out_[k] = (np.concatenate([a for a, _ in ps]), np.concatenate([b for _, b in ps]))
+        return out_
+
     for Y in sorted(set(snap_year.tolist())):
         f = _Forecaster(method).fit(panel, f"{Y}-01-01")
         if f.model is None:
             continue
         sel = snap_year == Y
-        P = None
-        for j, k in enumerate(HORIZONS):
-            y, obs = labels[k]
-            o = obs[sel]
-            if o.sum() < 50 or Y + k > this_year:
-                continue
-            P = f.predict(panel[sel]) if P is None else P
-            rec[k].append((Y, P[o, j], y[sel][o], divs[sel][o]))
-    caps_at: dict[int, dict] = {}
-    out, arrays = [], {}
-    for k in HORIZONS:
-        if not rec[k]:
+        tests = {}
+        for k in HORIZONS:
+            o = labels[k][1][sel]
+            if o.sum() >= 50 and Y + k <= this_year:
+                tests[k] = o
+        if not tests:
             continue
-        stage_p: dict[str, list] = {s: [] for s in STAGES}
-        hits: dict[str, list] = {s: [] for s in STAGES}
-        for Y, p, y, dv in rec[k]:
-            prev = [(pp, yy) for Yp, pp, yy, _ in rec[k] if Yp + k <= Y]
-            cal = _fit_calibrators({k: (np.concatenate([a for a, _ in prev]), np.concatenate([b for _, b in prev]))}) if prev else {}
-            pc = _apply_cal(cal, k, p)
-            if Y not in caps_at:
-                caps_at[Y] = _expected_new_champions(panel, known_by=f"{Y}-01-01")
-            caps = {d: v for (d, kk), v in caps_at[Y].items() if kk == k}
-            for s, ps in zip(STAGES, (p, pc, _cap_divisions(p, dv, caps), _cap_divisions(pc, dv, caps))):
-                stage_p[s].append(ps)
-                hits[s].append(y[np.argsort(-ps, kind="stable")[:10]].mean())
-        yy = np.concatenate([r[2] for r in rec[k]])
-        stages = {s: _score(np.concatenate(stage_p[s]), yy, hits[s]) for s in STAGES}
-        out.append({"horizon_years": k, "n_forecasts": int(len(yy)), "n_snapshots": len(rec[k]),
+        raw = f.predict(panel[sel])
+        dv = divs[sel]
+        cal = _fit_calibrators(past("raw", Y))
+        calibrated = np.column_stack([_apply_cal(cal, k, raw[:, j]) for j, k in enumerate(HORIZONS)])
+        caps_all = _expected_new_champions(panel, known_by=f"{Y}-01-01")
+
+        def div_capped(P):
+            C_ = np.column_stack([_cap_divisions(P[:, j], dv, {d: v for (d, kk), v in caps_all.items() if kk == k})
+                                  for j, k in enumerate(HORIZONS)])
+            return np.maximum.accumulate(C_, axis=1)           # monotone in the horizon, as published
+
+        capped = div_capped(raw)
+        pc = past("capped", Y)
+        iso = np.column_stack([_isotonic_tail(*pc[k], capped[:, j]) if k in pc else capped[:, j]
+                               for j, k in enumerate(HORIZONS)])
+        S[Y] = {"raw": raw, "calibrated": calibrated, "capped": capped, "calibrated_capped": div_capped(calibrated),
+                "capped_tail": _apply_tail(capped, _fit_tail_caps(pc)),
+                "capped_isotonic": np.minimum.accumulate(iso[:, ::-1], axis=1)[:, ::-1]}
+        ymat[Y] = np.column_stack([labels[k][0][sel] for k in HORIZONS])
+        scored[Y] = tests
+    out, arrays = [], {}
+    for j, k in enumerate(HORIZONS):
+        years = [Y for Y in S if k in scored[Y]]
+        if not years:
+            continue
+        yy = np.concatenate([ymat[Y][scored[Y][k], j] for Y in years])
+        stages = {}
+        for s in STAGES:
+            ps = [S[Y][s][scored[Y][k], j] for Y in years]
+            hits = [ymat[Y][scored[Y][k], j][np.argsort(-p, kind="stable")[:10]].mean() for Y, p in zip(years, ps)]
+            stages[s] = _score(np.concatenate(ps), yy, hits)
+        out.append({"horizon_years": k, "n_forecasts": int(len(yy)), "n_snapshots": len(years),
                     "base_rate": float(yy.mean()), **stages[PUBLISHED_STAGE], "stage": PUBLISHED_STAGE,
                     "stages": stages})
-        arrays[k] = (np.concatenate(stage_p["raw"]), yy)
+        arrays[k] = {s: (np.concatenate([S[Y][s][scored[Y][k], j] for Y in years]), yy) for s in STAGES}
+        arrays[k]["year"] = np.concatenate([np.full(int(scored[Y][k].sum()), Y) for Y in years])
     if return_arrays:
         return out, arrays
     return out
@@ -546,7 +627,9 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
     if len(panel) < 2000:
         raise InsufficientDataError("Not enough history for the champion forecast.")
     progress(0.62, "Evaluating historical forecasts")
-    evaluation = evaluate(panel)
+    evaluation, oos = evaluate(panel, return_arrays=True)
+    # tail rule fitted on every past out-of-sample (division-capped) forecast whose outcome is known
+    tail_caps = _fit_tail_caps({k: v["capped"] for k, v in oos.items()})
     expected = _expected_new_champions(panel)
     progress(0.8, "Fitting the final hazard model")
     today = (date.today() + timedelta(days=1)).isoformat()
@@ -565,7 +648,7 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
     cand = cand_all[~cand_all.index.isin(list(gone))]
     excluded = []
     if len(excluded_rows):
-        p_raw = model.predict(excluded_rows)[:, -1]
+        p_raw = _apply_tail(model.predict(excluded_rows), tail_caps)[:, -1]
         for fid, p in sorted(zip(excluded_rows.index, p_raw), key=lambda t: -t[1])[:25]:
             st = gone[fid]
             excluded.append({"fighter_id": fid, "name": ctx.names.get(fid, fid),
@@ -585,12 +668,17 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
         for fid, b in booked.items():
             i = pos[fid]
             if b["years_until"] <= k:   # wins the booked fight, or (if not) the model's usual chance afterwards
-                pk[i] = b["p_win"] + (1 - b["p_win"]) * pk[i]
+                pk[i] = b["p_win"] + (1 - b["p_win"]) * min(pk[i], tail_caps.get(k, 1.0))
                 fixed[i] = True
         # a division can only crown so many new champions: cap each division's total at its historical average
         # (fighters with a booked title fight keep their probability; the rest of the division shrinks)
         cum[:, j] = _cap_divisions(pk, divs, {d: v for (d, kk), v in expected.items() if kk == k}, fixed)
     cum = np.maximum.accumulate(np.nan_to_num(cum, nan=0.0), axis=1)   # monotone in the horizon
+    # tail rule: no forecast above what past high forecasts achieved (upper 90% Wilson bound); rows stay monotone.
+    # Booked title fights keep the fight's win chance (their model part was capped above).
+    booked_rows = np.isin(np.arange(len(cand)), [pos[f] for f in booked])
+    cum = _apply_tail(cum, tail_caps, exempt=booked_rows)
+    assert (np.diff(cum, axis=1) >= -1e-12).all(), "cumulative probabilities must be monotone in the horizon"
     # yearly probabilities: interpolate the cumulative curve to every year 1..10, then take increments
     yrs = np.arange(1, 11)
     cum_y = np.vstack([np.interp(yrs, HORIZONS, row) for row in cum])
@@ -630,7 +718,9 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
         if f["fighter_id"] in st.index:
             s = st.loc[f["fighter_id"]]
             f["ufc_record"] = f"{int(s['wins'])}-{int(s['losses'])}" + (f"-{int(s['draws'])}" if s["draws"] else "")
-    fighters.sort(key=lambda f: -f["p_within"]["10"])
+    # fighters held at the same tail cap keep the model's own order
+    raw_rank = {fid: (float(raw[i, -1]), float(raw[i, HORIZONS.index(5)])) for i, fid in enumerate(cand.index)}
+    fighters.sort(key=lambda f: (-f["p_within"]["10"], -f["p_within"]["5"], *(-v for v in raw_rank[f["fighter_id"]])))
     by_div: dict[str, list] = {}
     for f in fighters:
         if f["division"]:
@@ -653,8 +743,11 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
                         "division over that horizon (only one belt per division). Fighters who are no longer on the "
                         "UFC roster (retired or released, per Wikipedia's 'List of current UFC fighters') are left "
                         "out before the caps are applied. A booked title fight adds the chance of winning it (the "
-                        "fight-pick model blended with Elo recalibrated on past title fights). A per-horizon Platt "
-                        "recalibration was tested out of sample and made the forecasts worse, so it is not applied."),
+                        "fight-pick model blended with Elo recalibrated on past title fights). Past forecasts above "
+                        f"{TAIL_THRESHOLD:.0%} were overconfident, so no forecast exceeds the upper 90% bound of how "
+                        "often such forecasts came true (" + ", ".join(f"{k} y: {v:.0%}" for k, v in tail_caps.items())
+                        + "), except the chance of winning a booked title fight. A per-horizon Platt recalibration "
+                        "was tested out of sample and made the forecasts worse, so it is not applied."),
         "method": ("A discrete-time hazard model: a logistic regression of 'first UFC title (undisputed or interim) "
                    "in year j after the snapshot, given none before' (j = 1-10, with horizon interactions), trained "
                    "on every fully elapsed year of yearly snapshots of every active UFC fighter since "
