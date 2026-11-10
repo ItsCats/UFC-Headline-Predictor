@@ -2,7 +2,7 @@
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import { useApi } from "../api/hooks";
-import type { ChampionEntry, DashboardResponse, FighterSummary, UpcomingEvent } from "../api/types";
+import type { BoutPick, ChampionEntry, DashboardResponse, FighterSummary, UpcomingEvent } from "../api/types";
 import { AccuracyCard } from "../components/Accuracy";
 import { ConfidenceBadge, EventTypeBadge, StatusPill } from "../components/Badges";
 import { Card, FighterLink, PageHeader, StatTile } from "../components/Common";
@@ -32,12 +32,47 @@ function DateBlock({ d }: { d: string | null }) {
   );
 }
 
+const norm = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z]/g, "");
+
+/** The fight pick for the announced main event: winner, method and (for finishes) the round. */
+function MainEventPick({ e, to }: { e: UpcomingEvent; to: string }) {
+  const st = useApi((s) => api.fightPicks(e.event_id, s), [e.event_id]);
+  const bouts = st.data?.available ? st.data.bouts ?? [] : [];
+  const a = e.announced_main_event;
+  const want = a ? [norm(a.fighter1), norm(a.fighter2)].sort().join("|") : null;
+  const b: BoutPick | undefined =
+    bouts.find((x) => want && [norm(x.fighter1.name), norm(x.fighter2.name)].sort().join("|") === want) ??
+    bouts.find((x) => x.is_main_event);
+  if (!b) return null;
+  const pk = b.pick;
+  const how = pk.method === "Decision" ? "decision" : pk.method === "Submission" ? "submission" : "KO/TKO";
+  // show the names as the announcement spells them (accents etc.)
+  const shown = (n: string) => (a ? [a.fighter1, a.fighter2].find((x) => norm(x) === norm(n)) : undefined) ?? n;
+  const winner = shown(pk.winner);
+  const loser = shown(pk.winner === b.fighter1.name ? b.fighter2.name : b.fighter1.name);
+  return (
+    <Link to={to} className="main-pick" title="Open the fight-by-fight picks for this card">
+      <span className="main-pick-label">Predicted result</span>
+      <span className="main-pick-call">
+        <strong>{winner}</strong> beats {loser} by <strong>{how}</strong>
+        {pk.method !== "Decision" && pk.round ? <> in <strong>round {pk.round.round}</strong></> : null}
+      </span>
+      <span className="tiny secondary">
+        {pct(pk.p_win, 0)} to win · ends by decision {pct(b.p_decision, 0)}, KO/TKO {pct(b.p_ko, 0)}, submission {pct(b.p_sub, 0)} · just a prediction
+      </span>
+    </Link>
+  );
+}
+
 function EventRow({ e }: { e: UpcomingEvent }) {
+  const picksLink = `/predict?event=${encodeURIComponent(e.name)}&view=picks`;
   return (
     <div className="event-row">
       <DateBlock d={e.date} />
       <div style={{ minWidth: 0 }}>
-        <div className="event-name">{e.name}</div>
+        <Link className="event-name event-link" to={picksLink} title="See the predictions for every fight on this card">
+          {e.name} <span className="event-link-arrow" aria-hidden="true">›</span>
+        </Link>
         <div className="row small secondary mt-8" style={{ gap: 6 }}>
           <EventTypeBadge type={e.event_type} />
           <span className="badge badge-outline">{daysUntil(e.days_until)}</span>
@@ -56,6 +91,7 @@ function EventRow({ e }: { e: UpcomingEvent }) {
             <span className="muted">Main event not announced</span>
           )}
         </div>
+        {e.announced_main_event && <MainEventPick e={e} to={picksLink} />}
       </div>
       <div className="event-pick">
         <span className="pick-label">Model top pick</span>
@@ -70,8 +106,8 @@ function EventRow({ e }: { e: UpcomingEvent }) {
         ) : (
           <span className="small muted">No cached prediction yet.</span>
         )}
-        <Link className="small" to={`/predict?event=${encodeURIComponent(e.name)}`}>
-          Open in predictor →
+        <Link className="small strong" to={picksLink}>
+          Fight-by-fight picks →
         </Link>
       </div>
     </div>

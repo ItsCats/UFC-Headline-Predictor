@@ -1,4 +1,5 @@
 /** Fight-by-fight picks (winner, method, round) for an event's announced card. */
+import { useEffect, useRef } from "react";
 import { api } from "../api/client";
 import { useApi } from "../api/hooks";
 import type { BoutPick, FightPicksResponse } from "../api/types";
@@ -82,12 +83,22 @@ function BoutRow({ b }: { b: BoutPick }) {
   );
 }
 
-export function FightPicks({ eventId }: { eventId: string }) {
+export function FightPicks({ eventId, autoScroll = false }: { eventId: string; autoScroll?: boolean }) {
   const st = useApi((s) => api.fightPicks(eventId, s), [eventId]);
+  const ref = useRef<HTMLDivElement>(null);
+  const scrolled = useRef(false);
+  const ready = !!st.data?.available && !!st.data.bouts?.length;
+  useEffect(() => {
+    if (autoScroll && ready && !scrolled.current && ref.current) {
+      scrolled.current = true;
+      ref.current.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [autoScroll, ready]);
   if (st.loading && !st.data) return <SkeletonCard height={240} />;
   const d = st.data;
   if (st.error || !d || !d.available || !d.bouts?.length) return null;   // no card announced: nothing to show
   return (
+    <div ref={ref} id="fight-picks" style={{ scrollMarginTop: 80 }}>
     <Card title="Fight-by-fight picks" sub={`${d.bouts.length} announced bouts · winner, method and round for every fight`}>
       <div className="alert alert-warning" role="note" style={{ marginBottom: 14 }}>
         <IconAlert />
@@ -104,5 +115,6 @@ export function FightPicks({ eventId }: { eventId: string }) {
         {d.method} Model trained {d.model ? date(d.model.trained_at) : "—"} on {num(d.model?.n_bouts)} UFC bouts; updated every day.
       </p>
     </Card>
+    </div>
   );
 }

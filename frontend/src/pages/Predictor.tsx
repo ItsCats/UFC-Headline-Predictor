@@ -652,6 +652,7 @@ function NotPrecomputed({ error, onPick }: { error: ApiError; onPick: (name: str
 export function Predictor() {
   const [params, setParams] = useSearchParams();
   const initialEvent = params.get("event") ?? "";
+  const [focusPicks] = useState(() => params.get("view") === "picks");   // from the dashboard's event links
   const [result, setResult] = useState<PredictionResult | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [busy, setBusy] = useState(false);
@@ -729,7 +730,7 @@ export function Predictor() {
             <Disclaimer text={result.disclaimer} />
             <EventHeader r={result} />
             {result.announced_main_event && <AnnouncedMainEvent a={result.announced_main_event} />}
-            {result.event.event_id && <FightPicks eventId={result.event.event_id} />}
+            {result.event.event_id && <FightPicks eventId={result.event.event_id} autoScroll={focusPicks} />}
             <Warnings items={result.data_warnings} />
             <Card title="Most likely main events" sub={`P(this exact pairing headlines) · ${result.matchups.length} candidates shown + other`} flush>
               <MatchupTable r={result} />
