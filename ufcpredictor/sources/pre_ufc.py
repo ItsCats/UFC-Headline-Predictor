@@ -175,9 +175,30 @@ def update(progress: Callable[[float, str], None] | None = None, max_minutes: fl
                 (as_of is not None or (old["retrieved_at"] or "") >= stale):
             continue
         todo.append((f, r["wiki_title"], as_of))
+    # upcoming-card fighters first (they matter for the live picks), then the newest debuts
+    todo.sort(key=lambda t: t[2] or "9999", reverse=True)
     t0, done, found = time.monotonic(), 0, 0
     progress(0.0, f"Pre-UFC records: {len(todo)} fighters to read")
-    # 1) the revision current the day before each debut (one light request each), 2) contents in batches
+
+    def save(revs: list[tuple[str, str, str | None, int | None]]) -> None:
+        nonlocal done, found
+        content = client.revisions_by_ids([r for *_, r in revs if r]) if revs else {}
+        rows = []
+        for f, title, as_of, revid in revs:
+            recs = parse_record(content[revid]["wikitext"]) if revid and revid in content else []
+            s = summarise(recs, as_of)
+            has = bool(revid) and bool(recs)
+            found += has
+            rows.append({"fighter_id": f, "wiki_title": title, "as_of": as_of, "revid": revid,
+                         "has_record": int(has), **{k: (v if has else None) for k, v in s.items()},
+                         "rows_json": json.dumps(recs) if has else None,
+                         "parser_version": PARSER_VERSION, "retrieved_at": db.utcnow_iso()})
+            done += 1
+        with db.session() as conn:
+            db.upsert_many(conn, "pre_ufc_records", rows, ["fighter_id"])
+
+    # 1) the revision current the day before each debut (one light request each), 2) contents in batches,
+    # saved every 50 fighters so an interrupted run keeps its work
     revs: list[tuple[str, str, str | None, int | None]] = []
     for i, (f, title, as_of) in enumerate(todo):
         if time.monotonic() - t0 > max_minutes * 60:
@@ -195,22 +216,11 @@ def update(progress: Callable[[float, str], None] | None = None, max_minutes: fl
                 revs.append((f, title, as_of, int(page["revid"]) if page and page.get("revid") else None))
         except UFCPError as exc:
             log.info("pre-UFC: %s skipped (%s)", title, exc)
-        if i % 50 == 0:
-            progress(0.8 * i / max(1, len(todo)), f"Looked up {i}/{len(todo)} article revisions")
-    content = client.revisions_by_ids([r for *_, r in revs if r]) if revs else {}
-    rows = []
-    for f, title, as_of, revid in revs:
-        recs = parse_record(content[revid]["wikitext"]) if revid and revid in content else []
-        s = summarise(recs, as_of)
-        has = bool(revid) and bool(recs)
-        found += has
-        rows.append({"fighter_id": f, "wiki_title": title, "as_of": as_of, "revid": revid,
-                     "has_record": int(has), **{k: (v if has else None) for k, v in s.items()},
-                     "rows_json": json.dumps(recs) if has else None,
-                     "parser_version": PARSER_VERSION, "retrieved_at": db.utcnow_iso()})
-        done += 1
-    with db.session() as conn:
-        db.upsert_many(conn, "pre_ufc_records", rows, ["fighter_id"])
+        if len(revs) >= 50:
+            save(revs)
+            revs = []
+            progress(0.95 * (i + 1) / max(1, len(todo)), f"Read {i + 1}/{len(todo)} fighters' pre-UFC records")
+    save(revs)
     progress(1.0, f"Pre-UFC records: {found}/{done} articles had a record table")
     return {"looked_up": done, "with_record": found, "remaining": len(todo) - done, "titles_resolved": resolved}
 
