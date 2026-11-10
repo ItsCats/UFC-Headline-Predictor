@@ -1,4 +1,4 @@
-# Headliner Predictor – web UI
+# MMA Predictor – web UI
 
 React 18 + TypeScript + Vite single-page app. The production build is written to `../ufcpredictor/web/` and is served
 by the FastAPI backend (which returns `index.html` for every non-`/api` path, so client-side routes work on reload), or by a
@@ -80,6 +80,6 @@ src/
 * No external requests: no CDN, web fonts or analytics (system font stack, inline SVG icons).
 * White ufc.com-inspired theme by default (black navigation, one red accent `#d20a0a`, bold uppercase condensed
   headings from local fonts, sharp corners); the dark theme toggle is stored in `localStorage["ufcp-theme"]`.
-* No UFC logos or trademarks: the brand is "Headliner Predictor"; the footer states the project is independent.
+* No UFC logos or trademarks: the brand is "MMA Predictor" (mmapredictor.net); the footer states the project is independent.
 * Chart colours use a fixed categorical order (`lib/theme.tsx`): red first ("our pick" - the selected model, the
   model's probabilities), then black and grey, then distinct hues; a model / series keeps its colour when filters change.

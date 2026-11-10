@@ -22,11 +22,11 @@ const NAV = [
 
 function Brand() {
   return (
-    <NavLink to="/" className="brand" aria-label="Headliner Predictor home">
-      <span className="brand-mark" aria-hidden="true">HP</span>
+    <NavLink to="/" className="brand" aria-label="MMA Predictor home">
+      <span className="brand-mark" aria-hidden="true">MP</span>
       <span className="brand-text">
-        <strong>Headliner Predictor</strong>
-        <span>Main-event forecasts</span>
+        <strong>MMA Predictor</strong>
+        <span>Fight forecasts</span>
       </span>
     </NavLink>
   );
@@ -131,7 +131,7 @@ export function Layout({ children }: { children: ReactNode }) {
         </main>
         <footer className="site-footer">
           <span>
-            <strong>Headliner Predictor</strong> · Independent project - not affiliated with the UFC. Model estimates, not guarantees.
+            <strong>MMA Predictor</strong> · Independent project - not affiliated with the UFC. Model estimates, not guarantees.
           </span>
           {staticMode && manifest && <span>Snapshot generated {dateTime(manifest.generated_at)}</span>}
         </footer>
