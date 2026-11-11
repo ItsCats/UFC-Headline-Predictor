@@ -876,7 +876,10 @@ def step_wikipedia_events(progress: Progress = _noop, full: bool = False) -> dic
     try:   # point-in-time article states (rumour/report signal) for numbered events: new history + current articles
         from ..sources import wiki_event_history as H
 
-        H.backfill(get_settings().model.horizons, client, progress=lambda p, m: progress(0.9 + 0.1 * p, m))
+        import os
+
+        H.backfill(get_settings().model.horizons, client, progress=lambda p, m: progress(0.9 + 0.1 * p, m),
+                   max_minutes=2.0 if os.environ.get("UFCP_QUICK") else 45.0)
     except UFCPError as exc:
         log.warning("event article history failed: %s", exc)
     S.record_status(W.INFO.name, S.OK if failures == 0 else S.DEGRADED, records=n, data_as_of=date.today().isoformat(),
@@ -1217,6 +1220,10 @@ def step_espn_careers(progress: Progress = _noop, full: bool = False) -> dict[st
         have = db.query("SELECT COUNT(*) AS n FROM espn_log_status")[0]["n"]
     except Exception:
         have = 0
+    import os
+
+    if os.environ.get("UFCP_QUICK"):      # quick deploy: seed + physicals only, no long download
+        return espn_careers.update(progress=progress, max_minutes=1.0)
     return espn_careers.update(progress=progress, max_minutes=60.0 if full or have < 2600 else 15.0)
 
 
