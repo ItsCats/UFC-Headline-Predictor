@@ -31,7 +31,7 @@ from .builder import EventSpec, FeatureContext, article_for_features, pair_featu
 from .candidates import FighterScorer, generate_pairs
 
 log = get_logger("features.dataset")
-FEATURE_VERSION = "f9"   # f6: as-of nationality/popularity availability, champion overrides
+FEATURE_VERSION = "f10"   # f6: as-of nationality/popularity availability, champion overrides; f10: next-fight features
 HARD_NEGATIVES = 30
 STAGE_A_NEGATIVES = 100
 STAGE_A_START = "2005-01-01"
@@ -59,6 +59,9 @@ class GroupMeta:
     n_pairs: int
     announced_at_cutoff: bool = False   # the event article already stated the main event at the cutoff
     has_article: bool = False
+    # the real pairing was listed as each other's next fight (for this event, or a card that may be it) in the
+    # rankings snapshot in force at the cutoff - i.e. it was effectively public already
+    pair_listed_at_cutoff: bool = False
 
 
 def effective_embargo(cfg: ModelConfig) -> int:
@@ -84,8 +87,26 @@ def labelled_events(ctx: FeatureContext, start: str) -> list[EventSpec]:
     return out
 
 
+def train_horizons(cfg: ModelConfig) -> tuple[int, ...]:
+    """Horizons whose problems are used to train / calibrate (the rest are evaluated only)."""
+    th = tuple(h for h in (cfg.train_horizons or cfg.horizons) if h in cfg.horizons)
+    return th or tuple(cfg.horizons)
+
+
+def pair_listed(ff: pd.DataFrame, t1: str, t2: str) -> bool:
+    """Were t1 and t2 listed against each other for this event (or an unresolved card) in the rankings?"""
+    if "nf_status" not in ff.columns:
+        return False
+    for a, b in ((t1, t2), (t2, t1)):
+        if a in ff.index and ff.at[a, "nf_status"] in ("this", "unresolved") and ff.at[a, "nf_opponent"] == b:
+            return True
+    return False
+
+
 def fingerprint(cfg: ModelConfig) -> str:
-    parts = [FEATURE_VERSION, json.dumps(asdict(cfg), sort_keys=True, default=str)]
+    # train_horizons only selects which stored problems are trained on: it does not change the store
+    parts = [FEATURE_VERSION, json.dumps({k: v for k, v in asdict(cfg).items() if k != "train_horizons"},
+                                         sort_keys=True, default=str)]
     for sql in ("SELECT COUNT(*), MAX(date) FROM events WHERE status='completed'", "SELECT COUNT(*) FROM bouts",
                 "SELECT COUNT(*), MAX(published_at) FROM rankings_snapshots", "SELECT COUNT(*) FROM pageviews",
                 "SELECT COUNT(*), SUM(status IN ('ok','missing')) FROM pageviews_fetch",   # popularity on/off gate
@@ -248,7 +269,7 @@ def build(ctx: FeatureContext | None = None, cfg: ModelConfig | None = None,
                 else:   # cold start (first training year only): transparent prior
                     sc = (-XA["rank_eff"].fillna(20).to_numpy() + 0.01 * XA["elo"].fillna(1500).to_numpy()
                           + 3 * XA["main_events"].fillna(0).to_numpy())
-                pairs = generate_pairs(ff, sc, cfg, max_pairs=cfg.max_pairs)
+                pairs = generate_pairs(ff, sc, cfg, max_pairs=cfg.max_pairs)     # + pairs listed for this event
                 if len(pairs) == 0:
                     continue
                 P = ctx.pair_frame(ff, pairs, ev, cutoff, h, retrieval_scores=sc)
@@ -279,7 +300,8 @@ def build(ctx: FeatureContext | None = None, cfg: ModelConfig | None = None,
                     country=ev.country, year=year, horizon=h, cutoff=cutoff, true1=t1, true2=t2,
                     has_positive=pos is not None, true1_in_pool=t1 in ids, true2_in_pool=t2 in ids,
                     true1_retrieved=t1 in retrieved, true2_retrieved=t2 in retrieved, n_pool=len(ff), n_pairs=len(P),
-                    announced_at_cutoff=bool(announced), has_article=bool(art and art.get("article")))))
+                    announced_at_cutoff=bool(announced), has_article=bool(art and art.get("article")),
+                    pair_listed_at_cutoff=pair_listed(ff, t1, t2))))
                 ra = recall_acc[h]
                 ra[0] += pos is not None
                 ra[1] += (t1 in retrieved) + (t2 in retrieved)

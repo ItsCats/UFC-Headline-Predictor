@@ -22,7 +22,7 @@ from .backtest import BASELINES, _fit, _merge, _subset, load_report, model_facto
 from .config import get_settings
 from .errors import InsufficientDataError, NotTrainedError
 from .features.candidates import FighterScorer
-from .features.dataset import build
+from .features.dataset import build, train_horizons
 from .ingest.validate import assert_trainable
 from .logging_setup import get_logger
 from .models.calibration import SoftmaxCalibrator
@@ -45,6 +45,7 @@ def train_production(progress: Callable[[float, str], None] | None = None, quick
     validation = assert_trainable()
     store = build(cfg=cfg, progress=lambda p, m: progress(0.05 + 0.45 * p, m))
     G = store.groups
+    G = G[G["horizon"].isin(train_horizons(cfg))]      # evaluation-only horizons are not trained on
     cols = store.columns
     last = pd.Timestamp(G["event_date"].max())
     b_cal = (last - pd.Timedelta(days=365)).strftime("%Y-%m-%d")
@@ -57,7 +58,7 @@ def train_production(progress: Callable[[float, str], None] | None = None, quick
     cal = _subset(store.load(years[-3:], "full"), g_cal)
     cal_train = _subset(store.load(years[-3:], "train"), g_cal)
     Xcal = pd.DataFrame(cal["X"], columns=cols)
-    weight = 1.0 / len(cfg.horizons)
+    weight = 1.0 / len(train_horizons(cfg))
     report = load_report()
     selected = report["selected_model"] if report else None
     factories = model_factories(quick)

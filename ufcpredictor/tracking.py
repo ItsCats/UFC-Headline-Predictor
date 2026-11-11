@@ -122,11 +122,18 @@ def _beta_interval(hits: float, n: float, prior_rate: float | None, level: float
 
 
 def _pre_announcement_rates(rep: dict | None, model: str | None) -> dict[str, float]:
-    """Backtest top-k rates over the events whose main event was NOT yet public at the prediction cutoff (all
-    event types, weighted by event count) - the situation live predictions are scored in. Empty when the report
-    has no announcement split (older reports); the overall backtest rates are used then."""
+    """Backtest top-k rates over the events whose main event was NOT yet public at the prediction cutoff - neither
+    stated in the event article nor listed in the rankings' 'next fight' columns - at the primary horizon, all event
+    types: the situation live predictions are scored in. Empty when the report has no announcement split (older
+    reports); the overall backtest rates are used then."""
     rows = [r for r in (rep or {}).get("by_announcement", []) or []
             if r.get("model") == model and not r.get("announced") and r.get("n_events")]
+    prim = (rep or {}).get("primary_horizon")
+    pooled = [r for r in rows if r.get("event_type") == "all" and r.get("horizon_days") == prim]
+    if pooled:
+        rows = pooled[:1]
+    else:       # older reports: per event type rows at the primary horizon, weighted by event count
+        rows = [r for r in rows if r.get("event_type") != "all" and r.get("horizon_days", prim) == prim]
     n = sum(r["n_events"] for r in rows)
     if not rows or n < 50:
         return {}

@@ -8,7 +8,8 @@ For every test year Y (``cfg.backtest_first_year`` .. latest):
   ensemble weights are fitted here only;
 * base models are then **refit on train + calib** (exactly what production does) and the
   calibrator from the previous step is applied;
-* **test**   = every event in year Y, predicted from cutoffs 30/60/90 days before the event.
+* **test**   = every event in year Y, predicted from cutoffs 30/60/90/120/150 days before the event
+  (``cfg.horizons``; models train on ``cfg.train_horizons``).
 
 The embargo guarantees that every training label (who headlined) was public before the
 earliest test cutoff. Features are point-in-time by construction (``features.history``).
@@ -28,7 +29,7 @@ from . import db
 from .config import ModelConfig, get_settings
 from .errors import InsufficientDataError
 from .features.builder import FIGHTER_FEATURES
-from .features.dataset import ProblemStore, build, effective_embargo
+from .features.dataset import ProblemStore, build, effective_embargo, train_horizons
 from .logging_setup import get_logger
 from .models.baselines import EloBaseline, RankHeuristic
 from .models.calibration import SoftmaxCalibrator
@@ -122,6 +123,14 @@ FEATURE_LABELS = {
     "roster_off_count": "Fighters no longer on the UFC roster", "recent_setback_count": "Fighters with a recent injury / withdrawal",
     "apex_event": "UFC Apex event", "apex_x_rankbest": "Rank at an Apex event", "apex_x_mains": "Headlining experience at an Apex event",
     "apex_x_title": "Title fight at an Apex event", "cis_at_gulf_count": "Russia/Caucasus/Central Asia fighters at a Gulf event",
+    # rankings 'next fight' columns (event + opponent, resolved point-in-time)
+    "nf_this_mutual": "Both fighters list this event as their next fight, against each other",
+    "nf_this_count": "Fighters whose listed next fight is this event",
+    "nf_other_count": "Fighters whose listed next fight is another event",
+    "nf_mutual_other": "Already booked against each other for another event",
+    "nf_mutual_unresolved": "Booked against each other for a Fight Night that cannot be identified yet",
+    "nf_this_rule_top": "Best-ranked bout listed for this event",
+    "nf_listed_this": "Next fight listed: this event", "nf_listed_other": "Next fight listed: another event",
 }
 
 
@@ -156,6 +165,20 @@ def model_factories(quick: bool = False) -> dict[str, Callable[[], Any]]:
 
 
 BASELINES = {"rank_heuristic", "elo_baseline"}
+
+
+def known_at_cutoff(G: pd.DataFrame) -> pd.Series:
+    """Was the real main event effectively public at the prediction cutoff? The event article already stated it,
+    or the rankings listed the two fighters as each other's next fight (for this card or one that may be it)."""
+    out = pd.Series(False, index=G.index)
+    for c in ("announced_at_cutoff", "pair_listed_at_cutoff"):
+        if c in G:
+            out |= G[c].fillna(False).astype(bool)
+    return out
+
+
+ANNOUNCEMENT_LABELS = {False: "not yet announced or listed at prediction time",
+                       True: "already announced (article) or listed (rankings)"}
 
 
 def fold_bounds(Y: int, cfg: ModelConfig) -> tuple[str, str]:
@@ -312,7 +335,9 @@ def run_backtest(cfg: ModelConfig | None = None, progress: Callable[[float, str]
     if not test_years:
         raise InsufficientDataError(f"No test years >= {cfg.backtest_first_year} in the feature store.")
     factories = model_factories(quick)
-    weight = 1.0 / len(cfg.horizons)
+    th = train_horizons(cfg)
+    weight = 1.0 / len(th)
+    G_fit = G[G["horizon"].isin(th)]          # problems models are trained / calibrated on
     per_group: list[pd.DataFrame] = []
     fighter_rows: list[pd.DataFrame] = []
     reliab: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {}
@@ -321,8 +346,8 @@ def run_backtest(cfg: ModelConfig | None = None, progress: Callable[[float, str]
     for fi, Y in enumerate(test_years):
         progress(0.3 + 0.6 * fi / len(test_years), f"Backtest fold {Y}: training models")
         b_train, b_cal = fold_bounds(Y, cfg)
-        g_tr = G[G["event_date"] < b_train]["gid"].to_numpy()
-        g_cal = G[(G["event_date"] >= b_train) & (G["event_date"] < b_cal)]["gid"].to_numpy()
+        g_tr = G_fit[G_fit["event_date"] < b_train]["gid"].to_numpy()
+        g_cal = G_fit[(G_fit["event_date"] >= b_train) & (G_fit["event_date"] < b_cal)]["gid"].to_numpy()
         g_te = G[G["year"] == Y]["gid"].to_numpy()
         if len(g_tr) < 150 or len(g_cal) < 20 or len(g_te) == 0:
             log.warning("skipping fold %s (train=%d calib=%d test=%d groups)", Y, len(g_tr), len(g_cal), len(g_te))
@@ -416,14 +441,15 @@ def _report(PG: pd.DataFrame, FM: pd.DataFrame, reliab, store: ProblemStore, cfg
                 by_era.append({"era": era, "model": name, **summarize(ge)})
         for et, ge in gp.groupby("event_type"):
             by_type.append({"event_type": et, "model": name, **summarize(ge)})
-        if "announced_at_cutoff" in gp:
-            ann = gp["announced_at_cutoff"].fillna(False).astype(bool)
-            for et in ("numbered", "fight_night"):
-                for flag, lab in ((False, "not yet announced at prediction time"), (True, "already announced (article)")):
-                    ge = gp[(gp["event_type"] == et) & (ann == flag)]
-                    if len(ge):
-                        by_announcement.append({"event_type": et, "announced": flag, "label": lab, "model": name,
-                                                **summarize(ge)})
+        if "announced_at_cutoff" in g:
+            for h, gh in g.groupby("horizon"):
+                ann = known_at_cutoff(gh)
+                for et in ("all", "numbered", "fight_night"):
+                    for flag in (False, True):
+                        ge = gh[((gh["event_type"] == et) if et != "all" else True) & (ann == flag)]
+                        if len(ge):
+                            by_announcement.append({"event_type": et, "announced": flag, "label": ANNOUNCEMENT_LABELS[flag],
+                                                    "horizon_days": int(h), "model": name, **summarize(ge)})
         for yv, ge in gp.groupby("year"):
             by_year.append({"year": int(yv), "model": name, **summarize(ge)})
     comp = pd.DataFrame(comparison)
@@ -550,6 +576,9 @@ ABLATION_GROUPS = {
     "no_apex": ("Without UFC Apex venue features", ["apex_event", "apex_x_rankbest", "apex_x_mains", "apex_x_title"]),
     "no_earned_shot": ("Without 'earned the title shot' features",
                        ["last_win_vs_ranked_count", "last_win_vs_top5_count", "last_main_win_count", "challenger_earned"]),
+    "no_next_fight": ("Without the rankings 'next fight' event/opponent features",
+                      ["nf_this_mutual", "nf_this_count", "nf_other_count", "nf_mutual_other", "nf_mutual_unresolved",
+                       "nf_this_rule_top"]),
 }
 
 
@@ -557,13 +586,15 @@ def run_ablations(store: ProblemStore, cfg: ModelConfig, years: list[int]) -> li
     """Conditional logit with feature groups removed (fast, transparent), evaluated on the most recent test years."""
     G = store.groups
     cols = store.columns
+    th = train_horizons(cfg)
+    G_fit = G[G["horizon"].isin(th)]
     out = []
     variants = {"full_model": ("All features", [])} | ABLATION_GROUPS
     results: dict[str, list[pd.DataFrame]] = {k: [] for k in variants}
     for Y in years:
         b_train, b_cal = fold_bounds(Y, cfg)
-        g_tr = G[G["event_date"] < b_train]["gid"].to_numpy()
-        g_cal = G[(G["event_date"] >= b_train) & (G["event_date"] < b_cal)]["gid"].to_numpy()
+        g_tr = G_fit[G_fit["event_date"] < b_train]["gid"].to_numpy()
+        g_cal = G_fit[(G_fit["event_date"] >= b_train) & (G_fit["event_date"] < b_cal)]["gid"].to_numpy()
         g_te = G[(G["year"] == Y) & (G["horizon"] == cfg.primary_horizon)]["gid"].to_numpy()
         tr = _subset(store.load([y for y in store.years if y <= Y - 1], "train"), g_tr)
         cal = _subset(store.load([Y - 2, Y - 1], "full"), g_cal)
@@ -574,18 +605,21 @@ def run_ablations(store: ProblemStore, cfg: ModelConfig, years: list[int]) -> li
             keep = [i for i, c in enumerate(cols) if c not in set(drop)]
             kc = [cols[i] for i in keep]
             m = ConditionalLogit(l2=1.0).fit(pd.DataFrame(tr["X"][:, keep], columns=kc), tr["y"].astype(int), tr["group"],
-                                             offset=tr["offset"].astype(float), weight=np.full(len(tr["y"]), 1 / len(cfg.horizons)))
+                                             offset=tr["offset"].astype(float), weight=np.full(len(tr["y"]), 1 / len(th)))
             calib = SoftmaxCalibrator().fit(m.score(pd.DataFrame(cal["X"][:, keep], columns=kc)), cal["y"].astype(int), cal["group"])
             p, po = calib.transform(m.score(pd.DataFrame(te["X"][:, keep], columns=kc)), te["group"])
             results[name].append(group_outcomes(p, po, te["y"].astype(int), te["group"]))
     numbered = set(G.loc[G["event_type"] == "numbered", "gid"].tolist())
+    unknown = set(G.loc[~known_at_cutoff(G), "gid"].tolist())
     for name, (desc, _) in variants.items():
         if results[name]:
             res = pd.concat(results[name])
             s = summarize(res)
             num = res[res["group"].isin(numbered)]
             s_num = {f"numbered_{k}": v for k, v in summarize(num).items()} if len(num) else {}
-            out.append({"name": name, "description": desc, **s, **s_num})
+            un = res[res["group"].isin(unknown)]
+            s_un = {f"unannounced_{k}": v for k, v in summarize(un).items()} if len(un) else {}
+            out.append({"name": name, "description": desc, **s, **s_num, **s_un})
     return out
 
 
@@ -659,7 +693,27 @@ def results_markdown(rep: dict[str, Any]) -> str:
         "",
         f"**Selected model (lowest log loss): `{sel}`**",
         "",
-        "## Model comparison (matchup level)",
+    ]
+    ann_rows = [r for r in rep.get("by_announcement", []) if r.get("horizon_days") is not None]
+    head = [r for r in ann_rows if r["model"] == sel and r["event_type"] == "all" and not r["announced"]]
+    if head:
+        L += ["## Headline: events whose main event was not yet public at prediction time", "",
+              "The honest measure of predicting a headliner *before* it is known, and what the live tracker scores: the "
+              "event's Wikipedia article did not yet state the main event **and** the rankings did not yet list the two "
+              "fighters as each other's next fight at the cutoff.", "",
+              "| Days before event | Events | Top-1 | Top-3 | Top-5 | Log loss |", "|---|---|---|---|---|---|"]
+        for r in sorted(head, key=lambda r: r["horizon_days"]):
+            L.append(f"| {r['horizon_days']} | {r['n_events']} | {_p(r['top1'])} | {_p(r['top3'])} | {_p(r['top5'])} | "
+                     f"{r['log_loss']:.3f} |")
+        L += ["", f"### Known vs not yet known, by event type ({prim} days before)", "",
+              "| Event type | Subset | Events | Top-1 | Top-3 | Top-5 | Log loss |", "|---|---|---|---|---|---|---|"]
+        for r in ann_rows:
+            if r["model"] == sel and r["horizon_days"] == prim:
+                L.append(f"| {r['event_type'].replace('_', ' ')} | {r['label']} | {r['n_events']} | {_p(r['top1'])} | "
+                         f"{_p(r['top3'])} | {_p(r['top5'])} | {r['log_loss']:.3f} |")
+        L.append("")
+    L += [
+        "## Model comparison (matchup level, all events)",
         "",
         "| Model | Top-1 | Top-3 | Top-5 | Log loss | Brier | ECE ×1000 | Fighter top-1 | Fighter top-5 |",
         "|---|---|---|---|---|---|---|---|---|",
@@ -680,10 +734,12 @@ def results_markdown(rep: dict[str, Any]) -> str:
         if r["model"] == nm and r["event_type"] == "numbered":
             L.append(f"| all numbered events | {r['n_events']} | {_p(r['top1'])} | {_p(r['top3'])} | {_p(r['top5'])} | {r['log_loss']:.3f} |")
     for r in rep.get("by_announcement", []):
-        if r["model"] == nm and r["event_type"] == "numbered":
+        if (r["model"] == nm and r["event_type"] == "numbered"
+                and r.get("horizon_days", prim) == prim):
             L.append(f"| {r['label']} | {r['n_events']} | {_p(r['top1'])} | {_p(r['top3'])} | {_p(r['top5'])} | {r['log_loss']:.3f} |")
-    L += ["", "*Not yet announced at prediction time* = the event's Wikipedia article did not yet state a main event "
-          "at the cutoff: the honest measure of predicting a headliner before it is announced (what the live tracker scores)."]
+    L += ["", "*Not yet announced or listed* = at the cutoff the event's Wikipedia article did not yet state a main event "
+          "and the rankings did not list the pairing as each other's next fight: the honest measure of predicting a "
+          "headliner before it is known (what the live tracker scores)."]
     L += ["", "## Selected model by era", "", "| Era | Events | Top-1 | Top-3 | Top-5 | Log loss |", "|---|---|---|---|---|---|"]
     for r in rep.get("by_era", []):
         if r["model"] == sel:
@@ -697,15 +753,17 @@ def results_markdown(rep: dict[str, Any]) -> str:
     for r in rep.get("candidate_recall", []):
         L.append(f"| {r['horizon_days']} d | {_p(r.get('pair_recall'))} | {_p(r.get('fighter_recall'))} |")
     if rep.get("ablations"):
-        L += ["", "## Ablations (conditional logit, most recent test years)", "",
-              "| Variant | Top-1 | Top-3 | Log loss | Numbered top-1 | Numbered top-3 | Numbered log loss |",
-              "|---|---|---|---|---|---|---|"]
+        L += ["", f"## Ablations (conditional logit, most recent test years, {prim} days before)", "",
+              "| Variant | Top-1 | Top-3 | Log loss | Not yet known: top-1 | top-3 | log loss | Numbered top-1 | Numbered top-3 | Numbered log loss |",
+              "|---|---|---|---|---|---|---|---|---|---|"]
+
+        def _f(x):
+            return f"{(x if x is not None else float('nan')):.3f}"
+
         for a in rep["ablations"]:
-            nll = a.get("numbered_log_loss")
-            L.append(f"| {a['description']} | {_p(a.get('top1'))} | {_p(a.get('top3'))} | "
-                     f"{(a.get('log_loss') if a.get('log_loss') is not None else float('nan')):.3f} | "
-                     f"{_p(a.get('numbered_top1'))} | {_p(a.get('numbered_top3'))} | "
-                     f"{(nll if nll is not None else float('nan')):.3f} |")
+            L.append(f"| {a['description']} | {_p(a.get('top1'))} | {_p(a.get('top3'))} | {_f(a.get('log_loss'))} | "
+                     f"{_p(a.get('unannounced_top1'))} | {_p(a.get('unannounced_top3'))} | {_f(a.get('unannounced_log_loss'))} | "
+                     f"{_p(a.get('numbered_top1'))} | {_p(a.get('numbered_top3'))} | {_f(a.get('numbered_log_loss'))} |")
     fa = rep.get("factor_analysis") or []
     if fa:
         L += ["", "## What correlates with being booked as a headliner (fighter level)", "",
