@@ -15,7 +15,7 @@ import { Card, FighterLink, PageHeader } from "../components/Common";
 import { DataTable } from "../components/DataTable";
 import { ErrorPanel } from "../components/ErrorPanel";
 import { FightPicks } from "../components/FightPicks";
-import { usePageMeta } from "../lib/pageMeta";
+import { setJsonLd, usePageMeta } from "../lib/pageMeta";
 import { IconAlert, IconChevron, IconInfo, IconTarget } from "../components/Icons";
 import { ImpactBar, ProbBar } from "../components/ProbBar";
 import { EmptyState, SkeletonCard, Warnings } from "../components/States";
@@ -654,6 +654,19 @@ export function Predictor() {
   const initialEvent = params.get("event") ?? "";
   const [focusPicks] = useState(() => params.get("view") === "picks");   // from the dashboard's event links
   const [result, setResult] = useState<PredictionResult | null>(null);
+  useEffect(() => {
+    const ev = result?.event;
+    if (!ev || ev.hypothetical || !ev.date) return;
+    const loc = result.event.location ?? null;
+    setJsonLd({
+      "@type": "SportsEvent", name: ev.name, startDate: ev.date, sport: "Mixed martial arts",
+      eventStatus: "https://schema.org/EventScheduled",
+      ...(loc ? { location: { "@type": "Place", name: loc, address: loc } } : {}),
+      ...(result.announced_main_event ? { competitor: [result.announced_main_event.fighter1, result.announced_main_event.fighter2].map((n) => ({ "@type": "Person", name: n })) } : {}),
+      description: `Predicted main event and fight-by-fight picks for ${ev.name}.`,
+    });
+    return () => setJsonLd(null);
+  }, [result]);
   usePageMeta(result ? `${result.event.name} predictions - main event & fight picks` : null,
     result ? `Who will headline ${result.event.name}, and winner, method and round picks for every announced fight.` : undefined);
   const [error, setError] = useState<ApiError | null>(null);

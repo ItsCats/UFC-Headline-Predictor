@@ -1,5 +1,5 @@
 /** Fighter profile: bio, summary cards, Elo / rank / performance charts, fight log, headlining history, pageviews. */
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api } from "../api/client";
@@ -13,7 +13,7 @@ import { ErrorPanel } from "../components/ErrorPanel";
 import { EmptyState, SkeletonCard, Warnings } from "../components/States";
 import { compact, date, inches, month, num, pct, rankLabel } from "../lib/format";
 import { useChartColors } from "../lib/theme";
-import { usePageMeta } from "../lib/pageMeta";
+import { setJsonLd, usePageMeta } from "../lib/pageMeta";
 
 const dateLabel = (l: unknown) =>
   typeof l === "number" ? new Date(l).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : String(l);
@@ -237,6 +237,22 @@ export function FighterProfile() {
   const { id = "" } = useParams();
   const st = useApi((s) => api.fighter(id, s), [id]);
   const fs = st.data?.summary;
+  useEffect(() => {
+    if (!fs) return;
+    const bio = st.data?.bio;
+    setJsonLd({
+      "@type": "ProfilePage",
+      mainEntity: {
+        "@type": "Person", name: fs.name, ...(bio?.nickname ? { alternateName: bio.nickname } : {}),
+        jobTitle: "Mixed martial artist",
+        ...(fs.nationality ? { nationality: { "@type": "Country", name: fs.nationality } } : {}),
+        ...(bio?.dob ? { birthDate: bio.dob } : {}),
+        ...(bio?.height_in ? { height: { "@type": "QuantitativeValue", value: bio.height_in, unitCode: "INH" } } : {}),
+        description: `${fs.name}: UFC record ${fs.ufc_record ?? ""}${fs.division ? `, ${fs.division}` : ""}.`,
+      },
+    });
+    return () => setJsonLd(null);
+  }, [fs, st.data?.bio]);
   usePageMeta(fs ? `${fs.name} - UFC stats, record & Elo` : null,
     fs ? `${fs.name}: UFC record ${fs.ufc_record ?? ""}${fs.division ? `, ${fs.division}` : ""}. Career striking and grappling stats, Elo rating history, fight history and headliner chances.` : undefined);
 

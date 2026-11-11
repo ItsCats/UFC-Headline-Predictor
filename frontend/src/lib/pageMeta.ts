@@ -20,8 +20,45 @@ export const ROUTE_META: Record<string, { title: string; description: string }> 
   "/sources": { title: `Data sources | ${SITE}`, description: "Where MMA Predictor's UFC data comes from and how fresh it is." },
 };
 
+const SITE_URL = "https://mmapredictor.net";
+
+function setMetaTag(attr: "name" | "property", key: string, value: string) {
+  let el = document.querySelector<HTMLMetaElement>(`meta[${attr}="${key}"]`);
+  if (!el) {
+    el = document.createElement("meta");
+    el.setAttribute(attr, key);
+    document.head.appendChild(el);
+  }
+  el.content = value;
+}
+
+/** Page-specific structured data (schema.org JSON-LD) for search engines; pass null to remove it. */
+export function setJsonLd(data: object | null) {
+  const id = "page-jsonld";
+  document.getElementById(id)?.remove();
+  if (!data) return;
+  const el = document.createElement("script");
+  el.type = "application/ld+json";
+  el.id = id;
+  el.textContent = JSON.stringify({ "@context": "https://schema.org", ...data });
+  document.head.appendChild(el);
+}
+
 export function setPageMeta(title: string, description = DEFAULT_DESC) {
   document.title = title;
+  setMetaTag("property", "og:title", title);
+  setMetaTag("property", "og:description", description);
+  setMetaTag("name", "twitter:title", title);
+  setMetaTag("name", "twitter:description", description);
+  const url = SITE_URL + window.location.pathname + window.location.search;
+  setMetaTag("property", "og:url", url);
+  let canon = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+  if (!canon) {
+    canon = document.createElement("link");
+    canon.rel = "canonical";
+    document.head.appendChild(canon);
+  }
+  canon.href = url;
   let el = document.querySelector<HTMLMetaElement>('meta[name="description"]');
   if (!el) {
     el = document.createElement("meta");

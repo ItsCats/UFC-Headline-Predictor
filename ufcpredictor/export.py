@@ -110,6 +110,68 @@ def _write_seo(out: Path, fighter_ids: list[str], event_names: list[str]) -> Non
     (out / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {SITE_URL}/sitemap.xml\n", encoding="utf-8")
 
 
+ROUTE_SHELLS = {
+    "predict": ("UFC event predictor - main event & fight picks | MMA Predictor",
+                "Who will headline the next UFC events, plus winner, method and round picks for every announced fight."),
+    "champions": ("Future UFC champions - title chances by year | MMA Predictor",
+                  "Each UFC fighter's chance of winning a title in the next 1 to 10 years, division by division."),
+    "fighters": ("UFC fighter stats, records & Elo ratings | MMA Predictor",
+                 "Search every UFC fighter - active, retired or released - with record, Elo rating and career striking and grappling stats."),
+    "insights": ("UFC stats & insights - make your own charts | MMA Predictor",
+                 "UFC history in numbers: countries, divisions, knockouts by city, rounds, judging, withdrawals - and a chart builder for any stat."),
+    "model": ("Model accuracy & live track record | MMA Predictor",
+              "How accurate MMA Predictor's headliner and fight-pick models are, tested on past events and tracked live."),
+    "sources": ("Data sources | MMA Predictor", "Where MMA Predictor's UFC data comes from and how fresh it is."),
+}
+
+
+def _shell(html: str, path: str, title: str, desc: str, jsonld: dict | None = None) -> str:
+    """index.html with page-specific title, description, canonical URL and social tags (the app takes over on load)."""
+    import html as H
+
+    url = SITE_URL + path
+    t, d = H.escape(title, quote=True), H.escape(desc, quote=True)
+    out = re.sub(r"<title>.*?</title>", f"<title>{t}</title>", html, count=1, flags=re.S)
+    subs = [(r'(<meta name="description" content=")[^"]*(")', d), (r'(<meta property="og:title" content=")[^"]*(")', t),
+            (r'(<meta property="og:description" content=")[^"]*(")', d), (r'(<meta property="og:url" content=")[^"]*(")', url),
+            (r'(<meta name="twitter:title" content=")[^"]*(")', t), (r'(<meta name="twitter:description" content=")[^"]*(")', d),
+            (r'(<link rel="canonical" href=")[^"]*(")', url)]
+    for pat, val in subs:
+        out = re.sub(pat, lambda m, v=val: m.group(1) + v + m.group(2), out, count=1)
+    if jsonld:
+        tag = '<script type="application/ld+json">' + json.dumps({"@context": "https://schema.org", **jsonld}).replace("</", "<\\/") + "</script>"
+        out = out.replace("</head>", f"    {tag}\n  </head>", 1)
+    return out
+
+
+def _write_shells(out: Path, profiled: list[tuple[str, str, dict]]) -> None:
+    from urllib.parse import quote
+
+    base = (out / "index.html").read_text(encoding="utf-8")
+    for route, (title, desc) in ROUTE_SHELLS.items():
+        (out / route).mkdir(parents=True, exist_ok=True)
+        (out / route / "index.html").write_text(_shell(base, f"/{route}", title, desc), encoding="utf-8")
+    for fid, name, prof in profiled:
+        if not name:
+            continue
+        sm, bio = prof.get("summary") or {}, prof.get("bio") or {}
+        rec, div, nat = sm.get("ufc_record"), sm.get("division"), sm.get("nationality")
+        desc = (f"{name}: UFC record {rec}" if rec else name) + (f", {div}" if div else "") + (f", {nat}" if nat else "") + \
+            ". Career striking and grappling stats, Elo rating history, fight history and headliner chances."
+        person = {"@type": "Person", "name": name, "jobTitle": "Mixed martial artist", "description": desc}
+        if bio.get("nickname"):
+            person["alternateName"] = bio["nickname"]
+        if nat:
+            person["nationality"] = {"@type": "Country", "name": nat}
+        if bio.get("dob"):
+            person["birthDate"] = bio["dob"]
+        d = out / "fighters" / quote(fid, safe="")
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "index.html").write_text(_shell(base, f"/fighters/{quote(fid, safe='')}",
+                                             f"{name} - UFC stats, record & Elo | MMA Predictor", desc,
+                                             {"@type": "ProfilePage", "mainEntity": person}), encoding="utf-8")
+
+
 def export_site(out: Path, progress: Callable[[float, str], None] | None = None, max_fighters: int = 1500) -> dict[str, Any]:
     from . import insights as I
     from .errors import UFCPError
@@ -223,7 +285,7 @@ def export_site(out: Path, progress: Callable[[float, str], None] | None = None,
         prof = services.fighter_profile(fid)
         if prof:
             _write(d / "fighters" / f"{safe_name(fid)}.json", prof)
-            profiled.append((fid, str((prof.get("summary") or {}).get("name") or "")))
+            profiled.append((fid, str((prof.get("summary") or {}).get("name") or ""), prof))
         if i % 200 == 0:
             progress(0.5 + 0.3 * i / max(1, len(fighter_ids)), f"Fighter profiles {i}/{len(fighter_ids)}")
     # insights
@@ -286,6 +348,10 @@ def export_site(out: Path, progress: Callable[[float, str], None] | None = None,
                 "fighters": len(fighter_ids), "warnings": warnings,
                 "note": "Snapshot generated by the daily pipeline."}
     _write(d / "manifest.json", manifest)
-    _write_seo(out, [fid for fid, _ in profiled], [p["name"] for p in preds_index if not p.get("hypothetical")])
+    _write_seo(out, [fid for fid, _, _ in profiled], [p["name"] for p in preds_index if not p.get("hypothetical")])
+    try:   # page-specific titles / previews for crawlers that do not run JavaScript (link previews, search)
+        _write_shells(out, profiled)
+    except Exception as exc:
+        warnings.append(f"Page shells not written: {exc}")
     progress(1.0, f"Static site written to {out}")
     return manifest
