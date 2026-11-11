@@ -375,3 +375,19 @@ def diagnostics(network: bool = True) -> dict[str, Any]:
                      "size_bytes": s.db_path.stat().st_size if s.db_path.exists() else 0},
         "recent_fetches": recent,
     })
+
+
+def fight_pick_summary() -> dict[str, Any] | None:
+    """Backtest accuracy of the fight-pick model (winner / method / round), for the Model Performance page."""
+    try:
+        from .fight_picks import load, public_evaluation
+
+        b = load()
+    except Exception:
+        return None
+    ev = public_evaluation((b or {}).get("evaluation"))
+    if not ev or not ev.get("available"):
+        return None
+    keys = ("n_bouts", "years", "winner_accuracy", "elo_winner_accuracy", "winner_log_loss", "method_accuracy_given_winner",
+            "exact_outcome_accuracy", "round_accuracy_finishes", "debut_bouts", "debut_winner_accuracy", "share_decisions")
+    return _clean({k: ev.get(k) for k in keys})

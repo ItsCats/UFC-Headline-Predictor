@@ -2366,3 +2366,57 @@ details.disclosure.card > summary {
 .acc-overall-nums {
   font-size: 15px;
 }
+
+/* ------------------------------------------------------------------------------------------- model performance: at a glance */
+.glance-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 18px 28px;
+}
+.glance-block {
+  min-width: 0;
+}
+.glance-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+}
+.glance-table {
+  width: 100%;
+}
+.glance-table th {
+  white-space: nowrap;
+}
+.glance-table td:first-child {
+  min-width: 140px;
+}
+.glance-block h3 {
+  margin: 0 0 2px;
+  font-size: 15px;
+}
+.glance-table {
+  margin-top: 8px;
+}
+.glance-table td,
+.glance-table th {
+  padding: 6px 8px;
+}
+.glance-list {
+  margin: 8px 0 0;
+  display: grid;
+  gap: 6px;
+}
+.glance-list > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+.glance-list dt {
+  margin: 0;
+}
+.glance-list dd {
+  margin: 0;
+  font-size: 16px;
+  color: var(--accent-text);
+}

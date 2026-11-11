@@ -542,8 +542,28 @@ export interface CalibrationSeries {
 }
 
 /** Metric values may be null when undefined for a slice (e.g. no fighter-level truth). */
+export interface FightPickSummary {
+  n_bouts: number;
+  years: [number, number];
+  winner_accuracy: number;
+  elo_winner_accuracy: number;
+  winner_log_loss: number;
+  method_accuracy_given_winner: number;
+  exact_outcome_accuracy: number;
+  round_accuracy_finishes: number;
+  debut_bouts?: number;
+  debut_winner_accuracy?: number | null;
+  share_decisions?: number;
+}
+
 export interface ModelPerformanceResponse {
   available: boolean;
+  /** Fight-pick model backtest summary (winner / method / round). */
+  fight_picks?: FightPickSummary | null;
+  by_announcement?: { event_type: string; announced: boolean; horizon_days: number; model: string; n_events: number;
+    top1: number | null; top3: number | null; top5: number | null; log_loss: number }[];
+  primary_horizon?: number;
+  numbered_model?: string;
   message: string | null;
   selected_model: string | null;
   generated_at: string | null;
@@ -562,7 +582,7 @@ export interface ModelPerformanceResponse {
   }[];
   by_horizon: { model: string; horizon_days: number; top1: number | null; top3: number | null; top5: number | null; log_loss: number }[];
   by_era: { era: string; model: string; n_events: number; top1: number | null; top3: number | null; top5: number | null; log_loss: number }[];
-  by_event_type: { event_type: string; model: string; n_events: number; top1: number | null; top3: number | null; log_loss: number }[];
+  by_event_type: { event_type: string; model: string; n_events: number; top1: number | null; top3: number | null; top5?: number | null; log_loss: number }[];
   by_year: { year: number; model: string; n_events: number; top1: number | null; top3: number | null; log_loss: number }[];
   calibration: CalibrationSeries[];
   fighter_calibration: CalibrationSeries[];

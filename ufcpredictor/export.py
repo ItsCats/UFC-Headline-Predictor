@@ -153,6 +153,7 @@ def export_site(out: Path, progress: Callable[[float, str], None] | None = None,
         perf["feature_importance"] = _importance(load_bundle())
     except Exception as exc:
         log.info("feature importance unavailable for export: %s", exc)
+    perf["fight_picks"] = services.fight_pick_summary()
     _write(d / "model_performance.json", perf)
     _write(d / "accuracy.json", live_accuracy())
     from .champions_forecast import load_forecast

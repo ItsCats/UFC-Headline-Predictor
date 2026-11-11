@@ -6,6 +6,7 @@ import { api, isStaticMode } from "../api/client";
 import { useApi } from "../api/hooks";
 import type { CalibrationSeries, ModelPerformanceResponse } from "../api/types";
 import { AccuracySection } from "../components/Accuracy";
+import { AtAGlance } from "../components/AtAGlance";
 import { LiveRecord } from "../components/LiveRecord";
 import { Badge } from "../components/Badges";
 import { ChartLegend, ThemedTooltip, useAxisProps, type SeriesSpec } from "../components/charts";
@@ -230,6 +231,7 @@ export function ModelPerformance() {
         Walk-forward backtest: each past event is predicted using only data available before it. Compare models, horizons and eras, and check
         whether the probabilities are calibrated.
       </PageHeader>
+      {d && d.available && <div style={{ marginBottom: 20 }}><AtAGlance d={d} /></div>}
       <div style={{ marginBottom: 20 }}>
         <AccuracySection />
         <LiveRecord />
