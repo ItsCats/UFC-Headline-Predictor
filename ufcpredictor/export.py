@@ -148,9 +148,10 @@ def _write_shells(out: Path, profiled: list[tuple[str, str, dict]]) -> None:
     from urllib.parse import quote
 
     base = (out / "index.html").read_text(encoding="utf-8")
+    # "<path>.html" files: Netlify serves /fighters/<id> from fighters/<id>.html without a redirect, whereas a
+    # directory index (fighters/<id>/index.html) would 301 to a trailing-slash URL that differs from the canonical one
     for route, (title, desc) in ROUTE_SHELLS.items():
-        (out / route).mkdir(parents=True, exist_ok=True)
-        (out / route / "index.html").write_text(_shell(base, f"/{route}", title, desc), encoding="utf-8")
+        (out / f"{route}.html").write_text(_shell(base, f"/{route}", title, desc), encoding="utf-8")
     for fid, name, prof in profiled:
         if not name:
             continue
@@ -165,9 +166,8 @@ def _write_shells(out: Path, profiled: list[tuple[str, str, dict]]) -> None:
             person["nationality"] = {"@type": "Country", "name": nat}
         if bio.get("dob"):
             person["birthDate"] = bio["dob"]
-        d = out / "fighters" / quote(fid, safe="")
-        d.mkdir(parents=True, exist_ok=True)
-        (d / "index.html").write_text(_shell(base, f"/fighters/{quote(fid, safe='')}",
+        (out / "fighters").mkdir(parents=True, exist_ok=True)
+        (out / "fighters" / f"{quote(fid, safe='')}.html").write_text(_shell(base, f"/fighters/{quote(fid, safe='')}",
                                              f"{name} - UFC stats, record & Elo | MMA Predictor", desc,
                                              {"@type": "ProfilePage", "mainEntity": person}), encoding="utf-8")
 
