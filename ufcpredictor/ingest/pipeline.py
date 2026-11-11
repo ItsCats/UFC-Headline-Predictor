@@ -1213,7 +1213,11 @@ def step_espn_careers(progress: Progress = _noop, full: bool = False) -> dict[st
     """ESPN: missing height / reach / stance / date of birth, and pre-UFC fight logs (seeded, then new fighters)."""
     from ..sources import espn_careers
 
-    return espn_careers.update(progress=progress, max_minutes=45.0 if full else 15.0)
+    try:   # until every UFC fighter's log is in (about 2,800), read more per run; afterwards only new fighters
+        have = db.query("SELECT COUNT(*) AS n FROM espn_log_status")[0]["n"]
+    except Exception:
+        have = 0
+    return espn_careers.update(progress=progress, max_minutes=60.0 if full or have < 2600 else 15.0)
 
 
 STEPS: dict[str, Callable[..., dict]] = {
