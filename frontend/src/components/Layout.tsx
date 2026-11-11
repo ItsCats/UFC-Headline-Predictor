@@ -77,6 +77,9 @@ function BackendStatus() {
   );
 }
 
+// built at runtime so plain-HTML email scrapers do not find it in the page source
+const CONTACT_EMAIL = ["jackanderson0616", "gmail.com"].join("@");
+
 export function Layout({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const loc = useLocation();
@@ -137,6 +140,9 @@ export function Layout({ children }: { children: ReactNode }) {
         <footer className="site-footer">
           <span>
             <strong>MMA Predictor</strong> · Independent project - not affiliated with the UFC. Model estimates, not guarantees.
+          </span>
+          <span>
+            Contact: <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>
           </span>
           {staticMode && manifest && <span>Snapshot generated {dateTime(manifest.generated_at)}</span>}
         </footer>
