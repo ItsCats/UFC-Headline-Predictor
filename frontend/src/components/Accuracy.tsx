@@ -76,6 +76,30 @@ function Tile({ a, k, detail }: { a: AccuracyResponse; k: AccuracyMetricKey; det
   );
 }
 
+/** Backtest hit rates for all events and for events whose booking was already public. */
+function OverallBacktest({ o }: { o: NonNullable<AccuracyResponse["backtest_overall"]> }) {
+  const all = o.all_events!;
+  const pub = o.already_public;
+  return (
+    <div className="acc-overall">
+      <div>
+        <span className="acc-label">All events, {o.horizon_days} days ahead (backtest)</span>
+        <span className="acc-overall-nums">
+          #1 pick <strong>{pct(all.top1, 0)}</strong> · top 3 <strong>{pct(all.top3, 0)}</strong> · top 5 <strong>{pct(all.top5, 0)}</strong>
+        </span>
+      </div>
+      {pub && (
+        <div>
+          <span className="acc-label">When the booking is already public (rankings / reports)</span>
+          <span className="acc-overall-nums">
+            #1 pick <strong>{pct(pub.top1, 0)}</strong> · top 3 <strong>{pct(pub.top3, 0)}</strong> · top 5 <strong>{pct(pub.top5, 0)}</strong>
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Dashboard card: the three headline accuracy numbers. */
 export function AccuracyCard() {
   const st = useApi((s) => api.accuracy(s), []);
@@ -93,6 +117,10 @@ export function AccuracyCard() {
         <Skeleton height={132} />
       ) : (
         <>
+          {a.backtest_overall?.all_events && <OverallBacktest o={a.backtest_overall} />}
+          <div className="small secondary" style={{ margin: "4px 0 8px" }}>
+            <strong>Before anything is public</strong> - the hardest case, and what the live track record scores:
+          </div>
           <div className="acc-grid">
             {(["top3", "top5", "fighter_top5"] as const).map((k) => <Tile key={k} a={a} k={k} />)}
           </div>

@@ -296,6 +296,12 @@ export interface AccuracyResponse {
   backtest_generated_at: string | null;
   method: string;
   updated_at: string | null;
+  /** Backtest hit rates at the primary horizon: all events, and events whose pairing was already public. */
+  backtest_overall?: {
+    horizon_days: number;
+    all_events: { top1: number | null; top3: number | null; top5: number | null; n_events: number | null } | null;
+    already_public: { top1: number | null; top3: number | null; top5: number | null; n_events: number | null } | null;
+  } | null;
 }
 
 // ------------------------------------------------------------------------------------------------ future champions

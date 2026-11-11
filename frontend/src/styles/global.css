@@ -2347,3 +2347,22 @@ details.disclosure.card > summary {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ------------------------------------------------------------------------------------------- accuracy card: overall */
+.acc-overall {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px 20px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+}
+.acc-overall > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.acc-overall-nums {
+  font-size: 15px;
+}

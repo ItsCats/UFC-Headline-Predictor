@@ -145,6 +145,21 @@ def _pre_announcement_rates(rep: dict | None, model: str | None) -> dict[str, fl
     return out
 
 
+def _overall_backtest(rep: dict | None, sel: str | None) -> dict[str, Any] | None:
+    """Backtest hit rates at the primary horizon for all events, and for events whose pairing was already public
+    (listed in the rankings or reported in the event article) - shown next to the stricter live estimate."""
+    if not rep:
+        return None
+    h = rep.get("primary_horizon") or 60
+    row = next((r for r in rep.get("comparison") or [] if r.get("model") == sel), None)
+    pub = next((r for r in rep.get("by_announcement") or [] if r.get("event_type") == "all" and r.get("announced")
+                and r.get("horizon_days") == h), None)
+    if not row:
+        return None
+    pick = lambda r: {k: r.get(k) for k in ("top1", "top3", "top5", "n_events")} if r else None   # noqa: E731
+    return {"horizon_days": h, "all_events": pick(row), "already_public": pick(pub)}
+
+
 def live_accuracy() -> dict[str, Any]:
     """Live track record + Bayesian accuracy estimate (backtest prior updated with live results)."""
     from .backtest import load_report
@@ -182,6 +197,7 @@ def live_accuracy() -> dict[str, Any]:
         "n_scored_events": n, "pending_events": pending, "metrics": metrics,
         "live_log_loss": (sum(lls) / n) if n else None, "events": events[:100],
         "backtest_model": sel, "backtest_generated_at": (rep or {}).get("generated_at"),
+        "backtest_overall": _overall_backtest(rep, sel),
         "method": (f"Each event counts once: the last prediction made before its main event was announced. "
                    f"Estimates are Bayesian: a prior centred on the out-of-sample backtest accuracy on events whose main event "
                    f"was not yet public at prediction time (worth {PRIOR_EVENTS} "
