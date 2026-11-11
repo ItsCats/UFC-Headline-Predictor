@@ -98,6 +98,21 @@ fighter×date index; verified by a test that deletes all post-cutoff data and ch
   for numbered events only if they beat the general ensemble's numbered-event log loss. In the 2026-11-09 backtest
   they did not (4.958 vs 4.776), so the general ensemble is used for every event type.
 
+### Rankings "next fight" (feature version f10)
+
+The ranking snapshots (Wikipedia *UFC rankings*, 2021+) list each ranked fighter's announced next event and
+opponent. Only the snapshot in force at the cutoff is used, and the event text is resolved to an event using names
+and dates known at that time (never where the fighters actually fought later). Pair features: both fighters list
+this event against each other (`nf_this_mutual`), how many of the two list this event / another event, booked
+against each other for another event, and "best-ranked bout listed for this event". Mutually listed pairs are always
+added to the candidate set.
+
+Backtest (540 events, 60 days ahead, same data, old vs new features): top-1 5.4% -> **13.3%**, top-5 15.9% ->
+**24.8%**, log loss 4.753 -> **4.453**; numbered events top-1 13.5% -> 23.9%, Fight Nights 3.3% -> 8.7%. The whole gain
+is on events whose pairing was already public (listed or reported: top-5 34% -> 60%); on events not yet listed
+anywhere the result is unchanged within noise (top-5 3.6% -> 3.3%, 359 events). `RESULTS.md` therefore leads with
+the not-yet-announced numbers. Evaluation horizons now include 120 and 150 days.
+
 ## 5. Models compared
 
 All are trained on the same candidate sets and calibrated with the same 2-parameter calibrator

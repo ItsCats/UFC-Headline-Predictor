@@ -23,12 +23,13 @@ strictly chronological, leakage-safe backtest, and ships as a local web app (Fas
   tracebacks, network diagnostics, background jobs, log viewer.
 
 **Measured accuracy (out-of-sample, 540 UFC events 2014-2026, predicting 60 days before each event, ~1,200
-candidate pairings per event):** for **numbered events** the model's single top pick is the real main event
-**13.5%** of the time, and the real main event is in its top 5 for **35%** of them (11% / 19% for the numbered
-events whose main event had not been reported yet at prediction time). Overall the real main event is in the top 5
-for **16%** of events, and at least one real headliner is among the model's 5 most likely fighters for **34%**. A
-"champion vs. highest-ranked contender" rule of thumb manages 1.6% and 15%. Fight Night headliners are much harder
-to foresee (top-5: 8%). Full breakdown: [docs/RESULTS.md](docs/RESULTS.md). The website
+candidate pairings per event):** the model's single top pick is the real main event for **13.3%** of events and
+the real main event is in its top 5 for **25%** (numbered events: **24%** / **41%**; Fight Nights: 9% / 18%). Much of
+this comes from bookings that are already public at prediction time (the rankings list the two fighters as each
+other's next fight, or the event article names them): on those events the top 5 holds the main event **60%** of the
+time. For events whose main event was **not yet reported or listed anywhere** it is far harder - top-5 about 3-5%
+(numbered events 14%) - and that is the honest "predicting it before anyone knows" number the live tracker scores.
+A "champion vs. highest-ranked contender" rule of thumb manages 0.3% / 1.5%. Full breakdown: [docs/RESULTS.md](docs/RESULTS.md). The website
 also shows a live track record that updates automatically as new main events are announced.
 
 **Future Champions:** a separate 1-10 year forecast of who will win a UFC title and in which year, covering
