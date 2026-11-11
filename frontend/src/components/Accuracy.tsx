@@ -88,6 +88,14 @@ function OverallBacktest({ o }: { o: NonNullable<AccuracyResponse["backtest_over
           #1 pick <strong>{pct(all.top1, 0)}</strong> · top 3 <strong>{pct(all.top3, 0)}</strong> · top 5 <strong>{pct(all.top5, 0)}</strong>
         </span>
       </div>
+      {o.numbered && (
+        <div>
+          <span className="acc-label">Numbered (PPV) events, {o.horizon_days} days ahead</span>
+          <span className="acc-overall-nums">
+            #1 pick <strong>{pct(o.numbered.top1, 0)}</strong> · top 3 <strong>{pct(o.numbered.top3, 0)}</strong> · top 5 <strong>{pct(o.numbered.top5, 0)}</strong>
+          </span>
+        </div>
+      )}
       {pub && (
         <div>
           <span className="acc-label">When the booking is already public (rankings / reports)</span>

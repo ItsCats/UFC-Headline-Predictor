@@ -300,6 +300,7 @@ export interface AccuracyResponse {
   backtest_overall?: {
     horizon_days: number;
     all_events: { top1: number | null; top3: number | null; top5: number | null; n_events: number | null } | null;
+    numbered?: { top1: number | null; top3: number | null; top5: number | null; n_events: number | null } | null;
     already_public: { top1: number | null; top3: number | null; top5: number | null; n_events: number | null } | null;
   } | null;
 }

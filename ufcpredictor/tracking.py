@@ -154,10 +154,12 @@ def _overall_backtest(rep: dict | None, sel: str | None) -> dict[str, Any] | Non
     row = next((r for r in rep.get("comparison") or [] if r.get("model") == sel), None)
     pub = next((r for r in rep.get("by_announcement") or [] if r.get("event_type") == "all" and r.get("announced")
                 and r.get("horizon_days") == h), None)
+    num_sel = rep.get("numbered_model") or sel
+    num = next((r for r in rep.get("by_event_type") or [] if r.get("event_type") == "numbered" and r.get("model") == num_sel), None)
     if not row:
         return None
     pick = lambda r: {k: r.get(k) for k in ("top1", "top3", "top5", "n_events")} if r else None   # noqa: E731
-    return {"horizon_days": h, "all_events": pick(row), "already_public": pick(pub)}
+    return {"horizon_days": h, "all_events": pick(row), "numbered": pick(num), "already_public": pick(pub)}
 
 
 def live_accuracy() -> dict[str, Any]:
