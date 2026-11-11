@@ -12,8 +12,12 @@
  *    /data instead. The URL -> file mapping lives in {@link staticRequest} and mirrors export.py, so pages call the
  *    same `api.*` functions in both modes.
  */
+import type { SimModel } from "../lib/simModel";
 import type {
   ChartDataset,
+  SimFighter,
+  SimIndexEntry,
+  SimVenue,
   AccuracyResponse,
   ApiErrorBody,
   ChampionForecastResponse,
@@ -545,6 +549,14 @@ async function staticRequest<T>(
       const id = decodeURIComponent(fighter[1]);
       return out(loadStatic<FighterDetail>(`fighters/${safeName(id)}.json`, `The profile of fighter "${id}"`, signal));
     }
+    if (path === "/sim/model") return out(loadStatic<unknown>("sim/model.json", "The simulator model", signal));
+    if (path === "/sim/venues") return out(loadStatic<unknown>("sim/venues.json", "The venue list", signal));
+    if (path === "/sim/index") return out(loadStatic<unknown>("sim/index.json", "The simulator fighter list", signal));
+    const simF = /^\/sim\/fighter\/(.+)$/.exec(path);
+    if (simF) {
+      const id = decodeURIComponent(simF[1]);
+      return out(loadStatic<unknown>(`sim/f/${safeName(id)}.json`, `The simulator data of fighter "${id}"`, signal));
+    }
     const chart = /^\/chart-data\/([a-z]+)$/.exec(path);
     if (chart) return out(loadStatic<unknown>(`chart/${chart[1]}.json`, `The ${chart[1]} chart data`, signal));
     const insight = /^\/insights\/([a-z_]+)$/.exec(path);
@@ -629,6 +641,11 @@ export const api = {
   logs: (lines = 200, signal?: AbortSignal) => get<LogsResponse>("/logs", { lines }, signal),
 
   /** "Make Your Own Chart" dataset: one row per fighter / fight / event (static: data/chart/<dataset>.json). */
+  /** Fight Simulator: the model, host cities, fighter list and one fighter's year-by-year snapshots. */
+  simModel: (signal?: AbortSignal) => get<SimModel>("/sim/model", undefined, signal),
+  simVenues: (signal?: AbortSignal) => get<{ venues: SimVenue[] }>("/sim/venues", undefined, signal),
+  simIndex: (signal?: AbortSignal) => get<{ fighters: SimIndexEntry[] }>("/sim/index", undefined, signal),
+  simFighter: (id: string, signal?: AbortSignal) => get<SimFighter>(`/sim/fighter/${encodeURIComponent(id)}`, undefined, signal),
   chartData: (dataset: string, signal?: AbortSignal) => get<ChartDataset>(`/chart-data/${dataset}`, undefined, signal),
   /** Raw insights payloads; normalise with the helpers in `api/insights.ts`. */
   insights: (

@@ -9,6 +9,8 @@ export const ROUTE_META: Record<string, { title: string; description: string }> 
   "/": { title: `${SITE} - UFC headliner forecasts & fight picks`, description: DEFAULT_DESC },
   "/predict": { title: `UFC event predictor - main event & fight picks | ${SITE}`,
     description: "Who will headline the next UFC events, plus winner, method and round picks for every announced fight." },
+  "/simulator": { title: `UFC Fight Simulator - any two fighters, any year | ${SITE}`,
+    description: "Simulate a fight between any two UFC fighters as they were in any year - at any venue, over 3 or 5 rounds: who wins, how, and in which round." },
   "/champions": { title: `Future UFC champions - title chances by year | ${SITE}`,
     description: "Each UFC fighter's chance of winning a title in the next 1 to 10 years, division by division." },
   "/fighters": { title: `UFC fighter stats, records & Elo ratings | ${SITE}`,

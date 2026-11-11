@@ -1,0 +1,92 @@
+"""Fight Simulator: the browser model (frontend/src/lib/simModel.ts) must give the same probabilities as Python."""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from ufcpredictor import fight_picks as F
+from ufcpredictor import simulator as S
+
+from .helpers import make_world
+
+ROOT = Path(__file__).resolve().parents[1]
+ESBUILD = ROOT / "frontend" / "node_modules" / ".bin" / "esbuild"
+
+
+def _ctx():
+    from ufcpredictor.features.builder import FeatureContext
+
+    return FeatureContext()
+
+
+@pytest.fixture()
+def trained(tmp_db, monkeypatch):
+    make_world(n_events=70)
+    D = F.training_data(_ctx(), start="2000-01-01")
+    model = F.FightPickModel().fit(D)
+    bundle = {"model": model, "trained_at": "x", "n_bouts": len(D), "feature_signature": F.feature_signature(),
+              "evaluation": None}
+    monkeypatch.setattr(F, "load", lambda: bundle)
+    return bundle
+
+
+def test_export_and_snapshots(trained):
+    mj = S.export_model(trained)
+    assert mj["cols"] == trained["model"].cols and len(mj["forests"][0]) % 6 == 0
+    snaps = S.fighter_snapshots(_ctx())
+    assert snaps and all(s["snapshots"] for s in snaps.values())
+    one = next(iter(snaps.values()))
+    assert len(one["snapshots"][0]["side"]) == len(mj["side_cols"])
+    json.dumps(mj), json.dumps(one)          # serialisable (no NaN)
+
+
+@pytest.mark.skipif(not ESBUILD.exists() or shutil.which("node") is None, reason="needs node + frontend deps")
+def test_browser_model_matches_python(trained, tmp_path):
+    mj = S.export_model(trained)
+    snaps = list(S.fighter_snapshots(_ctx()).values())
+    venues = [{"label": "UFC Apex", "country": "United States", "region": "North America", "altitude_m": 610.0, "apex": 1},
+              {"label": "Rio", "country": "Brazil", "region": "Latin America", "altitude_m": 0.0, "apex": 0},
+              {"label": "Nowhere", "country": None, "region": None, "altitude_m": 0.0, "apex": 0}]
+    rng = np.random.default_rng(0)
+    cases = []
+    for i in range(40):
+        fa, fb = rng.choice(len(snaps), 2, replace=False)
+        a, b = snaps[fa], snaps[fb]
+        sa, sb = a["snapshots"][rng.integers(len(a["snapshots"]))], b["snapshots"][rng.integers(len(b["snapshots"]))]
+        div = ["Lightweight", "Welterweight", "Middleweight", "Women's Strawweight"][i % 4]
+        rounds = 5 if i % 2 else 3
+        venue = venues[i % 3]
+        ref = S.simulate(a, sa, b, sb, div, rounds, bool(i % 3 == 0), venue)
+        A = S.side_for_bout(mj, a, sa, div, venue)
+        B = S.side_for_bout(mj, b, sb, div, venue)
+        clean = lambda d: {k: (None if v != v else v) for k, v in d.items()}   # noqa: E731 - NaN -> null
+        cases.append({"A": clean(A), "B": clean(B), "ctx": S.bout_context(mj, div, rounds, bool(i % 3 == 0), venue),
+                      "rounds": rounds, "expected": ref})
+    (tmp_path / "model.json").write_text(json.dumps(mj))
+    (tmp_path / "cases.json").write_text(json.dumps(cases))
+    runner = tmp_path / "run.ts"
+    runner.write_text(f"""
+import {{ readFileSync }} from "fs";
+import {{ outcomeProba, roundProba }} from "{(ROOT / 'frontend/src/lib/simModel.ts').as_posix()}";
+const m = JSON.parse(readFileSync("{(tmp_path / 'model.json').as_posix()}", "utf8"));
+const cases = JSON.parse(readFileSync("{(tmp_path / 'cases.json').as_posix()}", "utf8"));
+const nan = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v === null ? NaN : v]));
+let worst = 0;
+for (const c of cases) {{
+  const p = outcomeProba(m, nan(c.A), nan(c.B), c.ctx);
+  p.forEach((v, j) => {{ worst = Math.max(worst, Math.abs(v - c.expected.p[j])); }});
+  roundProba(m, false, c.rounds).forEach((v, j) => {{ worst = Math.max(worst, Math.abs(v - c.expected.r_ko[j])); }});
+  roundProba(m, true, c.rounds).forEach((v, j) => {{ worst = Math.max(worst, Math.abs(v - c.expected.r_sub[j])); }});
+}}
+console.log(JSON.stringify({{ worst, n: cases.length }}));
+""")
+    out = tmp_path / "run.cjs"
+    subprocess.run([str(ESBUILD), str(runner), "--bundle", "--platform=node", "--format=cjs", f"--outfile={out}"],
+                   check=True, capture_output=True)
+    res = json.loads(subprocess.run(["node", str(out)], check=True, capture_output=True, text=True).stdout)
+    assert res["n"] == 40 and res["worst"] < 1e-9, res

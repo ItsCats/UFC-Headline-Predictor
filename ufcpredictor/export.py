@@ -90,7 +90,7 @@ def _write(path: Path, obj: Any) -> None:
 SITE_URL = os.environ.get("UFCP_SITE_URL", "https://mmapredictor.net").rstrip("/")
 # Cloudflare Web Analytics (cookie-free visitor counts). The token is public by design: it is in every page's source.
 CF_BEACON_TOKEN = os.environ.get("UFCP_CF_BEACON_TOKEN", "58eadeffaf8e41f383872abcf94ce74d")
-SITE_PAGES = ["/", "/predict", "/champions", "/fighters", "/insights", "/insights?tab=chart", "/model", "/sources"]
+SITE_PAGES = ["/", "/predict", "/simulator", "/champions", "/fighters", "/insights", "/insights?tab=chart", "/model", "/sources"]
 
 
 def _write_seo(out: Path, fighter_ids: list[str], event_names: list[str]) -> None:
@@ -113,6 +113,9 @@ def _write_seo(out: Path, fighter_ids: list[str], event_names: list[str]) -> Non
 ROUTE_SHELLS = {
     "predict": ("UFC event predictor - main event & fight picks | MMA Predictor",
                 "Who will headline the next UFC events, plus winner, method and round picks for every announced fight."),
+    "simulator": ("UFC Fight Simulator - any two fighters, any year | MMA Predictor",
+                  "Simulate a fight between any two UFC fighters as they were in any year - at any venue, over 3 or 5 rounds: "
+                  "who wins, how, and in which round."),
     "champions": ("Future UFC champions - title chances by year | MMA Predictor",
                   "Each UFC fighter's chance of winning a title in the next 1 to 10 years, division by division."),
     "fighters": ("UFC fighter stats, records & Elo ratings | MMA Predictor",
@@ -308,6 +311,24 @@ def export_site(out: Path, progress: Callable[[float, str], None] | None = None,
             _write(d / "insights" / f"{kind}.json", fn())
         except Exception as exc:
             warnings.append(f"Insights '{kind}' unavailable: {exc}")
+    # Fight Simulator: the model in portable form + every fighter's year-by-year snapshots + host cities
+    progress(0.84, "Fight Simulator data")
+    try:
+        from . import simulator
+
+        mj = simulator.export_model()
+        if mj:
+            _write(d / "sim" / "model.json", mj)
+            _write(d / "sim" / "venues.json", {"venues": simulator.venues()})
+            snaps = simulator.fighter_snapshots()
+            for fid, rec in snaps.items():
+                _write(d / "sim" / "f" / f"{safe_name(fid)}.json", rec)
+            _write(d / "sim" / "index.json", {"fighters": sorted(
+                [{"id": f, "name": r["name"], "years": [s["year"] for s in r["snapshots"]],
+                  "division": (r["snapshots"][-1].get("weight_class") if r["snapshots"] else None)} for f, r in snaps.items()],
+                key=lambda x: x["name"])})
+    except Exception as exc:
+        warnings.append(f"Fight Simulator data unavailable: {exc}")
     # "Make Your Own Chart" datasets (one row per fighter / fight / event)
     from . import chart_data
 

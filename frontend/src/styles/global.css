@@ -2420,3 +2420,95 @@ details.disclosure.card > summary {
   font-size: 16px;
   color: var(--accent-text);
 }
+
+/* ------------------------------------------------------------------------------------------- fight simulator */
+.sim-setup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 14px 20px;
+  align-items: start;
+}
+.sim-vs {
+  align-self: center;
+  font-family: var(--font-display);
+  font-weight: 900;
+  font-size: 26px;
+  color: var(--accent);
+  padding-top: 18px;
+}
+.sim-search {
+  position: relative;
+}
+.sim-search .input {
+  width: 100%;
+}
+.sim-hits {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  right: 0;
+  top: 100%;
+  margin: 2px 0 0;
+  padding: 4px 0;
+  list-style: none;
+  background: var(--surface-1);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
+  max-height: 320px;
+  overflow: auto;
+}
+.sim-hits button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 7px 12px;
+  background: none;
+  border: 0;
+  font: inherit;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.sim-hits button:hover,
+.sim-hits button:focus-visible {
+  background: var(--accent-soft);
+}
+.sim-call-text {
+  font-size: 22px;
+  margin: 4px 0;
+}
+.sim-outcomes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 14px 28px;
+  margin-top: 16px;
+}
+.sim-outcome-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 14px;
+}
+.sim-tape td,
+.sim-tape th {
+  width: 40%;
+}
+.sim-tape .tape-label {
+  width: 20%;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+@media (max-width: 760px) {
+  .sim-setup {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sim-vs {
+    padding-top: 0;
+    justify-self: center;
+  }
+  .sim-tape .tape-label {
+    white-space: normal;
+  }
+}

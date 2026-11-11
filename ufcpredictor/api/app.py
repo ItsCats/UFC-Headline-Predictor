@@ -264,6 +264,45 @@ def create_app() -> FastAPI:
     def logs(lines: int = Query(200, ge=1, le=5000)):
         return {"lines": tail_log(lines)}
 
+    # ------------------------------------------------------------------ fight simulator
+    _sim_cache: dict[str, Any] = {}
+
+    def _sim_snaps() -> dict:
+        from .. import simulator
+
+        if "snaps" not in _sim_cache:
+            _sim_cache["snaps"] = simulator.fighter_snapshots()
+        return _sim_cache["snaps"]
+
+    @app.get("/api/sim/model")
+    def sim_model():
+        from .. import simulator
+
+        mj = simulator.export_model()
+        if not mj:
+            raise HTTPException(404, "The fight-pick model has not been trained yet.")
+        return mj
+
+    @app.get("/api/sim/venues")
+    def sim_venues():
+        from .. import simulator
+
+        return {"venues": simulator.venues()}
+
+    @app.get("/api/sim/index")
+    def sim_index():
+        snaps = _sim_snaps()
+        return {"fighters": sorted([{"id": f, "name": r["name"], "years": [s["year"] for s in r["snapshots"]],
+                                     "division": r["snapshots"][-1].get("weight_class") if r["snapshots"] else None}
+                                    for f, r in snaps.items()], key=lambda x: x["name"])}
+
+    @app.get("/api/sim/fighter/{fighter_id}")
+    def sim_fighter(fighter_id: str):
+        rec = _sim_snaps().get(fighter_id)
+        if rec is None:
+            raise HTTPException(404, f"No simulator data for fighter {fighter_id}")
+        return rec
+
     # ------------------------------------------------------------------ chart builder
     @app.get("/api/chart-data/{dataset}")
     def chart_dataset(dataset: str):

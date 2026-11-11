@@ -1004,3 +1004,38 @@ export interface ChartDataset {
   notes: string[];
   generated_at?: string;
 }
+
+// ------------------------------------------------------------------------------------------------ fight simulator
+
+export interface SimVenue {
+  label: string;
+  city: string;
+  country: string | null;
+  region: string | null;
+  altitude_m: number;
+  apex: number;
+  events: number | null;
+}
+
+export interface SimSnapshot {
+  year: number;
+  as_of: string;
+  record: string;
+  weight_class: string | null;
+  side: (number | null)[];
+}
+
+export interface SimFighter {
+  id: string;
+  name: string;
+  nationality: string | null;
+  region: string | null;
+  snapshots: SimSnapshot[];
+}
+
+export interface SimIndexEntry {
+  id: string;
+  name: string;
+  years: number[];
+  division: string | null;
+}
