@@ -1,5 +1,6 @@
 /** Fight-by-fight picks (winner, method, round) for an event's announced card. */
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import { useApi } from "../api/hooks";
 import type { BoutPick, Factor, FightPicksResponse } from "../api/types";
@@ -159,6 +160,10 @@ export function FightPicks({ eventId, autoScroll = false }: { eventId: string; a
         <div className="alert-body">
           <div className="alert-title">Just predictions - not accurate enough to bet on</div>
           {d.disclaimer}
+          <div className="tiny" style={{ marginTop: 6 }}>
+            Not betting advice. If you gamble, only where legal and if you are of age; problem gambling help: 1-800-GAMBLER. See the{" "}
+            <Link to="/terms">Terms</Link>.
+          </div>
         </div>
       </div>
       {d.evaluation && <Accuracy ev={d.evaluation} />}

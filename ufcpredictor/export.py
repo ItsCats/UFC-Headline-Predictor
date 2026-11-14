@@ -90,7 +90,8 @@ def _write(path: Path, obj: Any) -> None:
 SITE_URL = os.environ.get("UFCP_SITE_URL", "https://mmapredictor.net").rstrip("/")
 # Cloudflare Web Analytics (cookie-free visitor counts). The token is public by design: it is in every page's source.
 CF_BEACON_TOKEN = os.environ.get("UFCP_CF_BEACON_TOKEN", "58eadeffaf8e41f383872abcf94ce74d")
-SITE_PAGES = ["/", "/predict", "/simulator", "/champions", "/fighters", "/insights", "/insights?tab=chart", "/model", "/sources"]
+SITE_PAGES = ["/", "/predict", "/simulator", "/champions", "/fighters", "/insights", "/insights?tab=chart", "/model", "/sources",
+              "/privacy", "/terms"]
 
 
 def _write_seo(out: Path, fighter_ids: list[str], event_names: list[str]) -> None:
@@ -125,6 +126,9 @@ ROUTE_SHELLS = {
     "model": ("Model accuracy & live track record | MMA Predictor",
               "How accurate MMA Predictor's headliner and fight-pick models are, tested on past events and tracked live."),
     "sources": ("Data sources | MMA Predictor", "Where MMA Predictor's UFC data comes from and how fresh it is."),
+    "privacy": ("Privacy Policy | MMA Predictor", "What MMA Predictor collects (very little), how it is used and your rights."),
+    "terms": ("Terms of Service | MMA Predictor", "Terms of use for MMA Predictor: predictions for information and entertainment only, "
+              "not betting advice; no affiliation with the UFC."),
 }
 
 

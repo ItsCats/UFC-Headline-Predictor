@@ -143,7 +143,11 @@ export function Layout({ children }: { children: ReactNode }) {
             <strong>MMA Predictor</strong> · Independent project - not affiliated with the UFC. Model estimates, not guarantees.
           </span>
           <span>
-            Contact: <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>
+            Not betting advice. For entertainment and information only.
+          </span>
+          <span className="footer-links">
+            <NavLink to="/privacy">Privacy</NavLink> · <NavLink to="/terms">Terms</NavLink> · Contact:{" "}
+            <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>
           </span>
           {staticMode && manifest && <span>Snapshot generated {dateTime(manifest.generated_at)}</span>}
         </footer>

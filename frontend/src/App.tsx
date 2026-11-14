@@ -7,6 +7,7 @@ import { ThemeProvider } from "./lib/theme";
 import { Dashboard } from "./pages/Dashboard";
 import { Predictor } from "./pages/Predictor";
 import { Simulator } from "./pages/Simulator";
+import { PrivacyPolicy, TermsOfService } from "./pages/Legal";
 import { FutureChampions } from "./pages/FutureChampions";
 import { Fighters } from "./pages/Fighters";
 import { FighterProfile } from "./pages/FighterProfile";
@@ -31,6 +32,8 @@ export function App() {
             <Route path="/" element={<Dashboard />} />
             <Route path="/predict" element={<Predictor />} />
             <Route path="/simulator" element={<Simulator />} />
+            <Route path="/privacy" element={<PrivacyPolicy />} />
+            <Route path="/terms" element={<TermsOfService />} />
             <Route path="/champions" element={<FutureChampions />} />
             <Route path="/fighters" element={<Fighters />} />
             <Route path="/fighters/:id" element={<FighterProfile />} />

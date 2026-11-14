@@ -2512,3 +2512,31 @@ details.disclosure.card > summary {
     white-space: normal;
   }
 }
+
+/* ------------------------------------------------------------------------------------------- legal pages */
+.legal {
+  max-width: 820px;
+  line-height: 1.6;
+}
+.legal p,
+.legal li {
+  color: var(--text-secondary);
+}
+.legal-section {
+  margin-top: 22px;
+}
+.legal-section h2 {
+  font-size: 17px;
+  margin: 0 0 6px;
+}
+.legal ul {
+  padding-left: 20px;
+  margin: 6px 0;
+}
+.legal li {
+  margin-bottom: 6px;
+}
+.footer-links a {
+  color: inherit;
+  text-decoration: underline;
+}

@@ -11,6 +11,8 @@ export const ROUTE_META: Record<string, { title: string; description: string }> 
     description: "Who will headline the next UFC events, plus winner, method and round picks for every announced fight." },
   "/simulator": { title: `UFC Fight Simulator - any two fighters, any year | ${SITE}`,
     description: "Simulate a fight between any two UFC fighters as they were in any year - at any venue, over 3 or 5 rounds: who wins, how, and in which round." },
+  "/privacy": { title: `Privacy Policy | ${SITE}`, description: "What MMA Predictor collects (very little), how it is used and your rights." },
+  "/terms": { title: `Terms of Service | ${SITE}`, description: "Terms of use for MMA Predictor: predictions for information and entertainment only, not betting advice; no affiliation with the UFC." },
   "/champions": { title: `Future UFC champions - title chances by year | ${SITE}`,
     description: "Each UFC fighter's chance of winning a title in the next 1 to 10 years, division by division." },
   "/fighters": { title: `UFC fighter stats, records & Elo ratings | ${SITE}`,
