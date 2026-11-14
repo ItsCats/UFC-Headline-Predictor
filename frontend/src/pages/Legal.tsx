@@ -226,7 +226,17 @@ export function TermsOfService() {
             </p>
           </Section>
 
-          <Section title="12. General">
+          <Section title="12. Governing law and disputes">
+            <p>
+              These terms and any dispute about the site are governed by the laws of the State of Alabama, United States, without regard to its
+              conflict-of-law rules. Any claim must be brought in the state or federal courts located in Alabama, and you and we consent to their
+              jurisdiction. Before filing any claim, you agree to first contact us at <Mail /> and try in good faith to resolve the issue informally
+              for at least 30 days. Any claim relating to the site must be brought within one year after it arises, to the extent the law allows.
+              Nothing in this section limits rights you have under the mandatory consumer-protection laws of the place where you live.
+            </p>
+          </Section>
+
+          <Section title="13. General">
             <p>
               If any part of these terms is found unenforceable, the rest remains in effect. These terms are the entire agreement between you and us
               about the site. Questions: <Mail />. See also the <Link to="/privacy">Privacy Policy</Link>.
