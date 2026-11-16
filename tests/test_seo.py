@@ -54,6 +54,8 @@ def test_slugs():
     assert seo.event_slug("UFC Fight Night: Dallas", "2027-01-16") == "ufc-fight-night-2027-01-16"
     assert seo.fight_slug("Jiří Procházka", "Navajo Stirling", "ufc-335") == "jiri-prochazka-vs-navajo-stirling-ufc-335"
     assert seo.tidy("in Nevada, U.S.. In the") == "in Nevada, U.S. In the"
+    sl = seo.fighter_slugs([("aaaaaa111", "Bruno Silva"), ("bbbbbb222", "Bruno Silva"), ("c", "José Aldo")])
+    assert sl == {"aaaaaa111": "bruno-silva-aaaaaa", "bbbbbb222": "bruno-silva-bbbbbb", "c": "jose-aldo"}
 
 
 def test_build_pages_shells_sitemap(tmp_db, tmp_path):
@@ -77,9 +79,13 @@ def test_build_pages_shells_sitemap(tmp_db, tmp_path):
     assert pd["intro"] in html and len(pd["fights"]) == 2
     # fighter: summary + next fight; long-gone fighters are noindex and out of the sitemap
     assert "Next fight: vs. Charles Oliveira" in prof["seo"]["summary"]
-    assert '<meta name="robots" content="noindex"' in (out / "fighters" / "old.html").read_text()
+    assert '<meta name="robots" content="noindex"' in (out / "fighters" / "old-timer.html").read_text()
     sm = (out / "sitemap.xml").read_text()
-    assert "/fighters/lop</loc>" in sm and "/fighters/old</loc>" not in sm
+    assert "/fighters/diego-lopes</loc>" in sm and "/fighters/old-timer</loc>" not in sm
+    assert prof["seo"]["path"] == "/fighters/diego-lopes"
+    assert 'href="/fighters/diego-lopes"' in (out / "fights" / "charles-oliveira-vs-diego-lopes-ufc-335.html").read_text()
+    assert json.loads((out / "data" / "fighters" / "slugs.json").read_text())["diego-lopes"] == "lop"
+    assert "/fighters/lop  /fighters/diego-lopes  301" in (out / "_redirects").read_text()
     assert "<priority>" not in sm and "predict?" not in sm
     assert "Disallow" not in (out / "robots.txt").read_text()
     assert "/*  /index.html  404" in (out / "_redirects").read_text()

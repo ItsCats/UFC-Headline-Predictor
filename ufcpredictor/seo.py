@@ -56,6 +56,24 @@ def event_slug(name: str, when: str | None) -> str:
     return f"ufc-fight-night-{when}" if when else slugify(name)
 
 
+_FIGHTER_SLUGS: dict[str, str] = {}   # fighter_id -> slug, set by build()
+
+
+def fighter_slugs(fighters: list[tuple[str, str]]) -> dict[str, str]:
+    """fighter_id -> URL slug from the name ('diego-lopes'); fighters sharing a name get '-<first 6 of id>'."""
+    from collections import Counter
+
+    base = {fid: slugify(name) for fid, name in fighters if name}
+    n = Counter(base.values())
+    return {fid: (b if n[b] == 1 else f"{b}-{slugify(fid)[:6]}") for fid, b in base.items()}
+
+
+def fighter_path(fid: str | None) -> str:
+    if not fid:
+        return "/fighters"
+    return f"/fighters/{_FIGHTER_SLUGS.get(fid) or quote(fid, safe='')}"
+
+
 def fight_slug(a: str, b: str, ev_slug: str) -> str:
     return f"{slugify(a)}-vs-{slugify(b)}-{ev_slug}"
 
@@ -381,8 +399,8 @@ def _event_pages(ev: dict, events: list[dict], f: dict) -> tuple[list[Page], dic
                 f"<li><strong>{e(x['label'])}</strong>: {e(x['detail'])}</li>"
                 for x in (why.get("factors_for") or []) + (why.get("factors_against") or [])) + "</ul>")
         body.append(faq_html(fd["faq"]))
-        body.append(f'<p><a href="/fighters/{quote(a["fighter_id"])}">{e(a["name"])} stats &amp; record</a> · '
-                    f'<a href="/fighters/{quote(c["fighter_id"])}">{e(c["name"])} stats &amp; record</a> · '
+        body.append(f'<p><a href="{fighter_path(a.get("fighter_id"))}">{e(a["name"])} stats &amp; record</a> · '
+                    f'<a href="{fighter_path(c.get("fighter_id"))}">{e(c["name"])} stats &amp; record</a> · '
                     f'<a href="{path}">All {e(sev)} predictions</a></p>')
         jl = [breadcrumbs(("UFC Predictions", "/predictions"), (sev, path), (f"{a['name']} vs. {c['name']}", f"/fights/{fs}"))]
         if ev.get("date"):
@@ -513,7 +531,7 @@ def champions_page(data: Path) -> Page | None:
     for div, xs in sorted(by_div.items()):
         xs = sorted(xs, key=lambda x: -(x.get("p_within") or {}).get("3", 0))[:5]
         secs.append(f"<h3>{e(div)}</h3><ol>" + "".join(
-            f'<li><a href="/fighters/{quote(x["fighter_id"])}">{e(x["name"])}</a> - {pct((x.get("p_within") or {}).get("1"))} '
+            f'<li><a href="{fighter_path(x["fighter_id"])}">{e(x["name"])}</a> - {pct((x.get("p_within") or {}).get("1"))} '
             f'within a year, {pct((x.get("p_within") or {}).get("3"))} within 3 years</li>' for x in xs) + "</ol>")
     body = ("<h1>Next UFC champions: title chances by division</h1><p>Each fighter's chance of winning a UFC title "
             "within 1, 3, 5 and 10 years, from a model of how fighters have actually reached title shots and won belts, "
@@ -573,7 +591,7 @@ def fighter_page(fid: str, prof: dict, nf: dict | None) -> Page | None:
     if fights:
         rows = "".join(
             f"<tr><td>{e(x.get('date'))}</td><td>{e(x.get('result'))}</td><td>"
-            + (f'<a href="/fighters/{quote(x["opponent_id"])}">{e(x.get("opponent"))}</a>' if x.get("opponent_id") else e(x.get("opponent")))
+            + (f'<a href="{fighter_path(x["opponent_id"])}">{e(x.get("opponent"))}</a>' if x.get("opponent_id") else e(x.get("opponent")))
             + f"</td><td>{e(x.get('method') or '')}{' R' + str(x['round']) if x.get('round') else ''}</td><td>{e(x.get('event'))}</td></tr>"
             for x in fights)
         body.append(f"<h2>UFC fight history</h2><table><thead><tr><th>Date</th><th>Result</th><th>Opponent</th><th>Method</th>"
@@ -587,7 +605,7 @@ def fighter_page(fid: str, prof: dict, nf: dict | None) -> Page | None:
         person["nationality"] = {"@type": "Country", "name": sm["nationality"]}
     if bio.get("dob"):
         person["birthDate"] = bio["dob"]
-    path = f"/fighters/{quote(fid, safe='')}"
+    path = fighter_path(fid)
     # index fighters people search for: booked, on the roster, or with a real UFC career; the long tail of
     # long-gone one- or two-fight fighters stays reachable but out of the index (set in the HTML, never by JavaScript)
     roster = (sm.get("roster_status") or {}).get("code")
@@ -750,7 +768,9 @@ def write(out: Path, pages: list[Page]) -> list[str]:
         "/data/*  /404.html  404\n"
         "/predict  /predictions  301\n"
         "/data  /sources  301\n"
-        "/*  /index.html  404\n", encoding="utf-8")
+        # fighter pages moved from /fighters/<id> to /fighters/<name>
+        + "".join(f"/fighters/{quote(fid, safe='')}  /fighters/{slug}  301\n" for fid, slug in sorted(_FIGHTER_SLUGS.items()))
+        + "/*  /index.html  404\n", encoding="utf-8")
     return [SITE_URL() + ("/" if pg.path == "/" else pg.path) for pg in urls if lm[pg.path] == today]
 
 
@@ -783,6 +803,9 @@ def build(out: Path, profiled: list[tuple[str, str, dict]] | None = None) -> dic
     """Every search page + page data for the React app. ``profiled``: (fighter_id, name, profile) from the export."""
     data = out / "data"
     f = accuracy_facts(data)
+    _FIGHTER_SLUGS.clear()
+    _FIGHTER_SLUGS.update(fighter_slugs([(fid, name) for fid, name, _ in profiled or []]))
+    _write(data / "fighters" / "slugs.json", {slug: fid for fid, slug in _FIGHTER_SLUGS.items()})
     pages, events, next_fight = upcoming_event_pages(data, f)
     up_slugs = {ev["slug"] for ev in events}
     try:
@@ -813,6 +836,7 @@ def build(out: Path, profiled: list[tuple[str, str, dict]] | None = None) -> dic
     for fid, name, prof in profiled or []:
         nf = next_fight.get(fid)
         prof.setdefault("seo", {})["summary"] = fighter_summary(prof, nf)
+        prof["seo"]["path"] = fighter_path(fid)
         if nf:
             prof["seo"]["next_fight"] = nf
         pg = fighter_page(fid, prof, nf)

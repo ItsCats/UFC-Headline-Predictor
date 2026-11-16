@@ -519,7 +519,7 @@ export interface FighterDetail {
   pageviews: { month: string; views: number }[];
   warnings?: string[];
   /** Plain-language summary + next booked fight (written by the static export, seo.py). */
-  seo?: { summary?: string; next_fight?: NextFight };
+  seo?: { summary?: string; next_fight?: NextFight; path?: string };
 }
 
 export interface NextFight {

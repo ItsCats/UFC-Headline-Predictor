@@ -1,6 +1,6 @@
 /** Fighter profile: bio, summary cards, Elo / rank / performance charts, fight log, headlining history, pageviews. */
 import { useEffect, useMemo } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api, isStaticMode } from "../api/client";
 import { useApi } from "../api/hooks";
@@ -233,9 +233,20 @@ function FightLog({ fights }: { fights: FighterFight[] }) {
   );
 }
 
+const FIGHTER_ID = /^([0-9a-f]{16}|prov:.+)$/;
+
 export function FighterProfile() {
-  const { id = "" } = useParams();
-  const st = useApi((s) => api.fighter(id, s), [id]);
+  const { id: param = "" } = useParams();
+  const navigate = useNavigate();
+  // the online site's fighter pages are /fighters/<name>; older links use /fighters/<id>
+  const isId = !isStaticMode() || FIGHTER_ID.test(param);
+  const slugs = useApi((s) => api.fighterSlugs(s), [], !isId);
+  const id = isId ? param : slugs.data ? (slugs.data[param] ?? param) : slugs.error ? param : "";
+  const st = useApi((s) => api.fighter(id, s), [id], !!id);
+  const seoPath = st.data?.seo?.path;
+  useEffect(() => {
+    if (isStaticMode() && seoPath && seoPath !== window.location.pathname) navigate(seoPath, { replace: true });
+  }, [seoPath, navigate]);
   const fs = st.data?.summary;
   useEffect(() => {
     if (!fs || isStaticMode()) return;   // the online site's page HTML already carries this (seo.py)
