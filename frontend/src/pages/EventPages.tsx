@@ -50,6 +50,10 @@ function OtherEvents({ items }: { items: { slug: string; name: string; date: str
   );
 }
 
+const METHOD_NAMES: Record<string, string> = {
+  DEC_U: "Unanimous decision", DEC_S: "Split decision", DEC_M: "Majority decision", SUB: "Submission",
+};
+
 function Results({ p }: { p: EventPageData }) {
   const rows = p.results ?? [];
   return (
@@ -64,7 +68,7 @@ function Results({ p }: { p: EventPageData }) {
               <tr key={r.fight}>
                 <td>{r.fight}{r.main && <span className="muted tiny"> · main event</span>}</td>
                 <td>{r.pick} <span className="muted small">({pct(r.p_win, 0)}, {r.method})</span></td>
-                <td>{r.actual_winner ? `${r.actual_winner}${r.actual_method ? ` - ${r.actual_method}` : ""}` : "—"}</td>
+                <td>{r.actual_winner ?? (r.actual_method ? "Draw" : "—")}{r.actual_method ? ` - ${METHOD_NAMES[r.actual_method] ?? r.actual_method}` : ""}</td>
                 <td>
                   <span className={`badge ${r.outcome === "correct" ? "badge-good" : r.outcome === "wrong" ? "badge-critical" : "badge-outline"}`}>
                     {r.outcome}{r.outcome === "correct" && r.method_hit ? " + method" : ""}

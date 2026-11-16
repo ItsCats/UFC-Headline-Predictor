@@ -420,6 +420,10 @@ def _event_pages(ev: dict, events: list[dict], f: dict) -> tuple[list[Page], dic
     return pages, next_fight
 
 
+METHOD_NAMES = {"DEC_U": "Unanimous decision", "DEC_S": "Split decision", "DEC_M": "Majority decision", "SUB": "Submission",
+                "KO/TKO": "KO/TKO", "Decision": "Decision", "Submission": "Submission"}
+
+
 def past_event_pages(data: Path, f: dict, upcoming_slugs: set[str]) -> tuple[list[Page], list[dict]]:
     """Predictions-vs-results scorecards for events that have happened (from the pick log)."""
     rows = db.query("""SELECT * FROM pick_log WHERE kind='last' AND event_date < ? ORDER BY event_date DESC, is_main_event DESC""",
@@ -449,7 +453,8 @@ def past_event_pages(data: Path, f: dict, upcoming_slugs: set[str]) -> tuple[lis
         for r in rs:
             names = {r["fighter1_id"]: r["fighter1_name"], r["fighter2_id"]: r["fighter2_name"]}
             actual = names.get(r["actual_winner_id"]) if r["actual_winner_id"] else None
-            outcome = ("cancelled / no decision" if r["status"] == "no_contest_or_cancelled" else
+            outcome = (("draw / no contest" if r["actual_method"] else "cancelled or changed")
+                       if r["status"] == "no_contest_or_cancelled" else
                        "pending" if r["status"] != "scored" else
                        ("correct" if r["winner_hit"] else "wrong"))
             item = {"fight": f"{r['fighter1_name']} vs. {r['fighter2_name']}", "main": bool(r["is_main_event"]),
@@ -458,9 +463,11 @@ def past_event_pages(data: Path, f: dict, upcoming_slugs: set[str]) -> tuple[lis
                     "outcome": outcome, "method_hit": bool(r["method_hit"]) if r["status"] == "scored" else None,
                     "fighter1_id": r["fighter1_id"], "fighter2_id": r["fighter2_id"]}
             res_rows.append(item)
+            shown = actual or ("Draw" if item["actual_method"] else "-")
             table.append(f"<tr><td>{e(item['fight'])}{' (main event)' if item['main'] else ''}</td><td>{e(item['pick'])} "
-                         f"({pct(item['p_win'])}, {e(item['method'])})</td><td>{e(actual or '-')}"
-                         f"{' - ' + e(item['actual_method']) if item['actual_method'] else ''}</td><td>{e(outcome)}</td></tr>")
+                         f"({pct(item['p_win'])}, {e(item['method'])})</td><td>{e(shown)}"
+                         f"{' - ' + e(METHOD_NAMES.get(item['actual_method'] or '', item['actual_method'])) if item['actual_method'] else ''}"
+                         f"</td><td>{e(outcome)}</td></tr>")
         title = f"{sev} Predictions vs Results: How the Model's Picks Did | {SITE}"
         h1 = f"{name}: predictions vs results"
         faq = [{"q": f"How did the {sev} predictions do?", "a": intro},
