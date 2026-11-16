@@ -284,8 +284,40 @@ def picks_lock(event_id: str) -> dict | None:
             "n": len(rows)}
 
 
-def event_extras(event_id: str, name: str, when: str, past: bool) -> dict[str, Any]:
-    """Per-event additions for the event page: pick changes, lock fingerprint, post-event facts, favourites."""
+def _favourite(event_id: str, f1: str, f2: str, when: str | None) -> tuple[str, float] | None:
+    """The betting favourite of a bout (ESPN line captured before the fight; for past cards also the archive)."""
+    try:
+        from .sources import espn_odds
+    except Exception:
+        return None
+    try:
+        fav = espn_odds.upcoming_favourite(event_id, f1, f2)
+        if fav or not when:
+            return fav
+        lo = (date.fromisoformat(when) - timedelta(days=2)).isoformat()
+        hi = (date.fromisoformat(when) + timedelta(days=2)).isoformat()
+        r = db.query("""SELECT f.favourite_id, f.p_favourite FROM bout_favourites f JOIN bouts b ON b.bout_id = f.bout_id
+                        JOIN events e ON e.event_id = b.event_id WHERE e.date BETWEEN ? AND ? AND f.favourite_id IS NOT NULL
+                        AND ((b.fighter1_id=? AND b.fighter2_id=?) OR (b.fighter1_id=? AND b.fighter2_id=?)) LIMIT 1""",
+                     (lo, hi, f1, f2, f2, f1))
+        return (r[0]["favourite_id"], r[0]["p_favourite"]) if r else None
+    except Exception:
+        return None
+
+
+def start_times(event_id: str) -> dict[str, str | None] | None:
+    try:
+        from .sources import espn_odds
+
+        st = espn_odds.event_start_times(event_id)
+        return st if st and st.get("first_bout_utc") else None
+    except Exception:
+        return None
+
+
+def event_extras(event_id: str, name: str, when: str, past: bool, bouts: list[dict] | None = None) -> dict[str, Any]:
+    """Per-event additions for the event page: pick changes, lock fingerprint, post-event facts, start times, and
+    the model against the betting favourite (who the favourite is only - never odds or bookmakers)."""
     out: dict[str, Any] = {"pick_changes": pick_changes(event_id), "lock": picks_lock(event_id) if past else None}
     if past:
         try:
@@ -293,4 +325,33 @@ def event_extras(event_id: str, name: str, when: str, past: bool) -> dict[str, A
         except Exception:
             live = []
         out["facts"] = event_facts(name, when, live)
+        scored = [r for r in live if r["status"] == "scored"]
+        both, dis = [], []
+        for r in scored:
+            fav = _favourite(event_id, r["fighter1_id"], r["fighter2_id"], when)
+            if not fav:
+                continue
+            item = {"fight": f"{r['fighter1_name']} vs. {r['fighter2_name']}", "model_pick": r["winner_name"],
+                    "model_right": bool(r["winner_hit"]), "favourite_right": fav[0] == r["actual_winner_id"],
+                    "favourite_id": fav[0], "model_pick_id": r["winner_id"]}
+            both.append(item)
+            if fav[0] != r["winner_id"]:
+                dis.append(item)
+        if both:
+            out["vs_favourites"] = {"n": len(both), "model": sum(x["model_right"] for x in both),
+                                    "favourites": sum(x["favourite_right"] for x in both),
+                                    "disagreements": dis, "model_right_when_disagree": sum(x["model_right"] for x in dis)}
+    else:
+        out["start"] = start_times(event_id)
+        dis = []
+        for b in bouts or []:
+            f1, f2 = b["fighter1"].get("fighter_id"), b["fighter2"].get("fighter_id")
+            fav = _favourite(event_id, f1, f2, None) if f1 and f2 else None
+            if fav and b.get("pick") and fav[0] != b["pick"]["winner_id"]:
+                dis.append({"fight": f"{b['fighter1']['name']} vs. {b['fighter2']['name']}", "model_pick": b["pick"]["winner"],
+                            "p_win": b["pick"]["p_win"],
+                            "favourite": b["fighter1"]["name"] if fav[0] == f1 else b["fighter2"]["name"]})
+        out["disagreements"] = dis
+        out["favourites_known"] = sum(1 for b in bouts or [] if b["fighter1"].get("fighter_id") and b["fighter2"].get("fighter_id")
+                                      and _favourite(event_id, b["fighter1"]["fighter_id"], b["fighter2"]["fighter_id"], None))
     return out

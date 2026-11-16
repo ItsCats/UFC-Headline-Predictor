@@ -560,6 +560,11 @@ export interface EventPage {
   fights?: EventPageFight[]; others?: { slug: string; name: string; date: string | null }[];
   results?: EventPageResult[]; summary?: { scored: number; winner_hits: number; method_hits: number };
   pick_changes?: PickChange[]; lock?: PicksLock | null; facts?: string[];
+  start?: { first_bout_utc: string | null; main_card_utc: string | null; main_event_utc: string | null } | null;
+  disagreements?: { fight: string; model_pick: string; p_win: number; favourite: string }[];
+  favourites_known?: number;
+  vs_favourites?: { n: number; model: number; favourites: number; model_right_when_disagree: number;
+    disagreements: { fight: string; model_pick: string; model_right: boolean; favourite_right: boolean }[] };
 }
 export interface FightPage {
   slug: string; title: string; h1: string; intro: string; faq: FaqItem[]; description: string;

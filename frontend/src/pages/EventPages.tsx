@@ -15,6 +15,7 @@ import { BoutRow, pairKey } from "../components/FightPicks";
 import { SkeletonCard } from "../components/States";
 import { date, pct } from "../lib/format";
 import { setPageMeta } from "../lib/pageMeta";
+import { Countdown } from "../components/Countdown";
 import { DreamFightList } from "../components/DreamFightList";
 import { PickGame } from "../components/PickGame";
 import { NotFound } from "./NotFound";
@@ -86,9 +87,36 @@ function Results({ p }: { p: EventPageData }) {
 
 function EventExtras({ p }: { p: EventPageData }) {
   const changes = p.pick_changes ?? [];
-  if (!changes.length && !(p.facts ?? []).length && !p.lock) return null;
+  const dis = p.disagreements ?? [];
+  const vf = p.vs_favourites;
+  if (!changes.length && !(p.facts ?? []).length && !p.lock && !dis.length && !vf) return null;
   return (
     <>
+      {vf && vf.n > 0 && (
+        <Card title="Model vs the betting favourites" sub="Same fights - who the favourite was, never odds">
+          <p style={{ margin: 0 }}>
+            Model <strong>{vf.model}/{vf.n}</strong> · Favourites <strong>{vf.favourites}/{vf.n}</strong>
+            {vf.disagreements.length > 0 && <> · When they disagreed, the model was right <strong>{vf.model_right_when_disagree} of {vf.disagreements.length}</strong></>}
+          </p>
+          {vf.disagreements.length > 0 && (
+            <ul className="link-list small" style={{ marginTop: 8 }}>
+              {vf.disagreements.map((d) => (
+                <li key={d.fight}>{d.fight}: model picked {d.model_pick} - {d.model_right ? "✓ model right" : "✗ favourite right"}</li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      )}
+      {dis.length > 0 && (
+        <Card title="Where the model disagrees with the betting favourite"
+          sub="Its boldest calls. Historically the favourite wins most of these - just predictions, not betting advice">
+          <ul className="link-list small">
+            {dis.map((d) => (
+              <li key={d.fight}><strong>{d.fight}</strong>: model picks {d.model_pick} ({pct(d.p_win, 0)}) · favourite {d.favourite}</li>
+            ))}
+          </ul>
+        </Card>
+      )}
       {(p.facts ?? []).length > 0 && (
         <Card title="By the numbers" sub="Generated from the results">
           <ul className="link-list">{(p.facts ?? []).map((f) => <li key={f}>{f}</li>)}</ul>
@@ -158,7 +186,7 @@ export function EventPage() {
   return (
     <>
       {crumbs}
-      <Predictor key={slug} eventName={p.name} slug={slug} header={header} fightLinks={links}
+      <Predictor key={slug} eventName={p.name} slug={slug} header={<>{header}{p.start && <div style={{ marginBottom: 16 }}><Countdown start={p.start} /></div>}</>} fightLinks={links}
         focus={window.location.hash === "#fight-picks"} />
       <div className="stack" style={{ marginTop: 16 }}>
         <PickGame page={p} eventId={p.event_id} />

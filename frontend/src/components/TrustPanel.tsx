@@ -83,7 +83,7 @@ export function TrustPanel() {
         <p className="tiny muted" style={{ margin: "12px 0 0" }}>
           {t.note} See also the <Link to="/upsets">biggest upsets by the numbers</Link> and the{" "}
           <Link to="/predictable-fighters">most and least predictable fighters</Link>.
-          {t.model.trained_at ? ` Model version ${t.model.version ?? ""} trained ${t.model.trained_at.slice(0, 10)}.` : ""}
+          {t.model.trained_at ? ` Current model trained ${t.model.trained_at.slice(0, 10)}${t.model.n_bouts ? ` on ${num(t.model.n_bouts)} UFC fights` : ""}.` : ""}
         </p>
       </Card>
     </div>

@@ -372,7 +372,16 @@ def _event_pages(ev: dict, events: list[dict], f: dict) -> tuple[list[Page], dic
                      f"<th>Chance to headline</th></tr></thead><tbody>{rows}</tbody></table>")
     from . import track_record as T
 
-    extras = T.event_extras(ev["key"], name, ev["date"] or "", past=False)
+    extras = T.event_extras(ev["key"], name, ev["date"] or "", past=False, bouts=bouts)
+    st = extras.get("start") or {}
+    if st.get("first_bout_utc"):
+        parts.insert(2, f"<p>Start times (UTC): first fight {e(st['first_bout_utc'].replace('T', ' ').replace('Z', ''))}, main card "
+                        f"{e((st.get('main_card_utc') or '').replace('T', ' ').replace('Z', ''))}.</p>")
+    if extras.get("disagreements"):
+        parts.append("<h2>Where the model disagrees with the betting favourite</h2><p>The model has historically been right "
+                     "less than half the time when it disagrees with the favourite - these are its boldest calls:</p><ul>"
+                     + "".join(f"<li>{e(x['fight'])}: model picks {e(x['model_pick'])} ({pct(x['p_win'])}); favourite "
+                               f"{e(x['favourite'])}</li>" for x in extras["disagreements"]) + "</ul>")
     parts.append(changes_html(extras.get("pick_changes") or []))
     parts.append(faq_html(faq))
     others = [x for x in events if x["slug"] != slug][:8]
@@ -466,10 +475,16 @@ def past_event_pages(data: Path, f: dict, upcoming_slugs: set[str]) -> tuple[lis
         scored = [r for r in rs if r["status"] == "scored"]
         hits = sum(1 for r in scored if r["winner_hit"])
         mhits = sum(1 for r in scored if r["winner_hit"] and r["method_hit"])
+        from . import track_record as T
+
+        extras = T.event_extras(eid, name, d, past=True)
+        vf = extras.get("vs_favourites") or {}
         if scored:
             intro = (f"{name} took place on {nice_date(d)}. The model's last picks before fight night got {hits} of "
-                     f"{len(scored)} winners right ({pct(hits / len(scored))}) and {mhits} winner-and-method calls. "
-                     f"Draws, no contests and cancelled bouts are left out.")
+                     f"{len(scored)} winners right ({pct(hits / len(scored))}) and {mhits} winner-and-method calls"
+                     + (f"; betting favourites won {vf['favourites']} of the {vf['n']} fights that had one (model "
+                        f"{vf['model']} of {vf['n']})" if vf.get("n") else "")
+                     + ". Draws, no contests and cancelled bouts are left out.")
         else:
             intro = (f"{name} took place on {nice_date(d)}. Results are scored automatically once they are published - "
                      f"below are the model's final picks made before fight night.")
@@ -500,9 +515,6 @@ def past_event_pages(data: Path, f: dict, upcoming_slugs: set[str]) -> tuple[lis
                          f"({pct(item['p_win'])}, {e(item['method'])})</td><td>{e(shown)}"
                          f"{' - ' + e(METHOD_NAMES.get(item['actual_method'] or '', item['actual_method'])) if item['actual_method'] else ''}"
                          f"</td><td>{e(outcome)}</td></tr>")
-        from . import track_record as T
-
-        extras = T.event_extras(eid, name, d, past=True)
         title = f"{sev} Predictions vs Results: How the Model's Picks Did | {SITE}"
         h1 = f"{name}: predictions vs results"
         faq = [{"q": f"How did the {sev} predictions do?", "a": intro},
