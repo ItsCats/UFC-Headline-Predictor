@@ -120,7 +120,7 @@ def make(out: Path, kind: str, slug: str, **kw: Any) -> str | None:
         return None
     rel = f"og/{kind}/{slug}.png"
     try:
-        if kind == "fights":
+        if "bout" in kw:   # fight and dream-fight pages
             fight_card(out / rel, kw["eyebrow"], kw["bout"])
         else:
             event_card(out / rel, kw["eyebrow"], kw["title"], kw.get("main"), kw.get("matchups") or [])

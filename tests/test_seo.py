@@ -141,5 +141,9 @@ def test_dream_fight_pages(tmp_db, tmp_path):
     assert "/simulator?a=mcg&amp;ay=2016&amp;b=hol&amp;by=2025&amp;r=5&amp;div=Lightweight" in html
     assert (out / "dream-fights.html").exists()
     assert "/dream-fights/conor-mcgregor-2016-vs-max-holloway-2025" in (out / "simulator.html").read_text()
+    from ufcpredictor import og_images
+
+    if og_images.available():
+        assert (out / "og" / "dream-fights" / "conor-mcgregor-2016-vs-max-holloway-2025.png").exists()
     sm = seo.dream_summary(fight)
     assert sm["winner_method"] == "KO/TKO" and sm["winner_round"] == 1
