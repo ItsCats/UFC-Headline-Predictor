@@ -16,6 +16,7 @@ import { SkeletonCard } from "../components/States";
 import { date, pct } from "../lib/format";
 import { setPageMeta } from "../lib/pageMeta";
 import { DreamFightList } from "../components/DreamFightList";
+import { PickGame } from "../components/PickGame";
 import { NotFound } from "./NotFound";
 import { Predictor } from "./Predictor";
 
@@ -115,6 +116,7 @@ export function EventPage() {
         {header}
         <div className="stack">
           <Results p={p} />
+          <PickGame page={p} eventId={p.event_id} />
           <Faq items={p.faq} />
           <p className="small"><Link to="/predictions">Upcoming UFC predictions</Link> · <Link to="/model">Model accuracy & live record</Link></p>
         </div>
@@ -127,6 +129,7 @@ export function EventPage() {
       <Predictor key={slug} eventName={p.name} slug={slug} header={header} fightLinks={links}
         focus={window.location.hash === "#fight-picks"} />
       <div className="stack" style={{ marginTop: 16 }}>
+        <PickGame page={p} eventId={p.event_id} />
         <Faq items={p.faq} />
         <OtherEvents items={p.others ?? []} />
       </div>
