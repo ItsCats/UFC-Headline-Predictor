@@ -32,7 +32,7 @@ STAT_FIELDS = ("kd", "sig_landed", "sig_attempted", "total_landed", "total_attem
                "sub_att", "rev", "ctrl_sec", "head_landed", "body_landed", "leg_landed", "distance_landed",
                "clinch_landed", "ground_landed")
 STEP_ORDER = ["ufcstats_mirror", "espn", "wikipedia_events", "roster", "wikipedia_rankings", "official_rankings",
-              "wikipedia_pageviews", "pre_ufc_records", "espn_careers", "sherdog", "ufcstats_direct", "finalize"]
+              "wikipedia_pageviews", "pre_ufc_records", "espn_careers", "sherdog", "ufcstats_direct", "espn_odds", "finalize"]
 
 
 def _noop(p: float, msg: str) -> None:
@@ -1227,6 +1227,16 @@ def step_espn_careers(progress: Progress = _noop, full: bool = False) -> dict[st
     return espn_careers.update(progress=progress, max_minutes=60.0 if full or have < 2600 else 15.0)
 
 
+def step_espn_odds(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
+    """ESPN: betting favourite (who + no-vig probability only) and start time per bout; upcoming cards daily, then
+    the historical backfill (ESPN's archived pre-fight lines) within a time budget."""
+    import os
+
+    from ..sources import espn_odds
+
+    return espn_odds.update(progress=progress, max_minutes=1.0 if os.environ.get("UFCP_QUICK") else 20.0)
+
+
 STEPS: dict[str, Callable[..., dict]] = {
     "ufcstats_mirror": step_ufcstats_mirror,
     "espn": step_espn,
@@ -1239,11 +1249,12 @@ STEPS: dict[str, Callable[..., dict]] = {
     "espn_careers": step_espn_careers,
     "sherdog": step_sherdog,
     "ufcstats_direct": step_ufcstats_direct,
+    "espn_odds": step_espn_odds,
     "finalize": step_finalize,
 }
 STEP_SOURCE = {"ufcstats_mirror": "ufcstats_mirror", "espn": "espn", "wikipedia_events": "wikipedia", "roster": "wikipedia",
                "wikipedia_rankings": "wikipedia", "official_rankings": None, "wikipedia_pageviews": "wikimedia_pageviews", "pre_ufc_records": "wikipedia", "espn_careers": "espn",
-               "sherdog": "sherdog", "ufcstats_direct": "ufcstats_direct", "finalize": None}
+               "sherdog": "sherdog", "ufcstats_direct": "ufcstats_direct", "espn_odds": "espn", "finalize": None}
 
 
 def update_all(progress: Progress | None = None, full: bool = False, steps: list[str] | None = None) -> dict[str, Any]:

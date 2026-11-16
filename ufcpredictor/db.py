@@ -347,6 +347,41 @@ CREATE TABLE IF NOT EXISTS fighter_origins (
     PRIMARY KEY (fighter_id, origin, date)
 );
 
+-- Betting favourite per bout (ESPN, sources/espn_odds.py). Only who the favourite is and the no-vig implied
+-- probability are kept (internal comparisons) - never sportsbook names, links, promotions or raw moneylines.
+CREATE TABLE IF NOT EXISTS bout_favourites (
+    espn_competition_id TEXT PRIMARY KEY,
+    espn_event_id TEXT NOT NULL,
+    event_id TEXT,                     -- our event (NULL while the ESPN event is not linked)
+    bout_id TEXT,                      -- completed bout; NULL while upcoming / unmatched
+    fighter1_id TEXT, fighter2_id TEXT,              -- in ESPN athlete order (fighter1_espn_id, fighter2_espn_id)
+    fighter1_espn_id TEXT, fighter2_espn_id TEXT,
+    favourite_espn_id TEXT,
+    favourite_id TEXT,                 -- NULL = pick'em or favourite not mapped to our fighters
+    p_favourite REAL,                  -- no-vig implied probability of the favourite (from decimal prices)
+    source TEXT NOT NULL DEFAULT 'espn',
+    fetched_at TEXT,
+    is_final INTEGER NOT NULL DEFAULT 0,  -- 1 = frozen: last line before the start, or ESPN's archived pre-fight line
+    capture TEXT                       -- pre_fight (captured before the start) | archive (read after the event)
+);
+CREATE INDEX IF NOT EXISTS ix_bout_fav_bout ON bout_favourites(bout_id);
+CREATE INDEX IF NOT EXISTS ix_bout_fav_event ON bout_favourites(event_id);
+CREATE TABLE IF NOT EXISTS bout_start_times (
+    espn_competition_id TEXT PRIMARY KEY,
+    espn_event_id TEXT NOT NULL,
+    event_id TEXT,
+    fighter1_id TEXT, fighter2_id TEXT,
+    fighter1_espn_id TEXT, fighter2_espn_id TEXT,
+    start_utc TEXT,                    -- YYYY-MM-DDTHH:MMZ: ESPN's start of the bout's card segment
+    card_segment TEXT,                 -- main | prelims1 | prelims2 (NULL if ESPN gives none)
+    match_number INTEGER               -- 1 = main event
+);
+CREATE INDEX IF NOT EXISTS ix_bout_start_event ON bout_start_times(event_id);
+CREATE TABLE IF NOT EXISTS espn_odds_status (     -- historical backfill progress (one row per ESPN event)
+    espn_event_id TEXT PRIMARY KEY,
+    event_date TEXT, n_competitions INTEGER, n_lines INTEGER, done_at TEXT, version TEXT
+);
+
 CREATE TABLE IF NOT EXISTS data_issues (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at TEXT,
