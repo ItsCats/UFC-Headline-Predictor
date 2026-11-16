@@ -970,15 +970,34 @@ def ping_indexnow(urls_file: Path) -> int:
     if not urls:
         log.info("IndexNow: nothing changed")
         return 0
+    import time
+    import urllib.error
+
     host = SITE_URL().split("://", 1)[1]
+    key_url = f"{SITE_URL()}/{INDEXNOW_KEY}.txt"
+    for _ in range(10):   # right after a deploy the new files can take a moment to be served everywhere
+        try:
+            with urllib.request.urlopen(key_url, timeout=15) as r:
+                if r.read().decode().strip() == INDEXNOW_KEY:
+                    break
+        except (urllib.error.URLError, OSError):
+            pass
+        time.sleep(15)
     sent = 0
     for i in range(0, len(urls), 10000):
-        body = json.dumps({"host": host, "key": INDEXNOW_KEY, "keyLocation": f"{SITE_URL()}/{INDEXNOW_KEY}.txt",
-                           "urlList": urls[i:i + 10000]}).encode()
-        req = urllib.request.Request("https://api.indexnow.org/indexnow", data=body, method="POST",
-                                     headers={"Content-Type": "application/json; charset=utf-8"})
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            log.info("IndexNow: %d URLs -> HTTP %s", len(urls[i:i + 10000]), resp.status)
+        body = json.dumps({"host": host, "key": INDEXNOW_KEY, "keyLocation": key_url, "urlList": urls[i:i + 10000]}).encode()
+        for attempt in range(4):
+            req = urllib.request.Request("https://api.indexnow.org/indexnow", data=body, method="POST",
+                                         headers={"Content-Type": "application/json; charset=utf-8"})
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    log.info("IndexNow: %d URLs -> HTTP %s", len(urls[i:i + 10000]), resp.status)
+                break
+            except urllib.error.HTTPError as exc:   # 403 = key not verified yet (a fresh deploy): wait and retry
+                if exc.code not in (403, 429) or attempt == 3:
+                    raise
+                log.info("IndexNow: HTTP %s, retrying in a minute", exc.code)
+                time.sleep(60)
         sent += len(urls[i:i + 10000])
     return sent
 
