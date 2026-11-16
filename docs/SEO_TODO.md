@@ -19,6 +19,9 @@ Full research report: [SEO_RESEARCH.md](SEO_RESEARCH.md).
 | Bing / ChatGPT search | Bing (which also powers ChatGPT search and DuckDuckGo) is told about changed pages after every deploy, through IndexNow. |
 | Link previews | Each event and fight page gets its own pick-card image when it's shared on X, Discord, iMessage and similar. |
 | Other additions | An About page, an RSS feed at `/feed.xml`, and site name and logo markup for Google. |
+| Readable fighter URLs | `/fighters/diego-lopes` instead of `/fighters/f166e93d04a8c274`. Old links redirect permanently. |
+| Dream fights | 20 curated "who would win?" pages, such as `/dream-fights/conor-mcgregor-2016-vs-max-holloway-2025`, plus a hub at `/dream-fights`. They target searches that today return old articles. |
+| Faster pages | Each page now downloads only its own code: about 235 KB on first load instead of about 970 KB. |
 
 ## Your to-do list
 
