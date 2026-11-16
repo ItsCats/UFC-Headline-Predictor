@@ -45,7 +45,7 @@ export function Fighters() {
   const rows = st.data?.fighters ?? [];
   return (
     <>
-      <PageHeader title="Fighters">Search every UFC fighter - active, retired, released or inactive. Click a fighter for Elo history, fight log, headlining record and more.</PageHeader>
+      <PageHeader title="UFC fighter stats & records">Search every UFC fighter - active, retired, released or inactive. Click a fighter for Elo history, fight log, headlining record and more.</PageHeader>
       <Card flush>
         <div style={{ padding: "14px 16px 0" }}>
           <div className="toolbar">

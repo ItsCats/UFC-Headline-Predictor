@@ -92,6 +92,8 @@ export type Confidence = "high" | "medium" | "low";
 
 export interface UpcomingEvent {
   event_id: string;
+  /** /predictions/<slug> page (static site) */
+  slug?: string;
   name: string;
   date: string | null;
   days_until: number | null;
@@ -422,6 +424,8 @@ export interface StaticManifest {
 
 export interface PredictionIndexEntry {
   key: string;
+  /** /predictions/<slug> page (static site) */
+  slug?: string;
   file: string;
   name: string;
   date: string | null;
@@ -514,6 +518,37 @@ export interface FighterDetail {
   };
   pageviews: { month: string; views: number }[];
   warnings?: string[];
+  /** Plain-language summary + next booked fight (written by the static export, seo.py). */
+  seo?: { summary?: string; next_fight?: NextFight };
+}
+
+export interface NextFight {
+  opponent: string; opponent_id: string | null; event: string; event_path: string; date: string | null;
+  fight_path: string; pick: string; p_win: number;
+}
+
+/** data/pages/... - search-friendly event and fight pages (seo.py). */
+export interface FaqItem { q: string; a: string }
+export interface EventPageFight { slug: string; label: string; fighter1_id: string; fighter2_id: string; main: boolean }
+export interface EventPageResult {
+  fight: string; main: boolean; pick: string; p_win: number; method: string; round: number | null;
+  actual_winner: string | null; actual_method: string | null; actual_round: number | null; outcome: string;
+  method_hit: boolean | null; fighter1_id: string; fighter2_id: string;
+}
+export interface EventPage {
+  slug: string; path: string; status: "upcoming" | "hypothetical" | "past"; name: string; short_name: string;
+  date: string | null; location?: string | null; event_id?: string; title: string; h1: string; intro: string; faq: FaqItem[];
+  fights?: EventPageFight[]; others?: { slug: string; name: string; date: string | null }[];
+  results?: EventPageResult[]; summary?: { scored: number; winner_hits: number; method_hits: number };
+}
+export interface FightPage {
+  slug: string; title: string; h1: string; intro: string; faq: FaqItem[]; description: string;
+  event: { slug: string; name: string; short_name: string; date: string | null; location?: string | null; path: string };
+  bout: BoutPick;
+}
+export interface EventPagesIndex {
+  upcoming: { slug: string; key: string; name: string; date: string | null; hypothetical: boolean }[];
+  past: { slug: string; name: string; date: string | null; summary: { scored: number; winner_hits: number; method_hits: number } }[];
 }
 
 export interface DivisionsResponse {

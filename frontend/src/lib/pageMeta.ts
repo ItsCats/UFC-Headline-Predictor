@@ -6,20 +6,22 @@ const DEFAULT_DESC =
   "MMA Predictor - data-driven forecasts of who will headline upcoming UFC events, fight-by-fight picks and future champions. Independent project, not affiliated with the UFC.";
 
 export const ROUTE_META: Record<string, { title: string; description: string }> = {
-  "/": { title: `${SITE} - UFC headliner forecasts & fight picks`, description: DEFAULT_DESC },
-  "/predict": { title: `UFC event predictor - main event & fight picks | ${SITE}`,
-    description: "Who will headline the next UFC events, plus winner, method and round picks for every announced fight." },
-  "/simulator": { title: `UFC Fight Simulator - any two fighters, any year | ${SITE}`,
+  "/": { title: `${SITE} - UFC Predictions, Fight Picks & Headliner Forecasts`, description: DEFAULT_DESC },
+  "/predict": { title: `UFC Predictions & Picks for Every Upcoming Event | ${SITE}`,
+    description: "UFC predictions for every upcoming card: who will headline, plus winner, method and round picks for every fight, from a statistical model with a public accuracy record." },
+  "/predictions": { title: `UFC Predictions & Picks for Every Upcoming Event | ${SITE}`,
+    description: "UFC predictions for every upcoming card: who will headline, plus winner, method and round picks for every fight, from a statistical model with a public accuracy record." },
+  "/simulator": { title: `UFC Fight Simulator: Any Two Fighters, Any Year | ${SITE}`,
     description: "Simulate a fight between any two UFC fighters as they were in any year - at any venue, over 3 or 5 rounds: who wins, how, and in which round." },
   "/privacy": { title: `Privacy Policy | ${SITE}`, description: "What MMA Predictor collects (very little), how it is used and your rights." },
   "/terms": { title: `Terms of Service | ${SITE}`, description: "Terms of use for MMA Predictor: predictions for information and entertainment only, not betting advice; no affiliation with the UFC." },
-  "/champions": { title: `Future UFC champions - title chances by year | ${SITE}`,
+  "/champions": { title: `Next UFC Champions: Title Chances by Division | ${SITE}`,
     description: "Each UFC fighter's chance of winning a title in the next 1 to 10 years, division by division." },
-  "/fighters": { title: `UFC fighter stats, records & Elo ratings | ${SITE}`,
+  "/fighters": { title: `UFC Fighter Stats, Records & Elo Ratings | ${SITE}`,
     description: "Search every UFC fighter - active, retired or released - with record, Elo rating and career striking and grappling stats." },
-  "/insights": { title: `UFC stats & insights - make your own charts | ${SITE}`,
+  "/insights": { title: `UFC Statistics & Insights - Make Your Own Charts | ${SITE}`,
     description: "UFC history in numbers: countries, divisions, knockouts by city, rounds, judging, withdrawals - and a chart builder for any stat." },
-  "/model": { title: `Model accuracy & live track record | ${SITE}`,
+  "/model": { title: `UFC Prediction Accuracy & Live Track Record | ${SITE}`,
     description: "How accurate MMA Predictor's headliner and fight-pick models are, tested on past events and tracked live." },
   "/sources": { title: `Data sources | ${SITE}`, description: "Where MMA Predictor's UFC data comes from and how fresh it is." },
 };
@@ -54,7 +56,8 @@ export function setPageMeta(title: string, description = DEFAULT_DESC) {
   setMetaTag("property", "og:description", description);
   setMetaTag("name", "twitter:title", title);
   setMetaTag("name", "twitter:description", description);
-  const url = SITE_URL + window.location.pathname + window.location.search;
+  // the canonical URL never carries the query string (?event=, ?tab=, simulator settings) - same as the page's HTML
+  const url = SITE_URL + (window.location.pathname === "/predict" ? "/predictions" : window.location.pathname);
   setMetaTag("property", "og:url", url);
   let canon = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
   if (!canon) {

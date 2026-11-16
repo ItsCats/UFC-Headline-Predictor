@@ -3,10 +3,10 @@
  * hypothetical events), POST /api/predict, and show the ranked matchups with explanations.
  * Probabilities are rendered exactly as returned - never re-normalised on the client.
  */
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { api, isStaticMode, toApiError, type ApiError } from "../api/client";
+import { api, findPrecomputed, isStaticMode, toApiError, type ApiError } from "../api/client";
 import { useApi, useDebounced } from "../api/hooks";
 import type { FighterProbability, FighterSummary, Matchup, PredictionIndexEntry, PredictionResult, PredictRequest } from "../api/types";
 import { Badge, EventTypeBadge, RankBadge } from "../components/Badges";
@@ -15,6 +15,7 @@ import { Card, FighterLink, PageHeader } from "../components/Common";
 import { DataTable } from "../components/DataTable";
 import { ErrorPanel } from "../components/ErrorPanel";
 import { FightPicks } from "../components/FightPicks";
+import { PastPredictions } from "./EventPages";
 import { setJsonLd, usePageMeta } from "../lib/pageMeta";
 import { IconAlert, IconChevron, IconInfo, IconTarget } from "../components/Icons";
 import { ImpactBar, ProbBar } from "../components/ProbBar";
@@ -37,7 +38,18 @@ function PrecomputedPicker({ events, onPick, busy, current }: { events: Predicti
   if (events.length === 0) return <span className="small muted">This snapshot contains no precomputed predictions.</span>;
   return (
     <div className="row chips" style={{ gap: 6 }}>
-      {events.map((e) => (
+      {events.map((e) => e.slug ? (
+        <Link
+          key={e.key}
+          to={`/predictions/${e.slug}`}
+          className={`btn btn-sm${current === e.name || current === e.key ? " btn-primary" : ""}`}
+          title={e.hypothetical ? "Not on the official schedule yet - predicted as a hypothetical event" : undefined}
+        >
+          {e.name}
+          <span className="muted tiny">{e.date ? date(e.date) : "date TBD"}</span>
+          {e.hypothetical && <Badge tone="violet">hypothetical</Badge>}
+        </Link>
+      ) : (
         <button
           key={e.key}
           type="button"
@@ -649,14 +661,33 @@ function NotPrecomputed({ error, onPick }: { error: ApiError; onPick: (name: str
 
 // ------------------------------------------------------------------------------------------------ page
 
-export function Predictor() {
+/** The event page (/predictions/<slug>) for an event name or key, when the snapshot has one. */
+async function pageSlugFor(event: string): Promise<string | null> {
+  if (!isStaticMode() || !event) return null;
+  try {
+    const ix = await api.predictionIndex();
+    return findPrecomputed(ix.events, event)?.slug ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The Event Predictor. Standalone (/predictions, legacy /predict?event=...) it is the event chooser and sends the
+ * visitor to the event's own page; embedded in an event page it shows that event (`eventName`) under `header`.
+ */
+export function Predictor({ eventName, slug, header, fightLinks, focus }: {
+  eventName?: string; slug?: string; header?: ReactNode; fightLinks?: Record<string, string>; focus?: boolean;
+} = {}) {
+  const embedded = !!eventName;
+  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const initialEvent = params.get("event") ?? "";
-  const [focusPicks] = useState(() => params.get("view") === "picks");   // from the dashboard's event links
+  const initialEvent = eventName ?? params.get("event") ?? "";
+  const [focusPicks] = useState(() => focus || params.get("view") === "picks");   // from the dashboard's event links
   const [result, setResult] = useState<PredictionResult | null>(null);
   useEffect(() => {
     const ev = result?.event;
-    if (!ev || ev.hypothetical || !ev.date) return;
+    if (embedded || isStaticMode() || !ev || ev.hypothetical || !ev.date) return;
     const loc = result.event.location ?? null;
     setJsonLd({
       "@type": "SportsEvent", name: ev.name, startDate: ev.date, sport: "Mixed martial arts",
@@ -667,7 +698,7 @@ export function Predictor() {
     });
     return () => setJsonLd(null);
   }, [result]);
-  usePageMeta(result ? `${result.event.name} predictions - main event & fight picks` : null,
+  usePageMeta(!embedded && result ? `${result.event.name} predictions - main event & fight picks` : null,
     result ? `Who will headline ${result.event.name}, and winner, method and round picks for every announced fight.` : undefined);
   const [error, setError] = useState<ApiError | null>(null);
   const [busy, setBusy] = useState(false);
@@ -676,13 +707,26 @@ export function Predictor() {
   const autoRan = useRef(false);
 
   const run = (req: PredictRequest) => {
+    // an event with its own page: go there (one URL per event for sharing and search engines)
+    const plain = !req.date && !req.country && !req.event_type;
+    if (plain && isStaticMode()) {
+      void pageSlugFor(req.event).then((s) => {
+        if (s && s !== slug) navigate(`/predictions/${s}`, { replace: !embedded && !!params.get("event") });
+        else execute(req);
+      });
+      return;
+    }
+    execute(req);
+  };
+
+  const execute = (req: PredictRequest) => {
     ctrl.current?.abort();
     const c = new AbortController();
     ctrl.current = c;
     setBusy(true);
     setError(null);
     setLastReq(req);
-    if (params.get("event") !== req.event) setParams({ event: req.event }, { replace: true });
+    if (!embedded && params.get("event") !== req.event) setParams({ event: req.event }, { replace: true });
     api
       .predict(req, c.signal)
       .then((r) => !c.signal.aborted && setResult(r))
@@ -709,11 +753,13 @@ export function Predictor() {
 
   return (
     <>
-      <PageHeader title="Event Predictor">
-        Who will headline? Ranked candidate main events with calibrated probabilities and the reasons behind them.
-      </PageHeader>
+      {header ?? (
+        <PageHeader title="UFC predictions & picks">
+          Choose an upcoming UFC event: who will headline it, and winner, method and round picks for every announced fight.
+        </PageHeader>
+      )}
       <div className="stack">
-        <PredictForm onSubmit={run} busy={busy} initialEvent={initialEvent} currentName={result?.event.name} />
+        {!embedded && <PredictForm onSubmit={run} busy={busy} initialEvent={initialEvent} currentName={result?.event.name} />}
 
         {error && error.type === "NotPrecomputed" ? (
           <NotPrecomputed error={error} onPick={(name) => run({ event: name, top_n: 15 })} />
@@ -745,7 +791,7 @@ export function Predictor() {
             <Disclaimer text={result.disclaimer} />
             <EventHeader r={result} />
             {result.announced_main_event && <AnnouncedMainEvent a={result.announced_main_event} />}
-            {result.event.event_id && <FightPicks eventId={result.event.event_id} autoScroll={focusPicks} />}
+            {result.event.event_id && <FightPicks eventId={result.event.event_id} autoScroll={focusPicks} fightLinks={fightLinks} />}
             <Warnings items={result.data_warnings} />
             <Card title="Most likely main events" sub={`P(this exact pairing headlines) · ${result.matchups.length} candidates shown + other`} flush>
               <MatchupTable r={result} />
@@ -756,6 +802,7 @@ export function Predictor() {
           </div>
         )}
 
+        {!embedded && <PastPredictions />}
         <History />
       </div>
     </>

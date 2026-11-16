@@ -14,6 +14,9 @@
  */
 import type { SimModel } from "../lib/simModel";
 import type {
+  EventPage,
+  EventPagesIndex,
+  FightPage,
   ChartDataset,
   SimFighter,
   SimIndexEntry,
@@ -624,6 +627,13 @@ export const api = {
       : get<FightPicksResponse>(`/picks/${encodeURIComponent(eventId)}`, undefined, signal),
   championForecast: (signal?: AbortSignal) =>
     get<ChampionForecastResponse>("/forecast/champions", undefined, signal).then(guardChampionForecast),
+
+  /** Search-friendly event / fight pages (static site only: data/pages/...). */
+  eventPages: (signal?: AbortSignal) => loadStatic<EventPagesIndex>("pages/events.json", "The event list", signal),
+  eventPage: (slug: string, signal?: AbortSignal) =>
+    loadStatic<EventPage>(`pages/event/${encodeURIComponent(slug)}.json`, "This event page", signal),
+  fightPage: (slug: string, signal?: AbortSignal) =>
+    loadStatic<FightPage>(`pages/fight/${encodeURIComponent(slug)}.json`, "This fight page", signal),
 
   /** Static mode only: the events with a precomputed prediction (data/predictions/index.json). */
   predictionIndex: async (signal?: AbortSignal): Promise<PredictionIndex> => {

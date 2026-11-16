@@ -1,0 +1,120 @@
+"""Search pages (ufcpredictor/seo.py): slugs, prerendered shells, sitemap lastmod, redirects."""
+import json
+from pathlib import Path
+
+from ufcpredictor import seo
+
+BASE_HTML = """<!doctype html><html><head><title>MMA Predictor</title>
+<meta name="description" content="x" /><link rel="canonical" href="https://mmapredictor.net/" />
+<meta property="og:title" content="x" /><meta property="og:description" content="x" /><meta property="og:url" content="x" />
+<meta name="twitter:title" content="x" /><meta name="twitter:description" content="x" />
+<meta property="og:image" content="https://mmapredictor.net/og-image.png" /><meta name="twitter:image" content="x" />
+<script type="application/ld+json">{"@type":"WebSite"}</script>
+</head><body><div id="root"></div><noscript>js</noscript></body></html>"""
+
+
+def _bout(a, aid, b, bid, main=False):
+    return {"bout_order": 0, "is_main_event": main, "weight_class": "Lightweight", "scheduled_rounds": 5 if main else 3,
+            "title_fight": False, "fighter1": {"fighter_id": aid, "name": a}, "fighter2": {"fighter_id": bid, "name": b},
+            "p_fighter1_wins": 0.38, "p_decision": 0.29, "p_ko": 0.51, "p_sub": 0.2,
+            "outcomes": {"A_KO": 0.1, "A_SUB": 0.14, "A_DEC": 0.14, "B_KO": 0.42, "B_SUB": 0.06, "B_DEC": 0.14},
+            "pick": {"winner": b, "winner_id": bid, "p_win": 0.62, "method": "KO/TKO", "p_method": 0.42,
+                     "round": {"round": 1, "p_given_method": 0.32}},
+            "why": {"summary": f"The model leans to {b} mainly on age.", "factors_for": [{"label": "Age", "detail": "x", "impact": 0.3}],
+                    "factors_against": []}}
+
+
+def _site(tmp_path: Path) -> Path:
+    out = tmp_path / "site"
+    d = out / "data"
+    (d / "predictions").mkdir(parents=True)
+    (d / "picks").mkdir(parents=True)
+    (out / "index.html").write_text(BASE_HTML)
+    ev = {"event_id": "espn:1", "name": "UFC 335: Oliveira vs. Lopes", "date": "2099-12-12", "location": "Las Vegas, Nevada, U.S.",
+          "event_type": "numbered", "hypothetical": False}
+    (d / "predictions" / "index.json").write_text(json.dumps({"events": [
+        {"key": "espn:1", "file": "predictions/espn_1.json", "name": ev["name"], "date": ev["date"], "hypothetical": False},
+        {"key": "UFC 340", "file": "predictions/UFC_340.json", "name": "UFC 340", "date": "2099-12-30", "hypothetical": True}]}))
+    m = {"rank": 1, "fighter1": {"name": "A One"}, "fighter2": {"name": "B Two"}, "probability": 0.05, "division": "Lightweight"}
+    (d / "predictions" / "espn_1.json").write_text(json.dumps({"event": ev, "matchups": [m],
+        "announced_main_event": {"fighter1": "Charles Oliveira", "fighter2": "Diego Lopes"}}))
+    (d / "predictions" / "UFC_340.json").write_text(json.dumps({"event": {"name": "UFC 340", "date": "2099-12-30", "hypothetical": True},
+                                                                "matchups": [m], "announced_main_event": None}))
+    (d / "picks" / "index.json").write_text(json.dumps({"events": [{"event_id": "espn:1", "name": ev["name"], "date": ev["date"]}]}))
+    (d / "picks" / "espn_1.json").write_text(json.dumps({"event": ev, "bouts": [
+        _bout("Charles Oliveira", "oli", "Diego Lopes", "lop", main=True), _bout("Jiří Procházka", "pro", "Navajo Stirling", "sti")]}))
+    (d / "model_performance.json").write_text(json.dumps({"fight_picks": {"winner_accuracy": 0.626, "exact_outcome_accuracy": 0.34,
+                                                                          "n_bouts": 5819, "years": [2015, 2026]}}))
+    return out
+
+
+def test_slugs():
+    assert seo.event_slug("UFC 335: Oliveira vs. Lopes", "2026-12-12") == "ufc-335"
+    assert seo.event_slug("UFC 338", None) == "ufc-338"
+    assert seo.event_slug("UFC Fight Night: Dallas", "2027-01-16") == "ufc-fight-night-2027-01-16"
+    assert seo.fight_slug("Jiří Procházka", "Navajo Stirling", "ufc-335") == "jiri-prochazka-vs-navajo-stirling-ufc-335"
+    assert seo.tidy("in Nevada, U.S.. In the") == "in Nevada, U.S. In the"
+
+
+def test_build_pages_shells_sitemap(tmp_db, tmp_path):
+    out = _site(tmp_path)
+    prof = {"summary": {"name": "Diego Lopes", "division": "Featherweight", "nationality": "Brazil", "ufc_record": "7-3-0",
+                        "rank": 2, "roster_status": {"code": "active"}}, "bio": {}, "stats": {"slpm": 3.9, "sig_acc": 0.47},
+            "fights": []}
+    gone = {"summary": {"name": "Old Timer", "roster_status": {"code": "not_on_roster"}}, "bio": {}, "stats": {}, "fights": [{}]}
+    r = seo.build(out, [("lop", "Diego Lopes", prof), ("old", "Old Timer", gone)])
+    assert r["pages"] > 5
+    html = (out / "predictions" / "ufc-335.html").read_text()
+    assert "<title>UFC 335 Predictions &amp; Picks: Charles Oliveira vs. Diego Lopes" in html
+    assert '<link rel="canonical" href="https://mmapredictor.net/predictions/ufc-335"' in html
+    assert '<div id="root"><div class="prerender">' in html and 'href="/fights/charles-oliveira-vs-diego-lopes-ufc-335"' in html
+    assert "Diego Lopes to beat Charles Oliveira (62% to win), most likely by KO/TKO in round 1" in html
+    assert '"@type": "SportsEvent"' in html and '"@type": "WebSite"' not in html
+    assert (out / "fights" / "jiri-prochazka-vs-navajo-stirling-ufc-335.html").exists()
+    assert (out / "predictions" / "ufc-340.html").exists()
+    # React page data mirrors the prerendered text
+    pd = json.loads((out / "data" / "pages" / "event" / "ufc-335.json").read_text())
+    assert pd["intro"] in html and len(pd["fights"]) == 2
+    # fighter: summary + next fight; long-gone fighters are noindex and out of the sitemap
+    assert "Next fight: vs. Charles Oliveira" in prof["seo"]["summary"]
+    assert '<meta name="robots" content="noindex"' in (out / "fighters" / "old.html").read_text()
+    sm = (out / "sitemap.xml").read_text()
+    assert "/fighters/lop</loc>" in sm and "/fighters/old</loc>" not in sm
+    assert "<priority>" not in sm and "predict?" not in sm
+    assert "Disallow" not in (out / "robots.txt").read_text()
+    assert "/*  /index.html  404" in (out / "_redirects").read_text()
+    assert (out / f"{seo.INDEXNOW_KEY}.txt").read_text() == seo.INDEXNOW_KEY
+
+
+def test_lastmod_only_changes_with_content(tmp_db, tmp_path):
+    from ufcpredictor import db
+
+    out = _site(tmp_path)
+    seo.build(out, [])
+    with db.session() as conn:
+        conn.execute("UPDATE seo_pages SET lastmod='2000-01-01'")
+    seo.build(out, [])   # same content: the old date is kept
+    assert "<lastmod>2000-01-01</lastmod>" in (out / "sitemap.xml").read_text()
+    assert json.loads((tmp_path / "site-indexnow.json").read_text())["urls"] == []
+
+
+def test_feed(tmp_db, tmp_path):
+    out = _site(tmp_path)
+    seo.build(out, [])
+    feed = (out / "feed.xml").read_text()
+    assert "<rss version=\"2.0\">" in feed and "https://mmapredictor.net/predictions/ufc-335</link>" in feed
+    assert "| MMA Predictor</title>" not in feed
+
+
+def test_preview_images(tmp_db, tmp_path):
+    import pytest
+
+    from ufcpredictor import og_images
+
+    if not og_images.available():
+        pytest.skip("Pillow not installed")
+    out = _site(tmp_path)
+    seo.build(out, [])
+    assert (out / "og" / "fights" / "charles-oliveira-vs-diego-lopes-ufc-335.png").stat().st_size > 5000
+    html = (out / "fights" / "charles-oliveira-vs-diego-lopes-ufc-335.html").read_text()
+    assert 'content="https://mmapredictor.net/og/fights/charles-oliveira-vs-diego-lopes-ufc-335.png"' in html

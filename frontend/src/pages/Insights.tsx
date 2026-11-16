@@ -85,7 +85,7 @@ export function Insights() {
   const tab: TabKey = TABS.some((t) => t.key === raw) ? (raw as TabKey) : "countries";
   return (
     <>
-      <PageHeader title="Insights" actions={
+      <PageHeader title="UFC stats & insights" actions={
         <button type="button" className={`btn ${tab === "chart" ? "" : "btn-primary"}`} onClick={() => setParams({ tab: "chart" }, { replace: true })}
           aria-pressed={tab === "chart"}>
           <IconChart size={15} /> Make Your Own Chart

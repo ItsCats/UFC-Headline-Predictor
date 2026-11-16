@@ -83,8 +83,11 @@ function WhyPick({ b }: { b: BoutPick }) {
   );
 }
 
-function BoutRow({ b }: { b: BoutPick }) {
-  const [open, setOpen] = useState(false);
+/** Key of a bout's own page in `fightLinks`: the two fighter ids, sorted. */
+export const pairKey = (a: string | null | undefined, b: string | null | undefined) => [a ?? "", b ?? ""].sort().join("|");
+
+export function BoutRow({ b, defaultOpen = false, page }: { b: BoutPick; defaultOpen?: boolean; page?: string }) {
+  const [open, setOpen] = useState(defaultOpen);
   const pa = b.p_fighter1_wins;
   const aWins = pa >= 0.5;
   const meta = [b.weight_class, b.is_main_event ? "Main event" : null, b.title_fight ? "Title fight" : null,
@@ -130,6 +133,11 @@ function BoutRow({ b }: { b: BoutPick }) {
         </button>
       )}
       {open && <WhyPick b={b} />}
+      {page && (
+        <Link className="small strong" to={page}>
+          {b.fighter1.name} vs. {b.fighter2.name} prediction ›
+        </Link>
+      )}
       {b.debut.length > 0 && (
         <div className="tiny muted">{b.debut.join(" and ")} {b.debut.length > 1 ? "have" : "has"} no UFC fights yet - this pick relies on
           {[b.fighter1, b.fighter2].some((f) => !f.ufc_fights && f.pre_ufc) ? " the pre-UFC record and very little else." : " very little data."}</div>
@@ -138,7 +146,9 @@ function BoutRow({ b }: { b: BoutPick }) {
   );
 }
 
-export function FightPicks({ eventId, autoScroll = false }: { eventId: string; autoScroll?: boolean }) {
+export function FightPicks({ eventId, autoScroll = false, fightLinks }: {
+  eventId: string; autoScroll?: boolean; fightLinks?: Record<string, string>;
+}) {
   const st = useApi((s) => api.fightPicks(eventId, s), [eventId]);
   const ref = useRef<HTMLDivElement>(null);
   const scrolled = useRef(false);
@@ -168,7 +178,10 @@ export function FightPicks({ eventId, autoScroll = false }: { eventId: string; a
       </div>
       {d.evaluation && <Accuracy ev={d.evaluation} />}
       <div className="pick-list">
-        {d.bouts.map((b) => <BoutRow key={`${b.bout_order}-${b.fighter1.name}`} b={b} />)}
+        {d.bouts.map((b) => {
+          const slug = fightLinks?.[pairKey(b.fighter1.fighter_id, b.fighter2.fighter_id)];
+          return <BoutRow key={`${b.bout_order}-${b.fighter1.name}`} b={b} page={slug ? `/fights/${slug}` : undefined} />;
+        })}
       </div>
       <p className="tiny muted" style={{ margin: "10px 0 0" }}>
         {d.method} Model trained {d.model ? date(d.model.trained_at) : "—"} on {num(d.model?.n_bouts)} UFC bouts; updated every day.

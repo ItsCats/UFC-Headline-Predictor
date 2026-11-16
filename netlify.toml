@@ -10,11 +10,18 @@
   to = "/404.html"
   status = 404
 
-# single-page app: every route serves index.html (data files are real files and are served as-is)
+# the old event-predictor address
+[[redirects]]
+  from = "/predict"
+  to = "/predictions"
+  status = 301
+
+# every real page has its own HTML file (written by ufcpredictor/seo.py); anything else is a real 404 that still
+# shows the app's "page not found" view (data files are real files and are served as-is)
 [[redirects]]
   from = "/*"
   to = "/index.html"
-  status = 200
+  status = 404
 
 [[headers]]
   for = "/data/*"

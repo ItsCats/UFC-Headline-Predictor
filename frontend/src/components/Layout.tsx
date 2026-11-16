@@ -13,7 +13,7 @@ import { IconChart, IconCrown, IconDashboard, IconDatabase, IconGauge, IconMenu,
 
 const NAV = [
   { to: "/", label: "Dashboard", icon: IconDashboard, end: true },
-  { to: "/predict", label: "Event Predictor", icon: IconTarget },
+  { to: "/predictions", label: "UFC Predictions", icon: IconTarget },
   { to: "/simulator", label: "Fight Simulator", icon: IconSwords },
   { to: "/champions", label: "Future Champions", icon: IconCrown },
   { to: "/fighters", label: "Fighters", icon: IconUsers },
@@ -146,7 +146,7 @@ export function Layout({ children }: { children: ReactNode }) {
             Not betting advice. For entertainment and information only.
           </span>
           <span className="footer-links">
-            <NavLink to="/privacy">Privacy</NavLink> · <NavLink to="/terms">Terms</NavLink> · Contact:{" "}
+            <NavLink to="/about">About</NavLink> · <NavLink to="/privacy">Privacy</NavLink> · <NavLink to="/terms">Terms</NavLink> · Contact:{" "}
             <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>
           </span>
           {staticMode && manifest && <span>Snapshot generated {dateTime(manifest.generated_at)}</span>}

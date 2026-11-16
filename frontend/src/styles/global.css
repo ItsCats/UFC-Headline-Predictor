@@ -2540,3 +2540,83 @@ details.disclosure.card > summary {
   color: inherit;
   text-decoration: underline;
 }
+
+/* ---- search-friendly event / fight pages ---------------------------------------------------------------- */
+.crumbs {
+  margin: 0 0 6px;
+  color: var(--text-secondary);
+}
+.faq-item + .faq-item {
+  margin-top: 14px;
+}
+.faq-item h3 {
+  font-size: 15px;
+  margin: 0 0 4px;
+}
+.faq-item p {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+.link-list {
+  margin: 0;
+  padding-left: 18px;
+  line-height: 1.9;
+}
+.table-scroll {
+  overflow-x: auto;
+}
+.fighter-summary p {
+  line-height: 1.55;
+}
+
+/* prerendered page text (seo.py) - what crawlers read and what shows for a moment before the app starts */
+.prerender {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 16px;
+  line-height: 1.55;
+  color: var(--text-primary);
+  background: var(--bg);
+  font-family: var(--font-body, system-ui, sans-serif);
+}
+.prerender a {
+  color: var(--accent);
+}
+.prerender .pre-nav {
+  font-size: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 14px;
+}
+.prerender h1 {
+  font-size: 28px;
+  margin: 8px 0 10px;
+}
+.prerender h2 {
+  font-size: 20px;
+  margin: 22px 0 8px;
+}
+.prerender h3 {
+  font-size: 16px;
+  margin: 14px 0 4px;
+}
+.prerender table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 14px;
+  display: block;
+  overflow-x: auto;
+}
+.prerender th,
+.prerender td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+.prerender .pre-foot {
+  margin-top: 28px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}

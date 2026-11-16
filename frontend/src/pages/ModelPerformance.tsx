@@ -227,7 +227,7 @@ export function ModelPerformance() {
 
   return (
     <>
-      <PageHeader title="Model Performance">
+      <PageHeader title="Model accuracy & performance">
         Walk-forward backtest: each past event is predicted using only data available before it. Compare models, horizons and eras, and check
         whether the probabilities are calibrated.
       </PageHeader>

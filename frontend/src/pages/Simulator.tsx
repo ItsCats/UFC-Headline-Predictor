@@ -187,7 +187,7 @@ export function Simulator() {
 
   return (
     <>
-      <PageHeader title="Fight Simulator">
+      <PageHeader title="UFC fight simulator">
         Pick any two UFC fighters, each as they were in any year of their career, choose the venue and the number of rounds, and see who the
         model thinks wins - and how. For fun: a hypothetical match-up, not a prediction of a real fight.
       </PageHeader>

@@ -2,6 +2,7 @@
 # All packages ship pre-built wheels for Windows 11 (x64) on Python 3.10-3.13.
 numpy>=1.26,<3
 pandas>=2.2,<4
+pillow>=10.1,<13
 scipy>=1.11,<2
 scikit-learn>=1.4,<2
 lightgbm>=4.3,<5

@@ -19,3 +19,5 @@ Thumbs.db
 
 # local agent worktrees / tool state
 .claude/
+research_notes/
+reports/

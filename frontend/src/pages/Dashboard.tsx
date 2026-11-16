@@ -66,7 +66,7 @@ function MainEventPick({ e, to }: { e: UpcomingEvent; to: string }) {
 }
 
 function EventRow({ e }: { e: UpcomingEvent }) {
-  const picksLink = `/predict?event=${encodeURIComponent(e.name)}&view=picks`;
+  const picksLink = e.slug ? `/predictions/${e.slug}#fight-picks` : `/predict?event=${encodeURIComponent(e.name)}&view=picks`;
   return (
     <div className="event-row">
       <DateBlock d={e.date} />
@@ -231,14 +231,15 @@ export function Dashboard() {
   return (
     <>
       <PageHeader
-        title="Dashboard"
+        title="UFC predictions, fight picks & headliner forecasts"
         actions={
           <button type="button" className="btn btn-sm" onClick={st.reload} disabled={st.loading}>
             <IconRefresh size={14} /> Refresh
           </button>
         }
       >
-        Upcoming UFC events, the model's most likely headliners, current champions and the health of the data behind them.
+        Upcoming UFC events with the model's picks for every fight, the most likely headliners for cards not yet announced, current
+        champions and the health of the data behind them. Just predictions - often wrong, never betting advice.
       </PageHeader>
 
       <div style={{ marginBottom: 20 }}>

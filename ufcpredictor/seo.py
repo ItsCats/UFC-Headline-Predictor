@@ -1,0 +1,859 @@
+"""Search-engine pages for the static site.
+
+Search engines (and AI search crawlers, which mostly do not run JavaScript) should find a real page with real
+text for every query the site can answer. ``build`` runs at the end of the static export and, from the JSON the
+export just wrote, produces:
+
+* one stable URL per event - ``/predictions/ufc-335`` (numbered) or ``/predictions/ufc-fight-night-2027-01-16`` -
+  that lives from the first forecast (who will headline?) through fight week (picks for every bout) to a
+  "predictions vs results" scorecard after the event;
+* one page per announced bout - ``/fights/charles-oliveira-vs-diego-lopes-ufc-335`` - with win %, method and round;
+* page data (``data/pages/...``) so the React pages show exactly the same headline, intro and FAQ text;
+* an HTML shell for every route with the page's title, description, canonical URL, JSON-LD and a prerendered body
+  (headings, text, tables and plain links) inside ``#root`` - React replaces it when the app starts;
+* ``sitemap.xml`` with ``lastmod`` dates that change only when a page's content changes (kept in ``seo_pages``),
+  ``robots.txt``, Netlify ``_redirects`` (unknown URLs are real 404s) and the IndexNow key file.
+"""
+from __future__ import annotations
+
+import hashlib
+import html as H
+import json
+import os
+import re
+import unicodedata
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from . import db
+from .logging_setup import get_logger
+
+log = get_logger("seo")
+
+SITE = "MMA Predictor"
+DISCLAIMER = ("Predictions are statistical estimates from past UFC data - often wrong, not inside information and not "
+              "betting advice. MMA Predictor is an independent project, not affiliated with the UFC.")
+# IndexNow (Bing, Yandex, Seznam, Naver...) - the key is public by design: it is served as /<key>.txt
+INDEXNOW_KEY = "4f6c2b9a8e1d47c3b5a09d7e6f1c2a38"
+
+TABLE = """CREATE TABLE IF NOT EXISTS seo_pages (path TEXT PRIMARY KEY, hash TEXT NOT NULL, lastmod TEXT NOT NULL)"""
+
+
+# --------------------------------------------------------------------------- slugs & formatting
+def slugify(s: str) -> str:
+    s = unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-") or "x"
+
+
+def event_slug(name: str, when: str | None) -> str:
+    """Stable per event: 'ufc-335' for numbered events, 'ufc-fight-night-<date>' otherwise (Fight Night names change
+    when the main event is announced, the date almost never does)."""
+    m = re.match(r"\s*UFC\s+(\d{3,4})\b", name or "")
+    if m:
+        return f"ufc-{m.group(1)}"
+    return f"ufc-fight-night-{when}" if when else slugify(name)
+
+
+def fight_slug(a: str, b: str, ev_slug: str) -> str:
+    return f"{slugify(a)}-vs-{slugify(b)}-{ev_slug}"
+
+
+def short_name(event_name: str) -> str:
+    """'UFC 335: Oliveira vs. Lopes' -> 'UFC 335'; 'UFC Fight Night: Dallas' -> 'UFC Fight Night'."""
+    return (event_name or "").split(":")[0].strip()
+
+
+def nice_date(d: str | None, weekday: bool = True) -> str:
+    if not d:
+        return "date to be announced"
+    try:
+        x = date.fromisoformat(d[:10])
+    except ValueError:
+        return d
+    return x.strftime("%A, %B %-d, %Y" if weekday else "%B %-d, %Y")
+
+
+def pct(p: float | None, digits: int = 0) -> str:
+    return "-" if p is None else f"{100 * p:.{digits}f}%"
+
+
+def method_phrase(method: str | None) -> str:
+    return {"KO/TKO": "by KO/TKO", "Submission": "by submission", "Decision": "by decision"}.get(method or "", "")
+
+
+def round_phrase(pick: dict) -> str:
+    r = pick.get("round") or {}
+    if pick.get("method") in ("KO/TKO", "Submission") and r.get("round"):
+        return f" in round {r['round']}"
+    return ""
+
+
+def tidy(s: str) -> str:
+    return re.sub(r"\.\.(?=\s|$)", ".", re.sub(r"\s{2,}", " ", s)).strip()
+
+
+def e(s: Any) -> str:
+    return H.escape("" if s is None else str(s), quote=True)
+
+
+def _load(p: Path) -> Any:
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _write(path: Path, obj: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(obj, separators=(",", ":"), default=str), encoding="utf-8")
+
+
+# --------------------------------------------------------------------------- page model
+class Page:
+    def __init__(self, path: str, title: str, desc: str, body: str, jsonld: list[dict] | None = None,
+                 sitemap: bool = True, index: bool = True):
+        self.path, self.title, self.desc, self.body = path, title, desc, body
+        self.jsonld = jsonld or []
+        self.sitemap, self.index = sitemap, index
+        self.image: str | None = None   # link-preview image (og_images.py); None = the site default
+
+    def file(self) -> str:
+        return "index.html" if self.path == "/" else self.path.lstrip("/") + ".html"
+
+
+def breadcrumbs(*items: tuple[str, str]) -> dict:
+    return {"@type": "BreadcrumbList", "itemListElement": [
+        {"@type": "ListItem", "position": i + 1, "name": n, "item": SITE_URL() + p} for i, (n, p) in enumerate(items)]}
+
+
+def SITE_URL() -> str:
+    return os.environ.get("UFCP_SITE_URL", "https://mmapredictor.net").rstrip("/")
+
+
+def safe_name(s: str) -> str:
+    """Same as export.safe_name (data file names)."""
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", s).strip("_")[:120] or "x"
+
+
+def nav_html() -> str:
+    links = [("/", "Dashboard"), ("/predictions", "UFC Predictions"), ("/simulator", "Fight Simulator"),
+             ("/champions", "Future Champions"), ("/fighters", "Fighters"), ("/insights", "Insights"),
+             ("/model", "Model Accuracy"), ("/about", "About")]
+    return ('<nav class="pre-nav" aria-label="Site">' + " · ".join(f'<a href="{p}">{e(t)}</a>' for p, t in links) +
+            "</nav>")
+
+
+def wrap(inner: str) -> str:
+    return (f'<div class="prerender">{nav_html()}<main class="pre-main">{inner}</main>'
+            f'<footer class="pre-foot"><p>{e(DISCLAIMER)}</p><p><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · '
+            f'<a href="/model">How accurate is the model?</a></p></footer></div>')
+
+
+def faq_html(faq: list[dict]) -> str:
+    if not faq:
+        return ""
+    return "<section><h2>Frequently asked questions</h2>" + "".join(
+        f"<h3>{e(q['q'])}</h3><p>{e(q['a'])}</p>" for q in faq) + "</section>"
+
+
+# --------------------------------------------------------------------------- accuracy facts used in the text
+def accuracy_facts(data: Path) -> dict[str, Any]:
+    perf = _load(data / "model_performance.json") or {}
+    acc = _load(data / "accuracy.json") or {}
+    fp = perf.get("fight_picks") or {}
+    bo = acc.get("backtest_overall") or {}
+    return {"winner": fp.get("winner_accuracy"), "method": fp.get("method_accuracy_given_winner"),
+            "exact": fp.get("exact_outcome_accuracy"), "round": fp.get("round_accuracy_finishes"), "n_bouts": fp.get("n_bouts"),
+            "years": fp.get("years"), "hl_top1": (bo.get("all_events") or {}).get("top1"),
+            "hl_top5": (bo.get("all_events") or {}).get("top5"), "hl_num_top1": (bo.get("numbered") or {}).get("top1"),
+            "hl_horizon": bo.get("horizon_days")}
+
+
+def accuracy_sentence(f: dict) -> str:
+    if not f.get("winner"):
+        return "The model's accuracy is tested on past events and tracked live on the Model Accuracy page."
+    yrs = f.get("years") or []
+    span = f" ({yrs[0]}-{yrs[1]})" if len(yrs) == 2 else ""
+    return (f"Tested on {f['n_bouts']:,} past UFC fights{span} it was not trained on, the model picked the winner "
+            f"{pct(f['winner'])} of the time and the winner plus the method (KO/TKO, submission or decision) "
+            f"{pct(f['exact'])} of the time. MMA is unpredictable, so even its most confident picks lose regularly.")
+
+
+# --------------------------------------------------------------------------- bouts
+def bout_line(b: dict) -> str:
+    pk = b["pick"]
+    loser = b["fighter2"]["name"] if pk["winner"] == b["fighter1"]["name"] else b["fighter1"]["name"]
+    return (f"{pk['winner']} to beat {loser} ({pct(pk['p_win'])} to win), most likely "
+            f"{method_phrase(pk['method'])}{round_phrase(pk)}")
+
+
+def fight_page_data(b: dict, ev: dict, f: dict) -> dict:
+    a, c = b["fighter1"]["name"], b["fighter2"]["name"]
+    pk = b["pick"]
+    loser = c if pk["winner"] == a else a
+    sev = short_name(ev["name"])
+    title = f"{a} vs. {c} Prediction: Win %, Method & Round | {sev} | {SITE}"
+    h1 = f"{a} vs. {c} prediction"
+    rounds = b.get("scheduled_rounds") or 3
+    kind = "title fight" if b.get("title_fight") else ("main event" if b.get("is_main_event") else "bout")
+    intro = (f"{a} and {c} meet in a {rounds}-round {b.get('weight_class') or ''} {kind} at {ev['name']} on "
+             f"{nice_date(ev['date'])}{' in ' + ev['location'] if ev.get('location') else ''}. "
+             f"The model picks {pk['winner']} ({pct(pk['p_win'])} to win), most likely {method_phrase(pk['method'])}"
+             f"{round_phrase(pk)}. Chance the fight ends by decision: {pct(b.get('p_decision'))}, by KO/TKO: "
+             f"{pct(b.get('p_ko'))}, by submission: {pct(b.get('p_sub'))}.").replace("  ", " ")
+    why = (b.get("why") or {}).get("summary")
+    faq = [
+        {"q": f"Who will win {a} vs. {c}?",
+         "a": f"The model gives {pk['winner']} a {pct(pk['p_win'])} chance to beat {loser}." + (f" {why}" if why else "")},
+        {"q": f"How will {a} vs. {c} end?",
+         "a": f"Most likely result: {pk['winner']} {method_phrase(pk['method'])}{round_phrase(pk)} "
+              f"({pct(pk.get('p_method'))}). Overall: decision {pct(b.get('p_decision'))}, KO/TKO {pct(b.get('p_ko'))}, "
+              f"submission {pct(b.get('p_sub'))}."},
+        {"q": f"When is {a} vs. {c}?",
+         "a": f"At {ev['name']} on {nice_date(ev['date'])}" + (f" in {ev['location']}." if ev.get("location") else ".")},
+        {"q": "How accurate are these predictions?", "a": accuracy_sentence(f)},
+    ]
+    intro = tidy(intro)
+    faq = [{"q": q["q"], "a": tidy(q["a"])} for q in faq]
+    return {"title": title, "h1": h1, "intro": intro, "faq": faq,
+            "description": f"{a} vs. {c} prediction for {sev}: {pk['winner']} {pct(pk['p_win'])} to win, most likely "
+                           f"{method_phrase(pk['method'])}{round_phrase(pk)}. Method and round probabilities and the "
+                           f"reasons behind the pick."}
+
+
+def bout_table(bouts: list[dict], slugs: dict[int, str]) -> str:
+    rows = []
+    for i, b in enumerate(bouts):
+        pk = b["pick"]
+        label = f"{b['fighter1']['name']} vs. {b['fighter2']['name']}"
+        link = f'<a href="/fights/{slugs[i]}">{e(label)}</a>' if i in slugs else e(label)
+        tag = " (main event)" if b.get("is_main_event") else ""
+        rows.append(f"<tr><td>{link}{tag}</td><td>{e(pk['winner'])}</td><td>{pct(pk['p_win'])}</td>"
+                    f"<td>{e(pk['method'])}</td><td>{e((pk.get('round') or {}).get('round') or '-') if pk['method'] != 'Decision' else '-'}</td></tr>")
+    return ("<table><thead><tr><th>Fight</th><th>Pick</th><th>Win %</th><th>Method</th><th>Round</th></tr></thead>"
+            f"<tbody>{''.join(rows)}</tbody></table>")
+
+
+# --------------------------------------------------------------------------- events
+def upcoming_event_pages(data: Path, f: dict) -> tuple[list[Page], list[dict], dict[str, dict]]:
+    """Pages for every upcoming/hypothetical event and every announced bout. Returns (pages, events, next_fight)."""
+    pidx = (_load(data / "predictions" / "index.json") or {}).get("events", [])
+    picks_idx = (_load(data / "picks" / "index.json") or {}).get("events", [])
+    picks_by_id = {p["event_id"]: p for p in picks_idx}
+    events: list[dict] = []
+    seen: set[str] = set()
+    for p in pidx:
+        res = _load(data / p["file"]) or {}
+        ev = res.get("event") or {}
+        eid = ev.get("event_id") or p.get("key")
+        slug = event_slug(p["name"], p.get("date"))
+        if slug in seen:
+            slug = f"{slug}-{p.get('date')}"
+        seen.add(slug)
+        pk = None
+        if eid in picks_by_id:
+            pk = _load(data / "picks" / f"{safe_name(eid)}.json")
+        events.append({"slug": slug, "key": p["key"], "name": p["name"], "date": p.get("date"),
+                       "hypothetical": bool(p.get("hypothetical")), "location": ev.get("location"),
+                       "event_type": ev.get("event_type"), "res": res, "picks": pk})
+    pages: list[Page] = []
+    next_fight: dict[str, dict] = {}
+    for ev in events:
+        pgs, info = _event_pages(ev, events, f)
+        pages += pgs
+        for fid, nf in info.items():
+            next_fight.setdefault(fid, nf)
+    return pages, events, next_fight
+
+
+def _event_pages(ev: dict, events: list[dict], f: dict) -> tuple[list[Page], dict[str, dict]]:
+    res, pk = ev["res"], ev["picks"]
+    name, sev, slug = ev["name"], short_name(ev["name"]), ev["slug"]
+    bouts = [b for b in (pk or {}).get("bouts", []) if b.get("pick")]
+    main = next((b for b in bouts if b.get("is_main_event")), None)
+    ann = res.get("announced_main_event")
+    matchups = res.get("matchups") or []
+    where = f" in {ev['location']}" if ev.get("location") else ""
+    when = nice_date(ev["date"])
+    path = f"/predictions/{slug}"
+    fight_slugs = {i: fight_slug(b["fighter1"]["name"], b["fighter2"]["name"], slug) for i, b in enumerate(bouts)}
+    # ---- text
+    vs = f"{ann['fighter1']} vs. {ann['fighter2']}" if ann else None
+    if ev["hypothetical"]:
+        title = f"{sev} Predictions: Who Will Headline {sev}? | {SITE}"
+        h1 = f"{sev} predictions: who will headline?"
+        intro = (f"{sev} is not on the official UFC schedule yet; the model expects it around {nice_date(ev['date'], False)}. "
+                 f"Below are the pairings most likely to headline it, from current rankings, activity and booking patterns.")
+    elif main and vs:
+        title = f"{sev} Predictions & Picks: {vs} + Every Fight | {SITE}"
+        h1 = f"{name} predictions & picks"
+        intro = (f"{name} takes place on {when}{where}. In the main event the model picks {bout_line(main)}. "
+                 f"Below: winner, method and round predictions for all {len(bouts)} announced fights.")
+    elif vs:
+        title = f"{sev} Predictions: {vs} | {SITE}"
+        h1 = f"{name} predictions"
+        intro = f"{name} takes place on {when}{where}, headlined by {vs}. Fight picks appear here as bouts are confirmed."
+    else:
+        label = f"{sev} ({nice_date(ev['date'], False)})" if not re.match(r"UFC \d", sev) else sev
+        title = f"{label} Predictions: Who Will Headline? | {SITE}"
+        h1 = f"{name} predictions: who will headline?"
+        intro = (f"{name} takes place on {when}{where}. The main event has not been announced yet; "
+                 + (f"the model's most likely headliner is {matchups[0]['fighter1']['name']} vs. "
+                    f"{matchups[0]['fighter2']['name']} ({pct(matchups[0]['probability'], 1)})." if matchups else "")
+                 + (f" Picks for the {len(bouts)} fights announced so far are below." if bouts else ""))
+    faq = []
+    if not ev["hypothetical"]:
+        faq.append({"q": f"When is {sev}?", "a": f"{name} takes place on {when}{where}."})
+    if vs:
+        faq.append({"q": f"Who is fighting in the {sev} main event?", "a": f"{vs} headlines {name}."})
+    elif matchups:
+        top = "; ".join(f"{m['fighter1']['name']} vs. {m['fighter2']['name']} ({pct(m['probability'], 1)})" for m in matchups[:3])
+        faq.append({"q": f"Who will headline {sev}?",
+                    "a": f"Not announced yet. The model's most likely main events: {top}. Even the top pick is far from "
+                         f"certain - many pairings are possible."})
+    if main:
+        faq.append({"q": f"Who will win {main['fighter1']['name']} vs. {main['fighter2']['name']}?",
+                    "a": f"The model picks {bout_line(main)}."})
+    faq.append({"q": "How accurate are these predictions?", "a": accuracy_sentence(f)})
+    intro = tidy(intro)
+    faq = [{"q": q["q"], "a": tidy(q["a"])} for q in faq]
+    desc = (intro[:155].rsplit(" ", 1)[0] + "...") if len(intro) > 158 else intro
+    # ---- body
+    parts = [f"<h1>{e(h1)}</h1>", f"<p>{e(intro)}</p>"]
+    if bouts:
+        parts.append(f"<h2>{e(sev)} fight picks: winner, method and round</h2>" + bout_table(bouts, fight_slugs))
+        for i, b in enumerate(bouts):
+            w = (b.get("why") or {}).get("summary")
+            if w:
+                parts.append(f'<p><a href="/fights/{fight_slugs[i]}">{e(b["fighter1"]["name"])} vs. {e(b["fighter2"]["name"])}</a>: {e(w)}</p>')
+    if matchups and not (main and vs):
+        rows = "".join(f"<tr><td>{m['rank']}</td><td>{e(m['fighter1']['name'])} vs. {e(m['fighter2']['name'])}</td>"
+                       f"<td>{e(m.get('division') or '')}</td><td>{pct(m['probability'], 1)}</td></tr>" for m in matchups[:10])
+        parts.append(f"<h2>Most likely {e(sev)} main events</h2><table><thead><tr><th>#</th><th>Pairing</th><th>Division</th>"
+                     f"<th>Chance to headline</th></tr></thead><tbody>{rows}</tbody></table>")
+    parts.append(faq_html(faq))
+    others = [x for x in events if x["slug"] != slug][:8]
+    if others:
+        parts.append("<h2>Other upcoming UFC predictions</h2><ul>" + "".join(
+            f'<li><a href="/predictions/{x["slug"]}">{e(x["name"])}</a> - {e(nice_date(x["date"], False))}</li>' for x in others) + "</ul>")
+    parts.append('<p><a href="/simulator">Simulate any fight in the Fight Simulator</a> · <a href="/predictions">All UFC predictions</a></p>')
+    jsonld = [breadcrumbs(("UFC Predictions", "/predictions"), (sev, path))]
+    if not ev["hypothetical"] and ev.get("date"):
+        se = {"@type": "SportsEvent", "name": name, "startDate": ev["date"], "sport": "Mixed martial arts",
+              "eventStatus": "https://schema.org/EventScheduled", "url": SITE_URL() + path,
+              "organizer": {"@type": "Organization", "name": "UFC", "url": "https://www.ufc.com"}}
+        if ev.get("location"):
+            se["location"] = {"@type": "Place", "name": ev["location"], "address": ev["location"]}
+        if vs:
+            se["competitor"] = [{"@type": "Person", "name": ann["fighter1"]}, {"@type": "Person", "name": ann["fighter2"]}]
+        jsonld.append(se)
+    pages = [Page(path, title, desc, wrap("".join(parts)), jsonld)]
+    page_data = {"slug": slug, "path": path, "status": "hypothetical" if ev["hypothetical"] else "upcoming",
+                 "name": name, "short_name": sev, "date": ev["date"], "location": ev.get("location"), "event_id": ev["key"],
+                 "title": title, "h1": h1, "intro": intro, "faq": faq,
+                 "fights": [{"slug": fight_slugs[i], "label": f"{b['fighter1']['name']} vs. {b['fighter2']['name']}",
+                             "fighter1_id": b["fighter1"]["fighter_id"], "fighter2_id": b["fighter2"]["fighter_id"],
+                             "main": bool(b.get("is_main_event"))} for i, b in enumerate(bouts)],
+                 "others": [{"slug": x["slug"], "name": x["name"], "date": x["date"]} for x in others]}
+    ev["page_data"] = page_data
+    next_fight: dict[str, dict] = {}
+    evinfo = {"slug": slug, "name": name, "date": ev["date"], "location": ev.get("location")}
+    for i, b in enumerate(bouts):
+        fd = fight_page_data(b, evinfo, f)
+        fs = fight_slugs[i]
+        a, c = b["fighter1"], b["fighter2"]
+        body = [f"<h1>{e(fd['h1'])}</h1>", f"<p>{e(fd['intro'])}</p>"]
+        pkk = b["pick"]
+        body.append("<h2>Fight prediction</h2><table><tbody>"
+                    f"<tr><th>Pick</th><td>{e(pkk['winner'])} ({pct(pkk['p_win'])})</td></tr>"
+                    f"<tr><th>Most likely method</th><td>{e(pkk['method'])} ({pct(pkk.get('p_method'))})</td></tr>"
+                    + "".join(f"<tr><th>{e(lbl)}</th><td>{pct(b['outcomes'].get(k))}</td></tr>" for k, lbl in
+                              (("A_KO", f"{a['name']} by KO/TKO"), ("A_SUB", f"{a['name']} by submission"),
+                               ("A_DEC", f"{a['name']} by decision"), ("B_KO", f"{c['name']} by KO/TKO"),
+                               ("B_SUB", f"{c['name']} by submission"), ("B_DEC", f"{c['name']} by decision"))
+                              if b.get("outcomes"))
+                    + "</tbody></table>")
+        why = b.get("why") or {}
+        if why.get("factors_for") or why.get("factors_against"):
+            body.append("<h2>Why this pick</h2><ul>" + "".join(
+                f"<li><strong>{e(x['label'])}</strong>: {e(x['detail'])}</li>"
+                for x in (why.get("factors_for") or []) + (why.get("factors_against") or [])) + "</ul>")
+        body.append(faq_html(fd["faq"]))
+        body.append(f'<p><a href="/fighters/{quote(a["fighter_id"])}">{e(a["name"])} stats &amp; record</a> · '
+                    f'<a href="/fighters/{quote(c["fighter_id"])}">{e(c["name"])} stats &amp; record</a> · '
+                    f'<a href="{path}">All {e(sev)} predictions</a></p>')
+        jl = [breadcrumbs(("UFC Predictions", "/predictions"), (sev, path), (f"{a['name']} vs. {c['name']}", f"/fights/{fs}"))]
+        if ev.get("date"):
+            jl.append({"@type": "SportsEvent", "name": f"{a['name']} vs. {c['name']}", "startDate": ev["date"],
+                       "sport": "Mixed martial arts", "eventStatus": "https://schema.org/EventScheduled",
+                       "url": SITE_URL() + f"/fights/{fs}", "superEvent": {"@type": "SportsEvent", "name": name},
+                       "competitor": [{"@type": "Person", "name": a["name"]}, {"@type": "Person", "name": c["name"]}],
+                       **({"location": {"@type": "Place", "name": ev["location"], "address": ev["location"]}}
+                          if ev.get("location") else {})})
+        pages.append(Page(f"/fights/{fs}", fd["title"], fd["description"], wrap("".join(body)), jl))
+        ev.setdefault("fight_data", []).append({**fd, "slug": fs, "event": {**evinfo, "short_name": sev, "path": path}, "bout": b})
+        for side, opp in ((a, c), (c, a)):
+            if side.get("fighter_id"):
+                next_fight[side["fighter_id"]] = {"opponent": opp["name"], "opponent_id": opp.get("fighter_id"),
+                                                  "event": name, "event_path": path, "date": ev["date"],
+                                                  "fight_path": f"/fights/{fs}", "pick": pkk["winner"], "p_win": pkk["p_win"]}
+    return pages, next_fight
+
+
+def past_event_pages(data: Path, f: dict, upcoming_slugs: set[str]) -> tuple[list[Page], list[dict]]:
+    """Predictions-vs-results scorecards for events that have happened (from the pick log)."""
+    rows = db.query("""SELECT * FROM pick_log WHERE kind='last' AND event_date < ? ORDER BY event_date DESC, is_main_event DESC""",
+                    (date.today().isoformat(),))
+    by_ev: dict[str, list[dict]] = {}
+    for r in rows:
+        by_ev.setdefault(r["event_id"], []).append(r)
+    pages, out = [], []
+    for eid, rs in by_ev.items():
+        name, d = rs[0]["event_name"], rs[0]["event_date"]
+        slug = event_slug(name, d)
+        if slug in upcoming_slugs:
+            continue
+        sev = short_name(name)
+        path = f"/predictions/{slug}"
+        scored = [r for r in rs if r["status"] == "scored"]
+        hits = sum(1 for r in scored if r["winner_hit"])
+        mhits = sum(1 for r in scored if r["winner_hit"] and r["method_hit"])
+        if scored:
+            intro = (f"{name} took place on {nice_date(d)}. The model's last picks before fight night got {hits} of "
+                     f"{len(scored)} winners right ({pct(hits / len(scored))}) and {mhits} winner-and-method calls. "
+                     f"Draws, no contests and cancelled bouts are left out.")
+        else:
+            intro = (f"{name} took place on {nice_date(d)}. Results are scored automatically once they are published - "
+                     f"below are the model's final picks made before fight night.")
+        res_rows, table = [], []
+        for r in rs:
+            names = {r["fighter1_id"]: r["fighter1_name"], r["fighter2_id"]: r["fighter2_name"]}
+            actual = names.get(r["actual_winner_id"]) if r["actual_winner_id"] else None
+            outcome = ("cancelled / no decision" if r["status"] == "no_contest_or_cancelled" else
+                       "pending" if r["status"] != "scored" else
+                       ("correct" if r["winner_hit"] else "wrong"))
+            item = {"fight": f"{r['fighter1_name']} vs. {r['fighter2_name']}", "main": bool(r["is_main_event"]),
+                    "pick": r["winner_name"], "p_win": r["p_win"], "method": r["method"], "round": r["round"],
+                    "actual_winner": actual, "actual_method": r["actual_method"], "actual_round": r["actual_round"],
+                    "outcome": outcome, "method_hit": bool(r["method_hit"]) if r["status"] == "scored" else None,
+                    "fighter1_id": r["fighter1_id"], "fighter2_id": r["fighter2_id"]}
+            res_rows.append(item)
+            table.append(f"<tr><td>{e(item['fight'])}{' (main event)' if item['main'] else ''}</td><td>{e(item['pick'])} "
+                         f"({pct(item['p_win'])}, {e(item['method'])})</td><td>{e(actual or '-')}"
+                         f"{' - ' + e(item['actual_method']) if item['actual_method'] else ''}</td><td>{e(outcome)}</td></tr>")
+        title = f"{sev} Predictions vs Results: How the Model's Picks Did | {SITE}"
+        h1 = f"{name}: predictions vs results"
+        faq = [{"q": f"How did the {sev} predictions do?", "a": intro},
+               {"q": "How accurate is the model over many events?", "a": accuracy_sentence(f)}]
+        body = (f"<h1>{e(h1)}</h1><p>{e(intro)}</p><table><thead><tr><th>Fight</th><th>Model pick</th><th>Result</th>"
+                f"<th>Pick</th></tr></thead><tbody>{''.join(table)}</tbody></table>{faq_html(faq)}"
+                f'<p><a href="/predictions">Upcoming UFC predictions</a> · <a href="/model">Model accuracy &amp; live record</a></p>')
+        jl = [breadcrumbs(("UFC Predictions", "/predictions"), (sev, path)),
+              {"@type": "SportsEvent", "name": name, "startDate": d, "sport": "Mixed martial arts",
+               "eventStatus": "https://schema.org/EventScheduled", "url": SITE_URL() + path}]
+        pages.append(Page(path, title, intro[:158], wrap(body), jl))
+        out.append({"slug": slug, "path": path, "status": "past", "name": name, "short_name": sev, "date": d,
+                    "title": title, "h1": h1, "intro": intro, "faq": faq, "results": res_rows,
+                    "summary": {"scored": len(scored), "winner_hits": hits, "method_hits": mhits}})
+    return pages, out
+
+
+# --------------------------------------------------------------------------- other pages
+def hub_page(events: list[dict], past: list[dict], f: dict) -> Page:
+    items = []
+    for ev in events:
+        pd = ev.get("page_data") or {}
+        items.append(f'<li><a href="/predictions/{ev["slug"]}">{e(ev["name"])}</a> - {e(nice_date(ev["date"], False))}. '
+                     f'{e(pd.get("intro", ""))}</li>')
+    body = ("<h1>UFC predictions &amp; picks for upcoming events</h1>"
+            "<p>Data-driven predictions for every upcoming UFC event: who will headline (even before the main event is "
+            "announced) and the winner, method and round for every announced fight, from a model trained on every UFC "
+            f"fight since 1994. {e(accuracy_sentence(f))}</p><h2>Upcoming events</h2><ul>{''.join(items)}</ul>")
+    if past:
+        body += "<h2>Past predictions vs results</h2><ul>" + "".join(
+            f'<li><a href="{p["path"]}">{e(p["name"])}</a> - {e(p["intro"])}</li>' for p in past[:20]) + "</ul>"
+    return Page("/predictions", f"UFC Predictions & Picks for Every Upcoming Event | {SITE}",
+                "UFC predictions for every upcoming card: who will headline, plus winner, method and round picks for every "
+                "fight, from a statistical model with a public accuracy record.", wrap(body),
+                [breadcrumbs(("UFC Predictions", "/predictions"))])
+
+
+def home_page(events: list[dict], f: dict) -> Page:
+    items = "".join(f'<li><a href="/predictions/{ev["slug"]}">{e(ev["name"])}</a> ({e(nice_date(ev["date"], False))}): '
+                    f'{e((ev.get("page_data") or {}).get("intro", ""))}</li>' for ev in events)
+    body = (f"<h1>{SITE}: UFC predictions, fight picks &amp; headliner forecasts</h1>"
+            "<p>MMA Predictor is a free, independent site that forecasts UFC events with statistical models: who will "
+            "headline upcoming cards before the main event is announced, winner / method / round picks for every fight, "
+            "each fighter's chances of becoming a UFC champion, and a fight simulator for any two fighters from any year. "
+            f"{e(accuracy_sentence(f))}</p><h2>Upcoming UFC events</h2><ul>{items}</ul>"
+            '<h2>Explore</h2><ul><li><a href="/simulator">UFC fight simulator - any two fighters, any year</a></li>'
+            '<li><a href="/champions">Next UFC champions - title chances by division</a></li>'
+            '<li><a href="/fighters">UFC fighter stats and records</a></li><li><a href="/insights">UFC statistics and charts</a></li>'
+            '<li><a href="/model">How accurate are the predictions?</a></li></ul>')
+    return Page("/", f"{SITE} - UFC Predictions, Fight Picks & Headliner Forecasts",
+                "Free data-driven UFC predictions: who will headline upcoming events, winner / method / round picks for every "
+                "fight, future champions and a fight simulator. Not affiliated with the UFC.", wrap(body),
+                [{"@type": "WebSite", "name": SITE, "alternateName": "mmapredictor.net", "url": SITE_URL() + "/",
+                  "description": "Data-driven UFC predictions and fight picks. Independent project, not affiliated with the UFC.",
+                  "inLanguage": "en"},
+                 {"@type": "Organization", "name": SITE, "url": SITE_URL() + "/", "logo": SITE_URL() + "/icon-512.png",
+                  "description": "Independent hobby project publishing statistical UFC forecasts. Not affiliated with the UFC."}])
+
+
+def champions_page(data: Path) -> Page | None:
+    fc = _load(data / "forecast_champions.json") or {}
+    if not fc.get("available"):
+        return None
+    by_div: dict[str, list[dict]] = {}
+    for x in fc.get("fighters") or []:
+        by_div.setdefault(x.get("division") or "Other", []).append(x)
+    secs = []
+    for div, xs in sorted(by_div.items()):
+        xs = sorted(xs, key=lambda x: -(x.get("p_within") or {}).get("3", 0))[:5]
+        secs.append(f"<h3>{e(div)}</h3><ol>" + "".join(
+            f'<li><a href="/fighters/{quote(x["fighter_id"])}">{e(x["name"])}</a> - {pct((x.get("p_within") or {}).get("1"))} '
+            f'within a year, {pct((x.get("p_within") or {}).get("3"))} within 3 years</li>' for x in xs) + "</ol>")
+    body = ("<h1>Next UFC champions: title chances by division</h1><p>Each fighter's chance of winning a UFC title "
+            "within 1, 3, 5 and 10 years, from a model of how fighters have actually reached title shots and won belts, "
+            "including booked title fights. Forecasts this far ahead are very uncertain.</p>" + "".join(secs))
+    return Page("/champions", f"Next UFC Champions: Title Chances by Division | {SITE}",
+                "Who will be the next UFC champion? Every contender's chance of winning a title in the next 1 to 10 years, "
+                "division by division.", wrap(body))
+
+
+def fighter_summary(prof: dict, nf: dict | None) -> str:
+    sm, bio, st = prof.get("summary") or {}, prof.get("bio") or {}, prof.get("stats") or {}
+    name = sm.get("name") or "This fighter"
+    nick = f' "{bio["nickname"]}"' if bio.get("nickname") else ""
+    div = sm.get("division")
+    who = f"{name}{nick} is a{'n' if (div or 'x')[0].lower() in 'aeiou' else ''} {div} fighter" if div else f"{name}{nick} is a mixed martial artist"
+    s = who + (f" from {sm['nationality']}" if sm.get("nationality") else "")
+    if sm.get("ufc_record"):
+        s += f" with a UFC record of {sm['ufc_record']}"
+    s += "."
+    if sm.get("is_champion"):
+        s += f" Current UFC {div} champion."
+    elif sm.get("rank"):
+        s += f" Ranked #{sm['rank']} at {div}."
+    lf = sm.get("last_fight") or {}
+    if lf.get("opponent"):
+        res = {"W": "beat", "L": "lost to", "D": "drew with"}.get(lf.get("result") or "", "fought")
+        how = f" by {lf['method']}" if lf.get("method") else ""
+        rnd = f" in round {lf['round']}" if lf.get("round") and lf.get("method") not in (None, "Decision") else ""
+        s += f" Last fight: {res} {lf['opponent']}{how}{rnd} at {lf.get('event')} ({nice_date(lf.get('date'), False)})."
+    if nf:
+        s += (f" Next fight: vs. {nf['opponent']} at {nf['event']} on {nice_date(nf['date'], False)} - the model picks "
+              f"{nf['pick']} ({pct(nf['p_win'])}).")
+    if st.get("slpm") is not None:
+        s += (f" Career: {st['slpm']:.2f} significant strikes landed per minute"
+              + (f" at {pct(st.get('sig_acc'))} accuracy" if st.get("sig_acc") is not None else "")
+              + (f", {st['td_avg']:.2f} takedowns per 15 minutes" if st.get("td_avg") is not None else "") + ".")
+    return tidy(s)
+
+
+def fighter_page(fid: str, prof: dict, nf: dict | None) -> Page | None:
+    sm, bio = prof.get("summary") or {}, prof.get("bio") or {}
+    name = sm.get("name")
+    if not name:
+        return None
+    summary = fighter_summary(prof, nf)
+    facts = [("UFC record", sm.get("ufc_record")), ("Division", sm.get("division")), ("Nationality", sm.get("nationality")),
+             ("Born", nice_date(bio.get("dob"), False) if bio.get("dob") else None),
+             ("Height", f"{int(bio['height_in'] // 12)}' {int(bio['height_in'] % 12)}\"" if bio.get("height_in") else None),
+             ("Reach", f"{bio['reach_in']:.0f} in" if bio.get("reach_in") else None), ("Stance", bio.get("stance")),
+             ("Elo rating", f"{sm['elo']:.0f}" if sm.get("elo") else None)]
+    body = [f"<h1>{e(name)}: UFC record, stats &amp; next fight</h1>", f"<p>{e(summary)}</p>",
+            "<table><tbody>" + "".join(f"<tr><th>{e(k)}</th><td>{e(v)}</td></tr>" for k, v in facts if v) + "</tbody></table>"]
+    if nf:
+        body.append(f'<h2>Next fight</h2><p><a href="{nf["fight_path"]}">{e(name)} vs. {e(nf["opponent"])} prediction</a> - '
+                    f'<a href="{nf["event_path"]}">{e(nf["event"])}</a>, {e(nice_date(nf["date"], False))}.</p>')
+    fights = (prof.get("fights") or [])[:15]
+    if fights:
+        rows = "".join(
+            f"<tr><td>{e(x.get('date'))}</td><td>{e(x.get('result'))}</td><td>"
+            + (f'<a href="/fighters/{quote(x["opponent_id"])}">{e(x.get("opponent"))}</a>' if x.get("opponent_id") else e(x.get("opponent")))
+            + f"</td><td>{e(x.get('method') or '')}{' R' + str(x['round']) if x.get('round') else ''}</td><td>{e(x.get('event'))}</td></tr>"
+            for x in fights)
+        body.append(f"<h2>UFC fight history</h2><table><thead><tr><th>Date</th><th>Result</th><th>Opponent</th><th>Method</th>"
+                    f"<th>Event</th></tr></thead><tbody>{rows}</tbody></table>")
+    body.append(f'<p><a href="/simulator">Simulate {e(name)} against any fighter</a> · <a href="/fighters">All UFC fighters</a></p>')
+    desc = (summary[:155].rsplit(" ", 1)[0] + "...") if len(summary) > 158 else summary
+    person = {"@type": "Person", "name": name, "jobTitle": "Mixed martial artist", "description": desc}
+    if bio.get("nickname"):
+        person["alternateName"] = bio["nickname"]
+    if sm.get("nationality"):
+        person["nationality"] = {"@type": "Country", "name": sm["nationality"]}
+    if bio.get("dob"):
+        person["birthDate"] = bio["dob"]
+    path = f"/fighters/{quote(fid, safe='')}"
+    # index fighters people search for: booked, on the roster, or with a real UFC career; the long tail of
+    # long-gone one- or two-fight fighters stays reachable but out of the index (set in the HTML, never by JavaScript)
+    roster = (sm.get("roster_status") or {}).get("code")
+    n_fights = len(prof.get("fights") or [])
+    index = bool(nf) or roster not in ("not_on_roster",) or n_fights >= 5
+    return Page(path, f"{name}: UFC Record, Stats & Next Fight | {SITE}", desc, wrap("".join(body)),
+                [{"@type": "WebPage", "name": f"{name}: UFC record, stats & next fight", "about": person},
+                 breadcrumbs(("Fighters", "/fighters"), (name, path))], index=index)
+
+
+STATIC_PAGES = {
+    "/simulator": ("UFC Fight Simulator: Any Two Fighters, Any Year | " + SITE,
+                   "Who would win? Simulate a fight between any two UFC fighters as they were in any year - prime vs prime, "
+                   "at any venue, over 3 or 5 rounds: winner, method and round.",
+                   "<h1>UFC fight simulator: any two fighters, any year</h1><p>Who would win a dream fight? Pick any two UFC "
+                   "fighters, each as they were at the end of any year they fought (for example 2018 Conor McGregor vs 2026 Max "
+                   "Holloway), choose the venue, weight class and 3 or 5 rounds, and the same model that makes the site's fight "
+                   "picks estimates the winner, the method and the round - with a tale of the tape. Simulations are "
+                   "entertainment: fighters from different years never met.</p>"),
+    "/fighters": ("UFC Fighter Stats, Records & Elo Ratings | " + SITE,
+                  "Search every UFC fighter - active, retired or released - with UFC record, Elo rating, career striking and "
+                  "grappling stats and next fight.",
+                  "<h1>UFC fighter stats, records &amp; Elo ratings</h1><p>Every fighter who has fought in the UFC, with UFC "
+                  "record, Elo rating history, career striking and grappling statistics, rankings and fight history.</p>"),
+    "/insights": ("UFC Statistics & Insights - Make Your Own Charts | " + SITE,
+                  "UFC history in numbers: knockouts by city, countries, divisions, rounds, judging, withdrawals - and a chart "
+                  "builder for any stat.",
+                  "<h1>UFC statistics &amp; insights</h1><p>UFC history in numbers - fighters by country, finishes by division "
+                  "and round, knockouts by host city, judging, upsets and withdrawals - plus a chart builder to plot almost any "
+                  "stat on the site.</p>"),
+    "/about": ("About MMA Predictor: How the UFC Predictions Are Made | " + SITE,
+               "Who runs MMA Predictor, how its UFC models work, where the data comes from, and how every pick is logged "
+               "before fight night and scored afterwards.",
+               "<h1>About MMA Predictor</h1><p>MMA Predictor is a free, independent hobby project that forecasts UFC events "
+               "with statistical models. It is rebuilt automatically every day from public data and is not affiliated "
+               "with the UFC.</p><h2>How the predictions are made</h2><p>Fight picks come from a gradient-boosted model "
+               "blended with a logistic regression, trained on every UFC fight with point-in-time data only (career "
+               "stats, Elo ratings, age, reach, activity, pre-UFC record, home crowd and more) and tested on thousands "
+               "of past fights it never saw. Headliner forecasts rank every plausible pairing for an event using "
+               "rankings, recent results, booking patterns and media coverage.</p><h2>Honest track record</h2><p>Every "
+               "pick is logged before fight night and scored automatically afterwards; misses stay on the record. See "
+               "<a href=\"/model\">model accuracy</a>.</p><h2>Data</h2><p>UFCStats, ESPN, Wikipedia and the World Bank - "
+               "see <a href=\"/sources\">data sources</a>.</p>"),
+    "/sources": ("Data Sources | " + SITE, "Where MMA Predictor's UFC data comes from and how fresh it is.",
+                 "<h1>Data sources</h1><p>MMA Predictor is built automatically every day from public sources such as UFCStats, "
+                 "ESPN, Wikipedia and the World Bank.</p>"),
+    "/privacy": ("Privacy Policy | " + SITE, "What MMA Predictor collects (very little), how it is used and your rights.",
+                 "<h1>Privacy Policy</h1><p>No accounts, no cookies, no ads. Cookie-free visitor statistics only.</p>"),
+    "/terms": ("Terms of Service | " + SITE, "Terms of use for MMA Predictor: predictions for information and entertainment "
+               "only, not betting advice; no affiliation with the UFC.",
+               "<h1>Terms of Service</h1><p>Predictions are for information and entertainment only and are not betting advice.</p>"),
+}
+
+
+def model_page(f: dict) -> Page:
+    hl = ""
+    if f.get("hl_top1") is not None:
+        hl = (f" For headliners, predictions made {f.get('hl_horizon') or 60} days before an event ranked the real main event "
+              f"#1 {pct(f['hl_top1'])} of the time and in the top 5 {pct(f['hl_top5'])} of the time "
+              f"({pct(f.get('hl_num_top1'))} #1 for numbered events) - most hits come from bookings already reported in the media.")
+    body = (f"<h1>How accurate are MMA Predictor's UFC predictions?</h1><p>{e(accuracy_sentence(f))}"
+            f"{' When the method was right, the round of a finish was right ' + pct(f['round']) + ' of the time.' if f.get('round') else ''}"
+            f"{e(hl)}</p><p>Every pick is also logged before fight night and scored afterwards in the live track record.</p>")
+    return Page("/model", f"UFC Prediction Accuracy & Live Track Record | {SITE}",
+                "How accurate are MMA Predictor's UFC picks? Winner, method and round accuracy on thousands of past fights, "
+                "and a live record scored after every event.", wrap(body))
+
+
+# --------------------------------------------------------------------------- shells, sitemap, redirects
+def shell(base: str, pg: Page) -> str:
+    url = SITE_URL() + ("/" if pg.path == "/" else pg.path)
+    t, d = e(pg.title), e(pg.desc)
+    out = re.sub(r"<title>.*?</title>", f"<title>{t}</title>", base, count=1, flags=re.S)
+    subs = [(r'(<meta name="description" content=")[^"]*(")', d), (r'(<meta property="og:title" content=")[^"]*(")', t),
+            (r'(<meta property="og:description" content=")[^"]*(")', d), (r'(<meta property="og:url" content=")[^"]*(")', url),
+            (r'(<meta name="twitter:title" content=")[^"]*(")', t), (r'(<meta name="twitter:description" content=")[^"]*(")', d),
+            (r'(<link rel="canonical" href=")[^"]*(")', url)]
+    if pg.image:
+        img = SITE_URL() + pg.image
+        subs += [(r'(<meta property="og:image" content=")[^"]*(")', img), (r'(<meta name="twitter:image" content=")[^"]*(")', img),
+                 (r'(<meta property="og:image:alt" content=")[^"]*(")', t)]
+    for pat, val in subs:
+        out = re.sub(pat, lambda m, v=val: m.group(1) + v + m.group(2), out, count=1)
+    # the base page's own WebSite JSON-LD is replaced by this page's
+    out = re.sub(r'\s*<script type="application/ld\+json">.*?</script>', "", out, count=1, flags=re.S)
+    tags = "".join('\n    <script type="application/ld+json">' +
+                   json.dumps({"@context": "https://schema.org", **j}, ensure_ascii=False).replace("</", "<\\/") + "</script>"
+                   for j in pg.jsonld)
+    if not pg.index:
+        tags += '\n    <meta name="robots" content="noindex" />'
+    out = out.replace("</head>", f"{tags}\n  </head>", 1)
+    out = out.replace('<div id="root"></div>', f'<div id="root">{pg.body}</div>', 1)
+    return out
+
+
+def _lastmods(pages: list[Page]) -> dict[str, str]:
+    """lastmod = the date a page's visible content last changed (not the build date)."""
+    db.init_db()
+    today = date.today().isoformat()
+    with db.session() as conn:
+        conn.execute(TABLE)
+        old = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT path, hash, lastmod FROM seo_pages")}
+        out = {}
+        for pg in pages:
+            h = hashlib.sha1((pg.title + pg.desc + pg.body).encode()).hexdigest()
+            prev = old.get(pg.path)
+            lm = prev[1] if prev and prev[0] == h else today
+            out[pg.path] = lm
+            if not prev or prev[0] != h:
+                conn.execute("INSERT OR REPLACE INTO seo_pages(path, hash, lastmod) VALUES (?, ?, ?)", (pg.path, h, lm))
+    return out
+
+
+def write_feed(out: Path, pages: list[Page], lm: dict[str, str]) -> None:
+    """/feed.xml (RSS 2.0): every event page, newest change first - for feed readers and repeat visitors."""
+    from email.utils import format_datetime
+    from xml.sax.saxutils import escape
+
+    def rfc822(d: str) -> str:
+        return format_datetime(datetime.fromisoformat(d + "T12:00:00+00:00"))
+
+    items = sorted(pages, key=lambda pg: lm[pg.path], reverse=True)[:50]
+    body = "".join(f"<item><title>{escape(re.sub(r' [|] ' + SITE + '$', '', pg.title))}</title>"
+                   f"<link>{escape(SITE_URL() + pg.path)}</link><guid isPermaLink=\"false\">{escape(pg.path)}@{lm[pg.path]}</guid>"
+                   f"<pubDate>{rfc822(lm[pg.path])}</pubDate><description>{escape(pg.desc)}</description></item>\n"
+                   for pg in items)
+    newest = lm[items[0].path] if items else date.today().isoformat()
+    (out / "feed.xml").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0"><channel>'
+        f"<title>{SITE} - UFC predictions</title><link>{SITE_URL()}/predictions</link>"
+        "<description>New UFC event forecasts, fight picks and predictions-vs-results scorecards.</description>"
+        f"<language>en</language><lastBuildDate>{rfc822(newest)}</lastBuildDate>\n{body}</channel></rss>\n",
+        encoding="utf-8")
+
+
+def write(out: Path, pages: list[Page]) -> list[str]:
+    """Shells + sitemap + robots + redirects + IndexNow key. Returns the URLs whose content changed today."""
+    from xml.sax.saxutils import escape
+
+    base = (out / "index.html").read_text(encoding="utf-8")
+    for pg in pages:
+        p = out / pg.file()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(shell(base, pg), encoding="utf-8")
+    lm = _lastmods(pages)
+    today = date.today().isoformat()
+    urls = [pg for pg in pages if pg.sitemap and pg.index]
+    body = "".join(f"  <url><loc>{escape(SITE_URL() + ('/' if pg.path == '/' else pg.path))}</loc>"
+                   f"<lastmod>{lm[pg.path]}</lastmod></url>\n" for pg in urls)
+    (out / "sitemap.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n'
+                                     '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+                                     f"{body}</urlset>\n", encoding="utf-8")
+    (out / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {SITE_URL()}/sitemap.xml\n",
+                                    encoding="utf-8")
+    (out / f"{INDEXNOW_KEY}.txt").write_text(INDEXNOW_KEY, encoding="utf-8")
+    write_feed(out, [pg for pg in urls if pg.path.startswith("/predictions/")], lm)
+    # Netlify: known app routes without their own file still get the app; anything else is a real 404 (the app's
+    # "not found" page with status 404) instead of a soft-404 200
+    (out / "_redirects").write_text(
+        "/data/*  /404.html  404\n"
+        "/predict  /predictions  301\n"
+        "/data  /sources  301\n"
+        "/*  /index.html  404\n", encoding="utf-8")
+    return [SITE_URL() + ("/" if pg.path == "/" else pg.path) for pg in urls if lm[pg.path] == today]
+
+
+def _preview_images(out: Path, events: list[dict], pages: list[Page]) -> None:
+    """A pick-card image per event and fight page, used as its og:image / twitter:image."""
+    from . import og_images
+
+    if not og_images.available():
+        log.info("Pillow not installed: event and fight pages keep the default preview image")
+        return
+    img: dict[str, str | None] = {}
+    for ev in events:
+        pd = ev.get("page_data")
+        if not pd:
+            continue
+        when = "not yet scheduled" if ev.get("hypothetical") else nice_date(ev["date"], False) if ev.get("date") else "date TBD"
+        bouts = [fd["bout"] for fd in ev.get("fight_data", [])]
+        main = next((b for b in bouts if b.get("is_main_event")), None)
+        img[pd["path"]] = og_images.make(out, "predictions", ev["slug"], eyebrow=f"{pd['short_name']} · {when} · predictions",
+                                         title=f"{pd['short_name']} predictions", main=main,
+                                         matchups=(ev.get("res") or {}).get("matchups"))
+        for fd in ev.get("fight_data", []):
+            img[f"/fights/{fd['slug']}"] = og_images.make(out, "fights", fd["slug"], bout=fd["bout"],
+                                                          eyebrow=f"{pd['short_name']} · {when} · fight prediction")
+    for pg in pages:
+        pg.image = img.get(pg.path)
+
+
+def build(out: Path, profiled: list[tuple[str, str, dict]] | None = None) -> dict[str, Any]:
+    """Every search page + page data for the React app. ``profiled``: (fighter_id, name, profile) from the export."""
+    data = out / "data"
+    f = accuracy_facts(data)
+    pages, events, next_fight = upcoming_event_pages(data, f)
+    up_slugs = {ev["slug"] for ev in events}
+    try:
+        past_pages, past = past_event_pages(data, f, up_slugs)
+    except Exception as exc:   # an empty or older database has no pick log yet
+        log.info("past event pages unavailable: %s", exc)
+        past_pages, past = [], []
+    pages += past_pages
+    # page data for the React routes
+    pd_dir = data / "pages"
+    for ev in events:
+        if ev.get("page_data"):
+            _write(pd_dir / "event" / f"{ev['slug']}.json", ev["page_data"])
+        for fd in ev.get("fight_data", []):
+            _write(pd_dir / "fight" / f"{fd['slug']}.json", fd)
+    for p in past:
+        _write(pd_dir / "event" / f"{p['slug']}.json", p)
+    _write(pd_dir / "events.json", {
+        "upcoming": [{"slug": ev["slug"], "key": ev["key"], "name": ev["name"], "date": ev["date"],
+                      "hypothetical": ev["hypothetical"]} for ev in events],
+        "past": [{"slug": p["slug"], "name": p["name"], "date": p["date"], "summary": p["summary"]} for p in past]})
+    pages += [hub_page(events, past, f), home_page(events, f), model_page(f)]
+    ch = champions_page(data)
+    if ch:
+        pages.append(ch)
+    pages += [Page(p, t, d, wrap(b)) for p, (t, d, b) in STATIC_PAGES.items()]
+    n_f = 0
+    for fid, name, prof in profiled or []:
+        nf = next_fight.get(fid)
+        prof.setdefault("seo", {})["summary"] = fighter_summary(prof, nf)
+        if nf:
+            prof["seo"]["next_fight"] = nf
+        pg = fighter_page(fid, prof, nf)
+        if pg:
+            pages.append(pg)
+            n_f += 1
+    _preview_images(out, events, pages)
+    changed = write(out, pages)
+    _write(out.parent / f"{out.name}-indexnow.json", {"urls": changed, "generated_at": db.utcnow_iso()})
+    log.info("SEO: %d pages (%d events, %d past, %d fighters), %d changed today", len(pages), len(events), len(past), n_f,
+             len(changed))
+    return {"pages": len(pages), "changed": len(changed), "next_fight": next_fight}
+
+
+# --------------------------------------------------------------------------- IndexNow
+def ping_indexnow(urls_file: Path) -> int:
+    """Tell IndexNow search engines (Bing - which also feeds ChatGPT search and DuckDuckGo - Yandex, Seznam, Naver)
+    which pages changed in this deploy. Google does not use IndexNow; it reads the sitemap."""
+    import urllib.request
+
+    urls = (_load(urls_file) or {}).get("urls") or []
+    if not urls:
+        log.info("IndexNow: nothing changed")
+        return 0
+    host = SITE_URL().split("://", 1)[1]
+    sent = 0
+    for i in range(0, len(urls), 10000):
+        body = json.dumps({"host": host, "key": INDEXNOW_KEY, "keyLocation": f"{SITE_URL()}/{INDEXNOW_KEY}.txt",
+                           "urlList": urls[i:i + 10000]}).encode()
+        req = urllib.request.Request("https://api.indexnow.org/indexnow", data=body, method="POST",
+                                     headers={"Content-Type": "application/json; charset=utf-8"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            log.info("IndexNow: %d URLs -> HTTP %s", len(urls[i:i + 10000]), resp.status)
+        sent += len(urls[i:i + 10000])
+    return sent
+
+
+if __name__ == "__main__":   # python -m ufcpredictor.seo indexnow site-indexnow.json
+    import sys
+
+    if len(sys.argv) == 3 and sys.argv[1] == "indexnow":
+        print(f"IndexNow: submitted {ping_indexnow(Path(sys.argv[2]))} URLs")
+    else:
+        print("usage: python -m ufcpredictor.seo indexnow <site>-indexnow.json")

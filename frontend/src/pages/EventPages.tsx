@@ -1,0 +1,245 @@
+/**
+ * One page per event (/predictions/<slug>) and per announced fight (/fights/<slug>), plus the About page.
+ *
+ * The headline, intro and FAQ text come from data/pages/... written by ufcpredictor/seo.py, which also prerenders
+ * the same text into each page's HTML for search engines - so what crawlers read and what visitors see match.
+ */
+import { useEffect, useMemo } from "react";
+import { Link, useParams } from "react-router-dom";
+import { api } from "../api/client";
+import { useApi } from "../api/hooks";
+import type { EventPage as EventPageData, FaqItem } from "../api/types";
+import { Card, PageHeader } from "../components/Common";
+import { ErrorPanel } from "../components/ErrorPanel";
+import { BoutRow, pairKey } from "../components/FightPicks";
+import { SkeletonCard } from "../components/States";
+import { date, pct } from "../lib/format";
+import { setPageMeta } from "../lib/pageMeta";
+import { NotFound } from "./NotFound";
+import { Predictor } from "./Predictor";
+
+function Faq({ items }: { items: FaqItem[] }) {
+  if (!items.length) return null;
+  return (
+    <Card title="Frequently asked questions">
+      <div className="faq">
+        {items.map((f) => (
+          <div key={f.q} className="faq-item">
+            <h3>{f.q}</h3>
+            <p>{f.a}</p>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+function OtherEvents({ items }: { items: { slug: string; name: string; date: string | null }[] }) {
+  if (!items.length) return null;
+  return (
+    <Card title="Other upcoming UFC predictions">
+      <ul className="link-list">
+        {items.map((o) => (
+          <li key={o.slug}>
+            <Link to={`/predictions/${o.slug}`}>{o.name}</Link> <span className="muted small">{o.date ? date(o.date) : "date TBD"}</span>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
+function Results({ p }: { p: EventPageData }) {
+  const rows = p.results ?? [];
+  return (
+    <Card title="Model picks vs results" sub="The last pick made before fight night for every bout" flush>
+      <div className="table-scroll">
+        <table className="table">
+          <thead>
+            <tr><th>Fight</th><th>Model pick</th><th>Result</th><th>Pick was</th></tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.fight}>
+                <td>{r.fight}{r.main && <span className="muted tiny"> · main event</span>}</td>
+                <td>{r.pick} <span className="muted small">({pct(r.p_win, 0)}, {r.method})</span></td>
+                <td>{r.actual_winner ? `${r.actual_winner}${r.actual_method ? ` - ${r.actual_method}` : ""}` : "—"}</td>
+                <td>
+                  <span className={`badge ${r.outcome === "correct" ? "badge-good" : r.outcome === "wrong" ? "badge-critical" : "badge-outline"}`}>
+                    {r.outcome}{r.outcome === "correct" && r.method_hit ? " + method" : ""}
+                  </span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  );
+}
+
+export function EventPage() {
+  const { slug = "" } = useParams();
+  const st = useApi((s) => api.eventPage(slug, s), [slug]);
+  const p = st.data;
+  useEffect(() => {
+    if (p) setPageMeta(p.title, p.intro.length > 158 ? `${p.intro.slice(0, 155).replace(/\s+\S*$/, "")}...` : p.intro);
+  }, [p]);
+  const links = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const f of p?.fights ?? []) out[pairKey(f.fighter1_id, f.fighter2_id)] = f.slug;
+    return out;
+  }, [p]);
+  if (st.loading && !p) return <SkeletonCard height={300} />;
+  if (st.error?.type === "NotInSnapshot") return <NotFound />;
+  if (st.error || !p) return st.error ? <ErrorPanel error={st.error} onRetry={st.reload} /> : null;
+  const header = (
+    <PageHeader title={p.h1}>
+      {p.intro}
+    </PageHeader>
+  );
+  const crumbs = (
+    <nav className="crumbs small" aria-label="Breadcrumb">
+      <Link to="/predictions">UFC predictions</Link> › <span>{p.short_name}</span>
+    </nav>
+  );
+  if (p.status === "past") {
+    return (
+      <>
+        {crumbs}
+        {header}
+        <div className="stack">
+          <Results p={p} />
+          <Faq items={p.faq} />
+          <p className="small"><Link to="/predictions">Upcoming UFC predictions</Link> · <Link to="/model">Model accuracy & live record</Link></p>
+        </div>
+      </>
+    );
+  }
+  return (
+    <>
+      {crumbs}
+      <Predictor key={slug} eventName={p.name} slug={slug} header={header} fightLinks={links}
+        focus={window.location.hash === "#fight-picks"} />
+      <div className="stack" style={{ marginTop: 16 }}>
+        <Faq items={p.faq} />
+        <OtherEvents items={p.others ?? []} />
+      </div>
+    </>
+  );
+}
+
+export function FightPage() {
+  const { slug = "" } = useParams();
+  const st = useApi((s) => api.fightPage(slug, s), [slug]);
+  const p = st.data;
+  useEffect(() => {
+    if (p) setPageMeta(p.title, p.description);
+  }, [p]);
+  if (st.loading && !p) return <SkeletonCard height={300} />;
+  if (st.error?.type === "NotInSnapshot") return <NotFound />;
+  if (st.error || !p) return st.error ? <ErrorPanel error={st.error} onRetry={st.reload} /> : null;
+  const b = p.bout;
+  const sim = `/simulator?a=${encodeURIComponent(b.fighter1.fighter_id ?? "")}&b=${encodeURIComponent(b.fighter2.fighter_id ?? "")}` +
+    `&r=${b.scheduled_rounds >= 5 ? 5 : 3}`;
+  return (
+    <>
+      <nav className="crumbs small" aria-label="Breadcrumb">
+        <Link to="/predictions">UFC predictions</Link> › <Link to={p.event.path}>{p.event.short_name}</Link> ›{" "}
+        <span>{b.fighter1.name} vs. {b.fighter2.name}</span>
+      </nav>
+      <PageHeader title={p.h1}>{p.intro}</PageHeader>
+      <div className="stack">
+        <Card title="Fight prediction" sub={`${p.event.name} · ${p.event.date ? date(p.event.date) : "date TBD"} · just a prediction, not betting advice`}>
+          <div className="pick-list">
+            <BoutRow b={b} defaultOpen />
+          </div>
+        </Card>
+        <Faq items={p.faq} />
+        <Card title="More">
+          <ul className="link-list">
+            <li><Link to={p.event.path}>All {p.event.short_name} predictions</Link></li>
+            {b.fighter1.fighter_id && <li><Link to={`/fighters/${b.fighter1.fighter_id}`}>{b.fighter1.name} stats & record</Link></li>}
+            {b.fighter2.fighter_id && <li><Link to={`/fighters/${b.fighter2.fighter_id}`}>{b.fighter2.name} stats & record</Link></li>}
+            <li><Link to={sim}>Run this fight in the Fight Simulator</Link></li>
+          </ul>
+        </Card>
+      </div>
+    </>
+  );
+}
+
+export function About() {
+  useEffect(() => {
+    setPageMeta("About MMA Predictor: How the UFC Predictions Are Made | MMA Predictor",
+      "Who runs MMA Predictor, how its UFC models work, where the data comes from, and how every pick is logged before fight night and scored afterwards.");
+  }, []);
+  return (
+    <>
+      <PageHeader title="About MMA Predictor">
+        A free, independent hobby project that forecasts UFC events with statistical models. Not affiliated with the UFC.
+      </PageHeader>
+      <Card>
+        <div className="legal">
+          <section className="legal-section">
+            <h2>What it does</h2>
+            <p>
+              MMA Predictor forecasts who will headline upcoming UFC events (often before the main event is announced), picks the winner,
+              method and round of every announced fight, estimates each fighter's chances of becoming a champion, and lets you simulate
+              a fight between any two fighters as they were in any year. Everything is rebuilt automatically every day from public data.
+            </p>
+          </section>
+          <section className="legal-section">
+            <h2>How the predictions are made</h2>
+            <p>
+              Fight picks come from a gradient-boosted decision-tree model blended with a logistic regression. It is trained on every UFC
+              fight using only information available before each fight - career striking and grappling stats, Elo ratings, age, reach,
+              activity, record before the UFC, home crowd and more - and tested on thousands of past fights it never saw. Headliner
+              forecasts rank every plausible pairing for an event using rankings, recent results, booking patterns and media coverage.
+              The full details are on the <Link to="/model">Model Performance</Link> page.
+            </p>
+          </section>
+          <section className="legal-section">
+            <h2>An honest track record</h2>
+            <p>
+              Every fight pick is logged before fight night and scored automatically afterwards, and misses stay on the record - see each
+              past event's "predictions vs results" page and the live record on <Link to="/model">Model Performance</Link>. The model is
+              often wrong: MMA is unpredictable, and these are estimates for information and entertainment, not betting advice.
+            </p>
+          </section>
+          <section className="legal-section">
+            <h2>Data</h2>
+            <p>UFCStats, ESPN, Wikipedia and the World Bank - see <Link to="/sources">Data Sources</Link>.</p>
+          </section>
+          <section className="legal-section">
+            <h2>Contact</h2>
+            <p>Questions, corrections or ideas: use the contact link at the bottom of every page.</p>
+          </section>
+        </div>
+      </Card>
+    </>
+  );
+}
+
+/** Hub of past "predictions vs results" pages (shown on /predictions). */
+export function PastPredictions() {
+  const st = useApi((s) => api.eventPages(s), []);
+  const past = st.data?.past ?? [];
+  if (!past.length) return null;
+  return (
+    <Card title="Past predictions vs results">
+      <ul className="link-list">
+        {past.slice(0, 12).map((p) => (
+          <li key={p.slug}>
+            <Link to={`/predictions/${p.slug}`}>{p.name}</Link>{" "}
+            <span className="muted small">
+              {p.date ? date(p.date) : ""}
+              {p.summary.scored ? ` · ${p.summary.winner_hits}/${p.summary.scored} winners` : " · results pending"}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+

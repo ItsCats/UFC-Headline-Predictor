@@ -2,7 +2,7 @@
 import { useEffect, useMemo } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { api } from "../api/client";
+import { api, isStaticMode } from "../api/client";
 import { useApi } from "../api/hooks";
 import type { FighterDetail, FighterFight } from "../api/types";
 import { Badge, RankBadge, ResultBadge, RosterBadge } from "../components/Badges";
@@ -238,11 +238,11 @@ export function FighterProfile() {
   const st = useApi((s) => api.fighter(id, s), [id]);
   const fs = st.data?.summary;
   useEffect(() => {
-    if (!fs) return;
+    if (!fs || isStaticMode()) return;   // the online site's page HTML already carries this (seo.py)
     const bio = st.data?.bio;
     setJsonLd({
-      "@type": "ProfilePage",
-      mainEntity: {
+      "@type": "WebPage",
+      about: {
         "@type": "Person", name: fs.name, ...(bio?.nickname ? { alternateName: bio.nickname } : {}),
         jobTitle: "Mixed martial artist",
         ...(fs.nationality ? { nationality: { "@type": "Country", name: fs.nationality } } : {}),
@@ -253,7 +253,9 @@ export function FighterProfile() {
     });
     return () => setJsonLd(null);
   }, [fs, st.data?.bio]);
-  usePageMeta(fs ? `${fs.name} - UFC stats, record & Elo` : null,
+  const seoSummary = st.data?.seo?.summary;
+  usePageMeta(fs ? `${fs.name}: UFC Record, Stats & Next Fight` : null,
+    seoSummary ? (seoSummary.length > 158 ? `${seoSummary.slice(0, 155).replace(/\s+\S*$/, "")}...` : seoSummary) :
     fs ? `${fs.name}: UFC record ${fs.ufc_record ?? ""}${fs.division ? `, ${fs.division}` : ""}. Career striking and grappling stats, Elo rating history, fight history and headliner chances.` : undefined);
 
   if (st.error) {
@@ -312,6 +314,18 @@ export function FighterProfile() {
 
       <div className="stack">
         <Warnings items={d.warnings} />
+        {(d.seo?.summary || d.seo?.next_fight) && (
+          <div className="card fighter-summary">
+            {d.seo?.summary && <p style={{ margin: 0 }}>{d.seo.summary}</p>}
+            {d.seo?.next_fight && (
+              <p className="small" style={{ margin: "8px 0 0" }}>
+                <strong>Next fight:</strong> <Link to={d.seo.next_fight.fight_path}>{f.name} vs. {d.seo.next_fight.opponent} prediction</Link>
+                {" · "}<Link to={d.seo.next_fight.event_path}>{d.seo.next_fight.event}</Link>
+                {d.seo.next_fight.date ? ` · ${date(d.seo.next_fight.date)}` : ""}
+              </p>
+            )}
+          </div>
+        )}
         <div className="grid grid-4">
           <StatTile label="UFC record" value={<span style={{ fontSize: 22 }}>{f.ufc_record}</span>} note={f.win_streak > 0 ? `${f.win_streak}-fight win streak` : f.loss_streak > 0 ? `${f.loss_streak}-fight losing streak` : "No active streak"} />
           <StatTile label="Elo" value={num(f.elo)} note={f.elo_rank_division !== null ? `#${f.elo_rank_division} by Elo in division` : "—"} />

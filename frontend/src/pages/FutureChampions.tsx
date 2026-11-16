@@ -591,7 +591,7 @@ export function FutureChampions() {
 
   return (
     <>
-      <PageHeader title="Future Champions">
+      <PageHeader title="Future UFC champions">
         Who will win a UFC title in the next 10 years - and when. Statistical forecasts learned from every UFC fighter's path since 2002.
       </PageHeader>
       {st.error && <ErrorPanel error={st.error} onRetry={st.reload} title="Could not load the champion forecast" />}

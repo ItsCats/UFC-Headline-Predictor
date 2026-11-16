@@ -151,3 +151,10 @@ jobs:
           fi
           npx --yes netlify-cli@17.38.1 deploy --prod --dir site --site "$NETLIFY_SITE_ID" --auth "$NETLIFY_AUTH_TOKEN" \
             --message "Automated update ${{ github.run_id }}"
+
+      - name: Tell Bing / IndexNow which pages changed (Google reads the sitemap)
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+        run: |
+          if [ -z "$NETLIFY_AUTH_TOKEN" ] || [ ! -f site-indexnow.json ]; then exit 0; fi
+          python -m ufcpredictor.seo indexnow site-indexnow.json || echo "::warning::IndexNow ping failed (pages are still in the sitemap)"

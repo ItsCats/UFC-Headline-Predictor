@@ -6,6 +6,7 @@ import { Layout } from "./components/Layout";
 import { ThemeProvider } from "./lib/theme";
 import { Dashboard } from "./pages/Dashboard";
 import { Predictor } from "./pages/Predictor";
+import { About, EventPage, FightPage } from "./pages/EventPages";
 import { Simulator } from "./pages/Simulator";
 import { PrivacyPolicy, TermsOfService } from "./pages/Legal";
 import { FutureChampions } from "./pages/FutureChampions";
@@ -31,6 +32,10 @@ export function App() {
           <Routes>
             <Route path="/" element={<Dashboard />} />
             <Route path="/predict" element={<Predictor />} />
+            <Route path="/predictions" element={<Predictor />} />
+            <Route path="/predictions/:slug" element={<EventPage />} />
+            <Route path="/fights/:slug" element={<FightPage />} />
+            <Route path="/about" element={<About />} />
             <Route path="/simulator" element={<Simulator />} />
             <Route path="/privacy" element={<PrivacyPolicy />} />
             <Route path="/terms" element={<TermsOfService />} />
