@@ -474,7 +474,15 @@ def past_event_pages(data: Path, f: dict, upcoming_slugs: set[str]) -> tuple[lis
             intro = (f"{name} took place on {nice_date(d)}. Results are scored automatically once they are published - "
                      f"below are the model's final picks made before fight night.")
         res_rows, table = [], []
+        id_names = {x["fighter_id"]: x["name"] for x in db.query(
+            "SELECT fighter_id, name FROM fighters WHERE fighter_id IN (%s)" % ",".join("?" * (2 * len(rs))),
+            tuple(v for r in rs for v in (r["fighter1_id"], r["fighter2_id"])))}
         for r in rs:
+            # names from the ids (the logged text can be crossed for late replacements; scoring uses the ids)
+            r = dict(r)
+            for k in ("1", "2"):
+                r[f"fighter{k}_name"] = id_names.get(r[f"fighter{k}_id"]) or r[f"fighter{k}_name"]
+            r["winner_name"] = id_names.get(r["winner_id"]) or r["winner_name"]
             names = {r["fighter1_id"]: r["fighter1_name"], r["fighter2_id"]: r["fighter2_name"]}
             actual = names.get(r["actual_winner_id"]) if r["actual_winner_id"] else None
             outcome = (("draw / no contest" if r["actual_method"] else "cancelled or changed")

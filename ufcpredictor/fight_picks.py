@@ -1412,6 +1412,9 @@ def predict_card(event: dict) -> dict[str, Any]:
         rounds.append(rd)
         ctx_rows.append(_context(r["weight_class"], rd, title, float("Women" in (r["weight_class"] or "")),
                                  event.get("city"), event.get("event_type"), when, event.get("country")))
+    db_names = {r["fighter_id"]: r["name"] for r in db.query(
+        "SELECT fighter_id, name FROM fighters WHERE fighter_id IN (%s)" % ",".join("?" * len(ids_a + ids_b)),
+        tuple(ids_a + ids_b))} if ids_a else {}
     X = pair_matrix(A, B, ctx_rows)
     P = model.outcome_proba(X)
     R_ko = model.round_proba(X, 0.0, np.array(rounds))
@@ -1446,8 +1449,10 @@ def predict_card(event: dict) -> dict[str, Any]:
                 return None
             txt = f"{pr['wins']}-{pr['losses']}" + (f"-{pr['draws']}" if pr["draws"] else "")
             return {"record": txt, "finishes": int(pr["ko_wins"] + pr["sub_wins"])}
-        name_a = ctx.names.get(r["fighter1_id"], r["fighter1_name"]) if r["fighter1_id"] else r["fighter1_name"]
-        name_b = ctx.names.get(r["fighter2_id"], r["fighter2_name"]) if r["fighter2_id"] else r["fighter2_name"]
+        # the name always comes from the fighter id the prediction used (a card row's text can disagree with its
+        # resolved ids, e.g. a late replacement where the source listed the names in the other order)
+        name_a = (ctx.names.get(r["fighter1_id"]) or db_names.get(r["fighter1_id"]) or r["fighter1_name"]) if r["fighter1_id"] else r["fighter1_name"]
+        name_b = (ctx.names.get(r["fighter2_id"]) or db_names.get(r["fighter2_id"]) or r["fighter2_name"]) if r["fighter2_id"] else r["fighter2_name"]
         bouts.append({
             "bout_order": r["bout_order"], "is_main_event": bool(r["is_main_event"]), "weight_class": r["weight_class"],
             "scheduled_rounds": int(rounds[i]), "title_fight": bool(ctx_rows[i]["title"]),
