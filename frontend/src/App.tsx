@@ -1,21 +1,29 @@
 /** Route table. BrowserRouter is used because FastAPI serves index.html for unknown non-/api paths. */
-import type { ReactNode } from "react";
+import { Suspense, lazy, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Layout } from "./components/Layout";
+import { SkeletonCard } from "./components/States";
 import { ThemeProvider } from "./lib/theme";
 import { Dashboard } from "./pages/Dashboard";
-import { Predictor } from "./pages/Predictor";
-import { About, EventPage, FightPage } from "./pages/EventPages";
-import { Simulator } from "./pages/Simulator";
-import { PrivacyPolicy, TermsOfService } from "./pages/Legal";
-import { FutureChampions } from "./pages/FutureChampions";
-import { Fighters } from "./pages/Fighters";
-import { FighterProfile } from "./pages/FighterProfile";
-import { Insights } from "./pages/Insights";
-import { ModelPerformance } from "./pages/ModelPerformance";
-import { DataSources } from "./pages/DataSources";
 import { NotFound } from "./pages/NotFound";
+
+// every page but the dashboard loads on demand, so a visitor downloads only the code of the page they open
+const page = <K extends string>(load: () => Promise<Record<K, () => JSX.Element | null>>, name: K) =>
+  lazy(() => load().then((m) => ({ default: m[name] })));
+const Predictor = page(() => import("./pages/Predictor"), "Predictor");
+const EventPage = page(() => import("./pages/EventPages"), "EventPage");
+const FightPage = page(() => import("./pages/EventPages"), "FightPage");
+const About = page(() => import("./pages/EventPages"), "About");
+const Simulator = page(() => import("./pages/Simulator"), "Simulator");
+const PrivacyPolicy = page(() => import("./pages/Legal"), "PrivacyPolicy");
+const TermsOfService = page(() => import("./pages/Legal"), "TermsOfService");
+const FutureChampions = page(() => import("./pages/FutureChampions"), "FutureChampions");
+const Fighters = page(() => import("./pages/Fighters"), "Fighters");
+const FighterProfile = page(() => import("./pages/FighterProfile"), "FighterProfile");
+const Insights = page(() => import("./pages/Insights"), "Insights");
+const ModelPerformance = page(() => import("./pages/ModelPerformance"), "ModelPerformance");
+const DataSources = page(() => import("./pages/DataSources"), "DataSources");
 
 /** Resets the error boundary whenever the route changes. */
 function Guarded({ children }: { children: ReactNode }) {
@@ -29,6 +37,7 @@ export function App() {
       <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <Layout>
           <Guarded>
+          <Suspense fallback={<SkeletonCard height={320} />}>
           <Routes>
             <Route path="/" element={<Dashboard />} />
             <Route path="/predict" element={<Predictor />} />
@@ -49,6 +58,7 @@ export function App() {
             <Route path="/data" element={<Navigate to="/sources" replace />} />
             <Route path="*" element={<NotFound />} />
           </Routes>
+          </Suspense>
           </Guarded>
         </Layout>
       </BrowserRouter>

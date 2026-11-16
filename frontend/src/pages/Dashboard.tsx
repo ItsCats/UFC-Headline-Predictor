@@ -1,4 +1,5 @@
 /** Dashboard: upcoming events with the model's top pick, champions, model/backtest summary, data freshness. */
+import { Suspense, lazy } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import { useApi } from "../api/hooks";
@@ -10,7 +11,9 @@ import { IconBelt, IconRefresh, IconTarget } from "../components/Icons";
 import { ErrorPanel } from "../components/ErrorPanel";
 import { EmptyState, SkeletonCard, Warnings } from "../components/States";
 import { date, dateTime, daysUntil, fixed, pct, prob, relative } from "../lib/format";
-import { FutureChampionsTeaser } from "./FutureChampions";
+
+// loads after the dashboard itself (the Future Champions module brings the chart library)
+const FutureChampionsTeaser = lazy(() => import("./FutureChampions").then((m) => ({ default: m.FutureChampionsTeaser })));
 
 function DateBlock({ d }: { d: string | null }) {
   if (!d) {
@@ -316,7 +319,7 @@ export function Dashboard() {
             <Champions champions={d.champions} />
           </Card>
 
-          <FutureChampionsTeaser />
+          <Suspense fallback={null}><FutureChampionsTeaser /></Suspense>
         </div>
       )}
       {st.loading && d && <div className="sr-only" aria-live="polite">Refreshing…</div>}

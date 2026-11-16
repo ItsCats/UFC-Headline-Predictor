@@ -3,14 +3,12 @@
  * hypothetical events), POST /api/predict, and show the ranked matchups with explanations.
  * Probabilities are rendered exactly as returned - never re-normalised on the client.
  */
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api, findPrecomputed, isStaticMode, toApiError, type ApiError } from "../api/client";
 import { useApi, useDebounced } from "../api/hooks";
-import type { FighterProbability, FighterSummary, Matchup, PredictionIndexEntry, PredictionResult, PredictRequest } from "../api/types";
+import type { FighterSummary, Matchup, PredictionIndexEntry, PredictionResult, PredictRequest } from "../api/types";
 import { Badge, EventTypeBadge, RankBadge } from "../components/Badges";
-import { useAxisProps } from "../components/charts";
 import { Card, FighterLink, PageHeader } from "../components/Common";
 import { DataTable } from "../components/DataTable";
 import { ErrorPanel } from "../components/ErrorPanel";
@@ -21,7 +19,6 @@ import { IconAlert, IconChevron, IconInfo, IconTarget } from "../components/Icon
 import { ImpactBar, ProbBar } from "../components/ProbBar";
 import { EmptyState, SkeletonCard, Warnings } from "../components/States";
 import { date, dateTime, daysUntil, num, pct, prob, probRange, rankLabel } from "../lib/format";
-import { useChartColors } from "../lib/theme";
 
 const EVENT_TYPES = [
   { value: "", label: "Auto-detect" },
@@ -515,73 +512,6 @@ function MatchupTable({ r }: { r: PredictionResult }) {
   );
 }
 
-function FighterChart({ fighters }: { fighters: FighterProbability[] }) {
-  const c = useChartColors();
-  const axis = useAxisProps();
-  const data = fighters.slice(0, 14).map((f) => ({
-    name: f.fighter.name,
-    probability: f.probability,
-    opponents: f.most_likely_opponents,
-    id: f.fighter.fighter_id,
-  }));
-  if (data.length === 0) return <EmptyState title="No fighter probabilities" />;
-  const narrow = typeof window !== "undefined" && window.innerWidth < 520;
-  return (
-    <div className="stack" style={{ gap: 12 }}>
-      <div className="chart-box" style={{ height: data.length * 30 + 40 }}>
-        <ResponsiveContainer>
-          <BarChart data={data} layout="vertical" margin={{ top: 4, right: 16, left: 4, bottom: 4 }} barCategoryGap={6}>
-            <CartesianGrid horizontal={false} stroke={c.grid} />
-            <XAxis type="number" domain={[0, (max: number) => Math.min(1, Math.max(0.05, Math.ceil(max * 10) / 10))]} tickFormatter={(v: number) => pct(v, 0)} {...axis} />
-            <YAxis type="category" dataKey="name" width={narrow ? 104 : 150} {...axis} tick={{ ...axis.tick, fill: c.text }} interval={0} />
-            <Tooltip
-              cursor={{ fill: c.grid, opacity: 0.5 }}
-              content={({ active, payload }) => {
-                if (!active || !payload?.length) return null;
-                const row = payload[0].payload as (typeof data)[number];
-                return (
-                  <div className="chart-tooltip">
-                    <div className="t-title">{row.name}</div>
-                    <div className="t-row"><span>P(headlines)</span><span>{prob(row.probability)}</span></div>
-                    {row.opponents.length > 0 && (
-                      <>
-                        <div className="tiny muted mt-8">Most likely opponents</div>
-                        {row.opponents.slice(0, 4).map((o) => (
-                          <div className="t-row" key={o.name}><span>{o.name}</span><span>{prob(o.probability)}</span></div>
-                        ))}
-                      </>
-                    )}
-                  </div>
-                );
-              }}
-            />
-            <Bar dataKey="probability" name="P(headlines)" fill={c.series[0]} radius={[0, 4, 4, 0]} maxBarSize={18} />
-          </BarChart>
-        </ResponsiveContainer>
-      </div>
-      <DataTable
-        compact
-        caption="Fighter headline probabilities"
-        rows={fighters}
-        rowKey={(f) => f.fighter.fighter_id}
-        columns={[
-          { key: "name", header: "Fighter", render: (f) => <FighterLink id={f.fighter.fighter_id} name={f.fighter.name} />, sortValue: (f) => f.fighter.name },
-          { key: "p", header: "P(headlines)", numeric: true, render: (f) => prob(f.probability), sortValue: (f) => f.probability },
-          {
-            key: "opp",
-            header: "Most likely opponents",
-            render: (f) => (
-              <span className="small secondary">
-                {f.most_likely_opponents.slice(0, 3).map((o) => `${o.name} (${prob(o.probability)})`).join(", ") || "—"}
-              </span>
-            ),
-          },
-        ]}
-        maxHeight={320}
-      />
-    </div>
-  );
-}
 
 function History() {
   const h = useApi((s) => api.predictionHistory(s), []);
@@ -658,6 +588,9 @@ function NotPrecomputed({ error, onPick }: { error: ApiError; onPick: (name: str
     </div>
   );
 }
+
+// the chart library is large: load it only when a prediction is shown
+const FighterChart = lazy(() => import("./predictor/FighterChart").then((m) => ({ default: m.FighterChart })));
 
 // ------------------------------------------------------------------------------------------------ page
 
@@ -797,7 +730,9 @@ export function Predictor({ eventName, slug, header, fightLinks, focus }: {
               <MatchupTable r={result} />
             </Card>
             <Card title="Fighter headline probability" sub="P(fighter is in the main event), summed over pairings">
-              <FighterChart fighters={result.fighters} />
+              <Suspense fallback={<SkeletonCard height={200} />}>
+                <FighterChart fighters={result.fighters} />
+              </Suspense>
             </Card>
           </div>
         )}
