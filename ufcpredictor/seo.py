@@ -724,6 +724,31 @@ def hub_page(events: list[dict], past: list[dict], f: dict) -> Page:
                 [breadcrumbs(("UFC Predictions", "/predictions"))])
 
 
+def fights_html(events: list[dict], max_events: int = 4) -> str:
+    """Direct links to the fight pages of the next cards (one click from the homepage)."""
+    blocks = []
+    for ev in [x for x in events if x.get("fight_data")][:max_events]:
+        lis = "".join(f'<li><a href="/fights/{fd["slug"]}">{e(fd["bout"]["fighter1"]["name"])} vs. '
+                      f'{e(fd["bout"]["fighter2"]["name"])} prediction</a></li>' for fd in ev["fight_data"])
+        blocks.append(f"<h3>{e(ev['name'])}</h3><ul>{lis}</ul>")
+    return ("<h2>Fight predictions</h2>" + "".join(blocks)) if blocks else ""
+
+
+def fighters_hub(data: Path) -> str:
+    """Links to every fighter on the current roster, by division (the hub of the fighter pages)."""
+    active = (_load(data / "fighters" / "index.json") or {}).get("fighters") or []
+    by_div: dict[str, list[dict]] = {}
+    for x in active:
+        by_div.setdefault(x.get("division") or "Other", []).append(x)
+    out = []
+    for div in sorted(by_div):
+        xs = sorted(by_div[div], key=lambda x: (x.get("rank") is None, x.get("rank") or 99, x.get("name") or ""))
+        out.append(f"<h2>{e(div)}</h2><ul>" + "".join(
+            f'<li><a href="{fighter_path(x["fighter_id"])}">{e(x["name"])}</a>'
+            f'{" (" + e(x["ufc_record"]) + ")" if x.get("ufc_record") else ""}</li>' for x in xs if x.get("name")) + "</ul>")
+    return "".join(out)
+
+
 def home_page(events: list[dict], f: dict) -> Page:
     items = "".join(f'<li><a href="/predictions/{ev["slug"]}">{e(ev["name"])}</a> ({e(nice_date(ev["date"], False))}): '
                     f'{e((ev.get("page_data") or {}).get("intro", ""))}</li>' for ev in events)
@@ -732,6 +757,7 @@ def home_page(events: list[dict], f: dict) -> Page:
             "headline upcoming cards before the main event is announced, winner / method / round picks for every fight, "
             "each fighter's chances of becoming a UFC champion, and a fight simulator for any two fighters from any year. "
             f"{e(accuracy_sentence(f))}</p><h2>Upcoming UFC events</h2><ul>{items}</ul>"
+            + fights_html(events) +
             '<h2>Explore</h2><ul><li><a href="/simulator">UFC fight simulator - any two fighters, any year</a></li>'
             '<li><a href="/champions">Next UFC champions - title chances by division</a></li>'
             '<li><a href="/fighters">UFC fighter stats and records</a></li><li><a href="/insights">UFC statistics and charts</a></li>'
@@ -997,6 +1023,10 @@ def write(out: Path, pages: list[Page]) -> list[str]:
     from xml.sax.saxutils import escape
 
     base = (out / "index.html").read_text(encoding="utf-8")
+    # a template that was already turned into a page (a second build into the same folder): back to the bare app shell
+    base = re.sub(r'<div id="root">.*</div>(\s*<noscript)', r'<div id="root"></div>\1', base, count=1, flags=re.S)
+    base = re.sub(r'\s*<script type="application/ld\+json">.*?</script>', "", base, flags=re.S)
+    base = re.sub(r'\s*<meta name="robots" content="noindex" />', "", base)
     for pg in pages:
         p = out / pg.file()
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -1004,11 +1034,20 @@ def write(out: Path, pages: list[Page]) -> list[str]:
     lm = _lastmods(pages)
     today = date.today().isoformat()
     urls = [pg for pg in pages if pg.sitemap and pg.index]
-    body = "".join(f"  <url><loc>{escape(SITE_URL() + ('/' if pg.path == '/' else pg.path))}</loc>"
-                   f"<lastmod>{lm[pg.path]}</lastmod></url>\n" for pg in urls)
+    # a sitemap index with two parts, so Search Console reports indexing for each group separately
+    groups = {"sitemap-main.xml": [pg for pg in urls if not pg.path.startswith("/fighters/")],
+              "sitemap-fighters.xml": [pg for pg in urls if pg.path.startswith("/fighters/")]}
+    for fname, grp in groups.items():
+        body = "".join(f"  <url><loc>{escape(SITE_URL() + ('/' if pg.path == '/' else pg.path))}</loc>"
+                       f"<lastmod>{lm[pg.path]}</lastmod></url>\n" for pg in grp)
+        (out / fname).write_text('<?xml version="1.0" encoding="UTF-8"?>\n'
+                                 '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+                                 f"{body}</urlset>\n", encoding="utf-8")
+    idx = "".join(f"  <sitemap><loc>{SITE_URL()}/{fname}</loc><lastmod>{max((lm[pg.path] for pg in grp), default=today)}"
+                  f"</lastmod></sitemap>\n" for fname, grp in groups.items() if grp)
     (out / "sitemap.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n'
-                                     '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
-                                     f"{body}</urlset>\n", encoding="utf-8")
+                                     '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+                                     f"{idx}</sitemapindex>\n", encoding="utf-8")
     (out / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {SITE_URL()}/sitemap.xml\n",
                                     encoding="utf-8")
     (out / f"{INDEXNOW_KEY}.txt").write_text(INDEXNOW_KEY, encoding="utf-8")
@@ -1098,6 +1137,8 @@ def build(out: Path, profiled: list[tuple[str, str, dict]] | None = None) -> dic
     _write(pd_dir / "dream" / "index.json", {"fights": [{"slug": x["slug"], "label": x["label"], "summary": x["summary"]}
                                                        for x in dreams]})
     for p, (t, d, b) in STATIC_PAGES.items():
+        if p == "/fighters":
+            b += fighters_hub(data)
         if p == "/simulator" and dreams:
             b += "<h2>Dream fights</h2><ul>" + "".join(f'<li><a href="{x["path"]}">{e(x["label"])}</a></li>' for x in dreams) + "</ul>"
         pages.append(Page(p, t, d, wrap(b)))

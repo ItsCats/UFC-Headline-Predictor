@@ -80,8 +80,12 @@ def test_build_pages_shells_sitemap(tmp_db, tmp_path):
     # fighter: summary + next fight; long-gone fighters are noindex and out of the sitemap
     assert "Next fight: vs. Charles Oliveira" in prof["seo"]["summary"]
     assert '<meta name="robots" content="noindex"' in (out / "fighters" / "old-timer.html").read_text()
-    sm = (out / "sitemap.xml").read_text()
-    assert "/fighters/diego-lopes</loc>" in sm and "/fighters/old-timer</loc>" not in sm
+    idx = (out / "sitemap.xml").read_text()
+    assert "<sitemapindex" in idx and "sitemap-main.xml" in idx and "sitemap-fighters.xml" in idx
+    sm = (out / "sitemap-fighters.xml").read_text() + (out / "sitemap-main.xml").read_text()
+    assert "/fighters/diego-lopes</loc>" in (out / "sitemap-fighters.xml").read_text() and "/fighters/old-timer</loc>" not in sm
+    assert "/predictions/ufc-335</loc>" in (out / "sitemap-main.xml").read_text()
+    assert 'href="/fights/charles-oliveira-vs-diego-lopes-ufc-335"' in (out / "index.html").read_text()
     assert prof["seo"]["path"] == "/fighters/diego-lopes"
     assert 'href="/fighters/diego-lopes"' in (out / "fights" / "charles-oliveira-vs-diego-lopes-ufc-335.html").read_text()
     assert json.loads((out / "data" / "fighters" / "slugs.json").read_text())["diego-lopes"] == "lop"
@@ -100,7 +104,7 @@ def test_lastmod_only_changes_with_content(tmp_db, tmp_path):
     with db.session() as conn:
         conn.execute("UPDATE seo_pages SET lastmod='2000-01-01'")
     seo.build(out, [])   # same content: the old date is kept
-    assert "<lastmod>2000-01-01</lastmod>" in (out / "sitemap.xml").read_text()
+    assert "<lastmod>2000-01-01</lastmod>" in (out / "sitemap-main.xml").read_text()
     assert json.loads((tmp_path / "site-indexnow.json").read_text())["urls"] == []
 
 
