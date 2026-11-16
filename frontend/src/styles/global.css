@@ -2648,4 +2648,172 @@ details.disclosure.card > summary {
   white-space: pre-wrap;
   word-break: break-all;
   user-select: all;
+/* ---- pick game ---- */
+.pg-season {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--accent);
+  background: var(--surface-2);
+  font-size: 14px;
+}
+.pg-season-lbl {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+  margin-right: 4px;
+}
+.pg-season strong { font-variant-numeric: tabular-nums; }
+.pg-friend-note {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--rule);
+  background: var(--surface-2);
+}
+.pg-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.pg-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-weight: 700;
+}
+.pg-toggle input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
+.pg-score {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 28px;
+  padding: 4px 0 12px;
+}
+.pg-score-item { display: flex; flex-direction: column; }
+.pg-score-num {
+  font-family: var(--font-display);
+  font-size: 34px;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+.pg-score-item.you .pg-score-num { color: var(--accent-text); }
+.pg-score-lbl {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+.pg-score-note { flex-basis: 100%; }
+.pg-list { display: flex; flex-direction: column; }
+.pg-fight {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 0;
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+.pg-fight.unscored { opacity: 0.6; }
+.pg-meta {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+.pg-title { font-weight: 800; }
+.pg-sides {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+.pg-side {
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface-1);
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: 700;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.pg-side.right { text-align: right; }
+.pg-side:hover:not(:disabled) { border-color: var(--text-primary); }
+.pg-side[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.pg-side:disabled { cursor: not-allowed; opacity: 0.7; }
+.pg-side:focus-visible,
+.pg-toggle input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.pg-methods { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; }
+.pg-opt { font-style: italic; }
+.pg-calls { display: flex; flex-direction: column; gap: 4px; }
+.pg-call {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 13.5px;
+  min-width: 0;
+}
+.pg-tag {
+  display: inline-block;
+  min-width: 52px;
+  text-align: center;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: var(--neutral-soft);
+  color: var(--text-secondary);
+}
+.pg-tag.you { background: var(--accent-soft); color: var(--accent-text); }
+.pg-tag.model { background: var(--text-primary); color: var(--bg); }
+.pg-tick { font-weight: 800; width: 1em; text-align: center; }
+.pg-tick.ok { color: var(--good-text); }
+.pg-tick.bad { color: var(--critical-text); }
+.pg-tick.none { color: var(--text-muted); }
+.pg-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.pg-share-url {
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+  padding: 7px 10px;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+}
+.pg-foot { margin: 12px 0 0; }
+@media (max-width: 480px) {
+  .pg-side { font-size: 13px; padding: 8px 10px; }
+  .pg-methods .segmented button { padding: 6px 8px; }
+  .pg-score-num { font-size: 30px; }
 }
