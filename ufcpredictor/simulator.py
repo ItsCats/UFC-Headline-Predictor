@@ -192,3 +192,68 @@ def simulate(fighter_a: dict, snap_a: dict, fighter_b: dict, snap_b: dict, divis
     p = m.outcome_proba(X)[0]
     return {"p": [float(v) for v in p], "r_ko": [float(v) for v in m.round_proba(X, 0.0, np.array([rounds]))[0]],
             "r_sub": [float(v) for v in m.round_proba(X, 1.0, np.array([rounds]))[0]]}
+
+
+# --------------------------------------------------------------------------- curated dream fights
+# (fighter A, year, fighter B, year, weight class) - famous "who would win?" match-ups that never happened, each
+# fighter as they were at the end of that year. Every one is a 5-round fight at the UFC Apex.
+DREAM_FIGHTS = [
+    ("Conor McGregor", 2016, "Max Holloway", 2025, "Lightweight"),
+    ("Khabib Nurmagomedov", 2020, "Islam Makhachev", 2024, "Lightweight"),
+    ("Khabib Nurmagomedov", 2020, "Ilia Topuria", 2025, "Lightweight"),
+    ("Conor McGregor", 2016, "Islam Makhachev", 2023, "Lightweight"),
+    ("Jon Jones", 2015, "Alex Pereira", 2024, "Light Heavyweight"),
+    ("Chuck Liddell", 2006, "Alex Pereira", 2024, "Light Heavyweight"),
+    ("Anderson Silva", 2010, "Israel Adesanya", 2019, "Middleweight"),
+    ("Anderson Silva", 2008, "Khamzat Chimaev", 2025, "Middleweight"),
+    ("Georges St-Pierre", 2011, "Kamaru Usman", 2020, "Welterweight"),
+    ("Georges St-Pierre", 2008, "Islam Makhachev", 2025, "Welterweight"),
+    ("Matt Hughes", 2005, "Belal Muhammad", 2024, "Welterweight"),
+    ("Jose Aldo", 2014, "Ilia Topuria", 2024, "Featherweight"),
+    ("Cain Velasquez", 2012, "Jon Jones", 2023, "Heavyweight"),
+    ("Brock Lesnar", 2009, "Tom Aspinall", 2024, "Heavyweight"),
+    ("Francis Ngannou", 2021, "Tom Aspinall", 2025, "Heavyweight"),
+    ("Dominick Cruz", 2011, "Merab Dvalishvili", 2025, "Bantamweight"),
+    ("Demetrious Johnson", 2017, "Alexandre Pantoja", 2025, "Flyweight"),
+    ("Amanda Nunes", 2019, "Kayla Harrison", 2025, "Women's Bantamweight"),
+    ("Ronda Rousey", 2015, "Amanda Nunes", 2019, "Women's Bantamweight"),
+    ("Valentina Shevchenko", 2019, "Zhang Weili", 2024, "Women's Flyweight"),
+]
+
+
+def _fold(s: str) -> str:
+    import unicodedata
+
+    return unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower().strip()
+
+
+def _snap_for(rec: dict, year: int) -> dict | None:
+    snaps = rec.get("snapshots") or []
+    earlier = [s for s in snaps if s["year"] <= year]
+    return (earlier[-1] if earlier else snaps[0]) if snaps else None
+
+
+def dream_fights(snaps: dict[str, dict], venue_list: list[dict]) -> list[dict[str, Any]]:
+    """Run the curated dream fights through the same model as the Fight Simulator (Python reference)."""
+    by_name = {_fold(r["name"]): r for r in snaps.values()}
+    venue = next((v for v in venue_list if v.get("apex")), venue_list[0] if venue_list else {"apex": 1, "altitude_m": 610.0})
+    out = []
+    for na, ya, nb, yb, div in DREAM_FIGHTS:
+        fa, fb = by_name.get(_fold(na)), by_name.get(_fold(nb))
+        if not fa or not fb:
+            log.info("dream fight %s vs %s skipped: fighter not found", na, nb)
+            continue
+        sa, sb = _snap_for(fa, ya), _snap_for(fb, yb)
+        if not sa or not sb:
+            continue
+        try:
+            r = simulate(fa, sa, fb, sb, div, 5, False, venue)
+        except Exception as exc:   # a missing model: no dream fights, the site still builds
+            log.info("dream fight %s vs %s failed: %s", na, nb, exc)
+            continue
+        p = r["p"]
+        out.append({"a": {"id": fa["id"], "name": fa["name"], "year": sa["year"], "record": sa.get("record")},
+                    "b": {"id": fb["id"], "name": fb["name"], "year": sb["year"], "record": sb.get("record")},
+                    "division": div, "rounds": 5, "venue": venue.get("label", "UFC Apex, Las Vegas"),
+                    "p": p, "r_ko": r["r_ko"], "r_sub": r["r_sub"]})
+    return out

@@ -156,7 +156,7 @@ def safe_name(s: str) -> str:
 
 
 def nav_html() -> str:
-    links = [("/", "Dashboard"), ("/predictions", "UFC Predictions"), ("/simulator", "Fight Simulator"),
+    links = [("/", "Dashboard"), ("/predictions", "UFC Predictions"), ("/simulator", "Fight Simulator"), ("/dream-fights", "Dream Fights"),
              ("/champions", "Future Champions"), ("/fighters", "Fighters"), ("/insights", "Insights"),
              ("/model", "Model Accuracy"), ("/about", "About")]
     return ('<nav class="pre-nav" aria-label="Site">' + " · ".join(f'<a href="{p}">{e(t)}</a>' for p, t in links) +
@@ -478,6 +478,91 @@ def past_event_pages(data: Path, f: dict, upcoming_slugs: set[str]) -> tuple[lis
     return pages, out
 
 
+# --------------------------------------------------------------------------- dream fights (simulator)
+def sim_link(f: dict) -> str:
+    return (f"/simulator?a={quote(f['a']['id'])}&ay={f['a']['year']}&b={quote(f['b']['id'])}&by={f['b']['year']}"
+            f"&r={f['rounds']}&div={quote(f['division'])}")
+
+
+def dream_summary(f: dict) -> dict:
+    p = f["p"]
+    a, b = f["a"], f["b"]
+    pa = sum(p[:3])
+    lab = ["KO/TKO", "Submission", "Decision"]
+    top = max(range(6), key=lambda i: p[i])
+    who = a if top < 3 else b
+    meth = lab[top % 3]
+    rnd = None
+    if meth != "Decision":
+        rs = f["r_ko"] if meth == "KO/TKO" else f["r_sub"]
+        rnd = max(range(len(rs)), key=lambda i: rs[i]) + 1 if rs else None
+    winner = a if pa >= 0.5 else b
+    wp = p[:3] if pa >= 0.5 else p[3:]
+    wm = max(range(3), key=lambda i: wp[i])
+    w_round = None
+    if lab[wm] != "Decision":
+        rs = f["r_ko"] if lab[wm] == "KO/TKO" else f["r_sub"]
+        w_round = max(range(len(rs)), key=lambda i: rs[i]) + 1 if rs else None
+    return {"winner": winner["name"], "winner_year": winner["year"], "p_win": max(pa, 1 - pa), "p_a": pa,
+            "winner_method": lab[wm], "winner_round": w_round,
+            "top": {"name": who["name"], "method": meth, "round": rnd, "p": p[top]},
+            "p_decision": p[2] + p[5], "p_ko": p[0] + p[3], "p_sub": p[1] + p[4]}
+
+
+def dream_pages(data: Path) -> tuple[list[Page], list[dict]]:
+    fights = (_load(data / "sim" / "dream.json") or {}).get("fights") or []
+    pages, items = [], []
+    for f in fights:
+        a, b = f["a"], f["b"]
+        slug = f"{slugify(a['name'])}-{a['year']}-vs-{slugify(b['name'])}-{b['year']}"
+        sm = dream_summary(f)
+        top = sm["top"]
+        rnd = f" in round {top['round']}" if top["round"] else ""
+        label = f"{a['year']} {a['name']} vs. {b['year']} {b['name']}"
+        intro = tidy(
+            f"Simulated as a {f['rounds']}-round {f['division']} fight at the {f['venue']}, with each fighter as they were at "
+            f"the end of that year: {a['name']} ({a['year']}, UFC record {a.get('record') or '-'}) against {b['name']} "
+            f"({b['year']}, UFC record {b.get('record') or '-'}). The model gives {sm['winner']} a {pct(sm['p_win'])} chance "
+            f"to win. Single most likely result: {top['name']} by {top['method']}{rnd} ({pct(top['p'])}). Overall: decision "
+            f"{pct(sm['p_decision'])}, KO/TKO {pct(sm['p_ko'])}, submission {pct(sm['p_sub'])}. These versions of the two "
+            f"fighters never met - this is for fun, not a forecast of a real fight.")
+        faq = [{"q": f"Who would win, {a['year']} {a['name']} or {b['year']} {b['name']}?",
+                "a": f"In the simulation, {sm['winner']} ({sm['winner_year']}) wins {pct(sm['p_win'])} of the time; the most "
+                     f"likely single result is {top['name']} by {top['method']}{rnd}."},
+               {"q": "How is this fight simulated?",
+                "a": "With the same statistical model that makes MMA Predictor's real fight picks. Each fighter is described "
+                     "by their UFC statistics as they stood at the end of the chosen year - record, striking and grappling "
+                     "rates, Elo rating, age, reach and more - and the model estimates the winner, method and round."},
+               {"q": "Can I change the years, venue or number of rounds?",
+                "a": "Yes - open this match-up in the Fight Simulator and pick any year of each fighter's career, any host "
+                     "city and 3 or 5 rounds, or choose any two UFC fighters."}]
+        title = f"{a['name']} ({a['year']}) vs. {b['name']} ({b['year']}): Who Would Win? | {SITE}"
+        h1 = f"{label}: who would win?"
+        body = (f"<h1>{e(h1)}</h1><p>{e(intro)}</p><table><tbody>"
+                f"<tr><th>{e(a['name'])} ({a['year']}) wins</th><td>{pct(sm['p_a'])}</td></tr>"
+                f"<tr><th>{e(b['name'])} ({b['year']}) wins</th><td>{pct(1 - sm['p_a'])}</td></tr>"
+                f"<tr><th>Decision / KO-TKO / submission</th><td>{pct(sm['p_decision'])} / {pct(sm['p_ko'])} / {pct(sm['p_sub'])}</td></tr>"
+                f"</tbody></table><p><a href=\"{e(sim_link(f))}\">Open this fight in the Fight Simulator</a> · "
+                f'<a href="{fighter_path(a["id"])}">{e(a["name"])} stats</a> · <a href="{fighter_path(b["id"])}">{e(b["name"])} stats</a> · '
+                f'<a href="/dream-fights">More dream fights</a></p>{faq_html(faq)}')
+        path = f"/dream-fights/{slug}"
+        pages.append(Page(path, title, intro[:155].rsplit(" ", 1)[0] + "...", wrap(body),
+                          [breadcrumbs(("Dream fights", "/dream-fights"), (label, path))]))
+        items.append({"slug": slug, "path": path, "label": label, "title": title, "h1": h1, "intro": intro, "faq": faq,
+                      "simulator": sim_link(f), "summary": sm, **f})
+    if items:
+        lis = "".join(f'<li><a href="{x["path"]}">{e(x["label"])}</a> - {e(x["summary"]["winner"])} '
+                      f'{pct(x["summary"]["p_win"])}</li>' for x in items)
+        pages.append(Page("/dream-fights", f"UFC Dream Fights: Who Would Win? Simulated Superfights | {SITE}",
+                          "Prime McGregor vs Holloway, Khabib vs Makhachev, Jones vs Pereira and more - famous UFC dream "
+                          "fights simulated with each fighter as they were in their best years.",
+                          wrap("<h1>UFC dream fights: who would win?</h1><p>Famous match-ups that never happened, simulated "
+                               "by the Fight Simulator with each fighter as they were at the end of a chosen year. Just for "
+                               f"fun - try any two fighters in the <a href=\"/simulator\">Fight Simulator</a>.</p><ul>{lis}</ul>"),
+                          [breadcrumbs(("Dream fights", "/dream-fights"))]))
+    return pages, items
+
+
 # --------------------------------------------------------------------------- other pages
 def hub_page(events: list[dict], past: list[dict], f: dict) -> Page:
     items = []
@@ -774,7 +859,7 @@ def write(out: Path, pages: list[Page]) -> list[str]:
     return [SITE_URL() + ("/" if pg.path == "/" else pg.path) for pg in urls if lm[pg.path] == today]
 
 
-def _preview_images(out: Path, events: list[dict], pages: list[Page]) -> None:
+def _preview_images(out: Path, events: list[dict], pages: list[Page], dreams: list[dict] | None = None) -> None:
     """A pick-card image per event and fight page, used as its og:image / twitter:image."""
     from . import og_images
 
@@ -795,6 +880,14 @@ def _preview_images(out: Path, events: list[dict], pages: list[Page]) -> None:
         for fd in ev.get("fight_data", []):
             img[f"/fights/{fd['slug']}"] = og_images.make(out, "fights", fd["slug"], bout=fd["bout"],
                                                           eyebrow=f"{pd['short_name']} · {when} · fight prediction")
+    for x in dreams or []:
+        sm, a, b = x["summary"], x["a"], x["b"]
+        bout = {"fighter1": {"name": f"{a['name']} ({a['year']})"}, "fighter2": {"name": f"{b['name']} ({b['year']})"},
+                "p_fighter1_wins": sm["p_a"], "p_decision": sm["p_decision"], "p_ko": sm["p_ko"], "p_sub": sm["p_sub"],
+                "pick": {"winner": sm["winner"], "method": sm["winner_method"],
+                         "round": {"round": sm["winner_round"]} if sm["winner_round"] else None}}
+        img[x["path"]] = og_images.make(out, "dream-fights", x["slug"], bout=bout,
+                                        eyebrow=f"Dream fight · {x['division']} · 5 rounds · simulated")
     for pg in pages:
         pg.image = img.get(pg.path)
 
@@ -831,7 +924,16 @@ def build(out: Path, profiled: list[tuple[str, str, dict]] | None = None) -> dic
     ch = champions_page(data)
     if ch:
         pages.append(ch)
-    pages += [Page(p, t, d, wrap(b)) for p, (t, d, b) in STATIC_PAGES.items()]
+    dream_pg, dreams = dream_pages(data)
+    pages += dream_pg
+    for x in dreams:
+        _write(pd_dir / "dream" / f"{x['slug']}.json", x)
+    _write(pd_dir / "dream" / "index.json", {"fights": [{"slug": x["slug"], "label": x["label"], "summary": x["summary"]}
+                                                       for x in dreams]})
+    for p, (t, d, b) in STATIC_PAGES.items():
+        if p == "/simulator" and dreams:
+            b += "<h2>Dream fights</h2><ul>" + "".join(f'<li><a href="{x["path"]}">{e(x["label"])}</a></li>' for x in dreams) + "</ul>"
+        pages.append(Page(p, t, d, wrap(b)))
     n_f = 0
     for fid, name, prof in profiled or []:
         nf = next_fight.get(fid)
@@ -843,7 +945,7 @@ def build(out: Path, profiled: list[tuple[str, str, dict]] | None = None) -> dic
         if pg:
             pages.append(pg)
             n_f += 1
-    _preview_images(out, events, pages)
+    _preview_images(out, events, pages, dreams)
     changed = write(out, pages)
     _write(out.parent / f"{out.name}-indexnow.json", {"urls": changed, "generated_at": db.utcnow_iso()})
     log.info("SEO: %d pages (%d events, %d past, %d fighters), %d changed today", len(pages), len(events), len(past), n_f,

@@ -9,6 +9,7 @@ import { api } from "../api/client";
 import { useApi } from "../api/hooks";
 import type { SimFighter, SimIndexEntry, SimSnapshot, SimVenue } from "../api/types";
 import { Card, FighterLink, PageHeader, Segmented } from "../components/Common";
+import { DreamFightList } from "../components/DreamFightList";
 import { IconAlert } from "../components/Icons";
 import { SkeletonCard } from "../components/States";
 import { num, pct } from "../lib/format";
@@ -282,6 +283,9 @@ export function Simulator() {
           )}
         </div>
       )}
+      <div style={{ marginTop: 16 }}>
+        <DreamFightList title="Popular dream fights" />
+      </div>
     </>
   );
 }

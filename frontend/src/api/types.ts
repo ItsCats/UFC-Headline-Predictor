@@ -546,6 +546,16 @@ export interface FightPage {
   event: { slug: string; name: string; short_name: string; date: string | null; location?: string | null; path: string };
   bout: BoutPick;
 }
+export interface DreamSummary {
+  winner: string; winner_year: number; p_win: number; p_a: number; winner_method: string; winner_round: number | null;
+  top: { name: string; method: string; round: number | null; p: number }; p_decision: number; p_ko: number; p_sub: number;
+}
+export interface DreamFighter { id: string; name: string; year: number; record?: string | null }
+export interface DreamFight {
+  slug: string; path: string; label: string; title: string; h1: string; intro: string; faq: FaqItem[]; simulator: string;
+  summary: DreamSummary; a: DreamFighter; b: DreamFighter; division: string; rounds: number; venue: string;
+}
+export interface DreamIndex { fights: { slug: string; label: string; summary: DreamSummary }[] }
 export interface EventPagesIndex {
   upcoming: { slug: string; key: string; name: string; date: string | null; hypothetical: boolean }[];
   past: { slug: string; name: string; date: string | null; summary: { scored: number; winner_hits: number; method_hits: number } }[];

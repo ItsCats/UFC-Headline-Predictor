@@ -326,8 +326,13 @@ def export_site(out: Path, progress: Callable[[float, str], None] | None = None,
         mj = simulator.export_model()
         if mj:
             _write(d / "sim" / "model.json", mj)
-            _write(d / "sim" / "venues.json", {"venues": simulator.venues()})
+            venue_list = simulator.venues()
+            _write(d / "sim" / "venues.json", {"venues": venue_list})
             snaps = simulator.fighter_snapshots()
+            try:   # curated "who would win?" match-ups, each with its own page (seo.py)
+                _write(d / "sim" / "dream.json", {"fights": simulator.dream_fights(snaps, venue_list)})
+            except Exception as exc:
+                warnings.append(f"Dream fights unavailable: {exc}")
             for fid, rec in snaps.items():
                 _write(d / "sim" / "f" / f"{safe_name(fid)}.json", rec)
             _write(d / "sim" / "index.json", {"fighters": sorted(

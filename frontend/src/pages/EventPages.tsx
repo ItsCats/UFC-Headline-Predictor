@@ -15,6 +15,7 @@ import { BoutRow, pairKey } from "../components/FightPicks";
 import { SkeletonCard } from "../components/States";
 import { date, pct } from "../lib/format";
 import { setPageMeta } from "../lib/pageMeta";
+import { DreamFightList } from "../components/DreamFightList";
 import { NotFound } from "./NotFound";
 import { Predictor } from "./Predictor";
 
@@ -217,6 +218,83 @@ export function About() {
           </section>
         </div>
       </Card>
+    </>
+  );
+}
+
+/** One curated dream fight (/dream-fights/<slug>), simulated by the export with the Fight Simulator's model. */
+export function DreamFightPage() {
+  const { slug = "" } = useParams();
+  const st = useApi((s) => api.dreamFight(slug, s), [slug]);
+  const p = st.data;
+  useEffect(() => {
+    if (p) setPageMeta(p.title, `${p.intro.slice(0, 155).replace(/\s+\S*$/, "")}...`);
+  }, [p]);
+  if (st.loading && !p) return <SkeletonCard height={300} />;
+  if (st.error?.type === "NotInSnapshot") return <NotFound />;
+  if (st.error || !p) return st.error ? <ErrorPanel error={st.error} onRetry={st.reload} /> : null;
+  const s = p.summary;
+  const pa = s.p_a;
+  return (
+    <>
+      <nav className="crumbs small" aria-label="Breadcrumb">
+        <Link to="/dream-fights">Dream fights</Link> › <span>{p.label}</span>
+      </nav>
+      <PageHeader title={p.h1}>{p.intro}</PageHeader>
+      <div className="stack">
+        <Card title="Simulated result" sub={`${p.division} · ${p.rounds} rounds · ${p.venue} · just for fun`}>
+          <div className="pick-row">
+            <div className="pick-fighters">
+              <div className={`pick-name${pa >= 0.5 ? " win" : ""}`}>
+                <Link className="flink" to={`/fighters/${p.a.id}`}>{p.a.name}</Link>
+                <span className="tiny muted">{p.a.year}{p.a.record ? ` · UFC ${p.a.record}` : ""}</span>
+              </div>
+              <div className="pick-bar">
+                <span className="pick-pct">{pct(pa, 0)}</span>
+                <span className="pick-track">
+                  <span className={`pick-fill a${pa >= 0.5 ? " lead" : ""}`} style={{ width: `${pa * 100}%` }} />
+                  <span className={`pick-fill b${pa < 0.5 ? " lead" : ""}`} style={{ width: `${(1 - pa) * 100}%` }} />
+                </span>
+                <span className="pick-pct">{pct(1 - pa, 0)}</span>
+              </div>
+              <div className={`pick-name right${pa < 0.5 ? " win" : ""}`}>
+                <Link className="flink" to={`/fighters/${p.b.id}`}>{p.b.name}</Link>
+                <span className="tiny muted">{p.b.year}{p.b.record ? ` · UFC ${p.b.record}` : ""}</span>
+              </div>
+            </div>
+            <div className="pick-call">
+              <span className="pick-label">Sim says</span>{" "}
+              <strong>{s.winner} by {s.winner_method}{s.winner_round ? ` in round ${s.winner_round}` : ""}</strong>
+              <span className="small secondary"> · {pct(s.p_win, 0)} to win</span>
+            </div>
+            <div className="pick-split small secondary">
+              How it ends: Decision <strong>{pct(s.p_decision, 0)}</strong> · KO/TKO <strong>{pct(s.p_ko, 0)}</strong> · Submission{" "}
+              <strong>{pct(s.p_sub, 0)}</strong>
+            </div>
+          </div>
+          <p style={{ margin: "12px 0 0" }}>
+            <Link className="btn btn-primary btn-sm" to={p.simulator}>Change years, venue or rounds in the Fight Simulator</Link>
+          </p>
+        </Card>
+        <Faq items={p.faq} />
+        <DreamFightList exclude={p.slug} />
+      </div>
+    </>
+  );
+}
+
+export function DreamFightsHub() {
+  useEffect(() => {
+    setPageMeta("UFC Dream Fights: Who Would Win? Simulated Superfights | MMA Predictor",
+      "Prime McGregor vs Holloway, Khabib vs Makhachev, Jones vs Pereira and more - famous UFC dream fights simulated with each fighter as they were in their best years.");
+  }, []);
+  return (
+    <>
+      <PageHeader title="UFC dream fights: who would win?">
+        Famous match-ups that never happened, simulated by the <Link to="/simulator">Fight Simulator</Link> with each fighter as they were at
+        the end of a chosen year. Just for fun - not predictions of real fights.
+      </PageHeader>
+      <DreamFightList title="Dream fights" />
     </>
   );
 }

@@ -124,3 +124,22 @@ def test_preview_images(tmp_db, tmp_path):
     assert (out / "og" / "fights" / "charles-oliveira-vs-diego-lopes-ufc-335.png").stat().st_size > 5000
     html = (out / "fights" / "charles-oliveira-vs-diego-lopes-ufc-335.html").read_text()
     assert 'content="https://mmapredictor.net/og/fights/charles-oliveira-vs-diego-lopes-ufc-335.png"' in html
+
+
+def test_dream_fight_pages(tmp_db, tmp_path):
+    out = _site(tmp_path)
+    (out / "data" / "sim").mkdir(parents=True)
+    fight = {"a": {"id": "mcg", "name": "Conor McGregor", "year": 2016, "record": "9-1"},
+             "b": {"id": "hol", "name": "Max Holloway", "year": 2025, "record": "20-8"},
+             "division": "Lightweight", "rounds": 5, "venue": "UFC Apex, Las Vegas",
+             "p": [0.3, 0.05, 0.21, 0.08, 0.04, 0.32], "r_ko": [0.4, 0.3, 0.15, 0.1, 0.05], "r_sub": [0.3, 0.3, 0.2, 0.1, 0.1]}
+    (out / "data" / "sim" / "dream.json").write_text(json.dumps({"fights": [fight]}))
+    seo.build(out, [])
+    html = (out / "dream-fights" / "conor-mcgregor-2016-vs-max-holloway-2025.html").read_text()
+    assert "Conor McGregor (2016) vs. Max Holloway (2025): Who Would Win?" in html
+    assert "The model gives Conor McGregor a 56% chance to win" in html
+    assert "/simulator?a=mcg&amp;ay=2016&amp;b=hol&amp;by=2025&amp;r=5&amp;div=Lightweight" in html
+    assert (out / "dream-fights.html").exists()
+    assert "/dream-fights/conor-mcgregor-2016-vs-max-holloway-2025" in (out / "simulator.html").read_text()
+    sm = seo.dream_summary(fight)
+    assert sm["winner_method"] == "KO/TKO" and sm["winner_round"] == 1

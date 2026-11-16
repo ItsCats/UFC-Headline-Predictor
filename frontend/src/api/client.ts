@@ -14,6 +14,8 @@
  */
 import type { SimModel } from "../lib/simModel";
 import type {
+  DreamFight,
+  DreamIndex,
   EventPage,
   EventPagesIndex,
   FightPage,
@@ -631,6 +633,9 @@ export const api = {
   /** Search-friendly event / fight pages (static site only: data/pages/...). */
   /** Fighter page names -> fighter ids (static site: data/fighters/slugs.json). */
   fighterSlugs: (signal?: AbortSignal) => loadStatic<Record<string, string>>("fighters/slugs.json", "The fighter list", signal),
+  dreamFights: (signal?: AbortSignal) => loadStatic<DreamIndex>("pages/dream/index.json", "The dream fights", signal),
+  dreamFight: (slug: string, signal?: AbortSignal) =>
+    loadStatic<DreamFight>(`pages/dream/${encodeURIComponent(slug)}.json`, "This dream fight", signal),
   eventPages: (signal?: AbortSignal) => loadStatic<EventPagesIndex>("pages/events.json", "The event list", signal),
   eventPage: (slug: string, signal?: AbortSignal) =>
     loadStatic<EventPage>(`pages/event/${encodeURIComponent(slug)}.json`, "This event page", signal),

@@ -15,6 +15,8 @@ const Predictor = page(() => import("./pages/Predictor"), "Predictor");
 const EventPage = page(() => import("./pages/EventPages"), "EventPage");
 const FightPage = page(() => import("./pages/EventPages"), "FightPage");
 const About = page(() => import("./pages/EventPages"), "About");
+const DreamFightPage = page(() => import("./pages/EventPages"), "DreamFightPage");
+const DreamFightsHub = page(() => import("./pages/EventPages"), "DreamFightsHub");
 const Simulator = page(() => import("./pages/Simulator"), "Simulator");
 const PrivacyPolicy = page(() => import("./pages/Legal"), "PrivacyPolicy");
 const TermsOfService = page(() => import("./pages/Legal"), "TermsOfService");
@@ -45,6 +47,8 @@ export function App() {
             <Route path="/predictions/:slug" element={<EventPage />} />
             <Route path="/fights/:slug" element={<FightPage />} />
             <Route path="/about" element={<About />} />
+            <Route path="/dream-fights" element={<DreamFightsHub />} />
+            <Route path="/dream-fights/:slug" element={<DreamFightPage />} />
             <Route path="/simulator" element={<Simulator />} />
             <Route path="/privacy" element={<PrivacyPolicy />} />
             <Route path="/terms" element={<TermsOfService />} />
