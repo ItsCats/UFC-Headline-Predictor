@@ -769,6 +769,7 @@ def home_page(events: list[dict], f: dict) -> Page:
                   "description": "Data-driven UFC predictions and fight picks. Independent project, not affiliated with the UFC.",
                   "inLanguage": "en"},
                  {"@type": "Organization", "name": SITE, "url": SITE_URL() + "/", "logo": SITE_URL() + "/icon-512.png",
+                  "founder": {"@type": "Person", "name": "Jack Anderson"},
                   "description": "Independent hobby project publishing statistical UFC forecasts. Not affiliated with the UFC."}])
 
 
@@ -892,11 +893,11 @@ STATIC_PAGES = {
                   "and round, knockouts by host city, judging, upsets and withdrawals - plus a chart builder to plot almost any "
                   "stat on the site.</p>"),
     "/about": ("About MMA Predictor: How the UFC Predictions Are Made | " + SITE,
-               "Who runs MMA Predictor, how its UFC models work, where the data comes from, and how every pick is logged "
+               "MMA Predictor is run by Jack Anderson: how its UFC models work, where the data comes from, and how every pick is logged "
                "before fight night and scored afterwards.",
-               "<h1>About MMA Predictor</h1><p>MMA Predictor is a free, independent hobby project that forecasts UFC events "
-               "with statistical models. It is rebuilt automatically every day from public data and is not affiliated "
-               "with the UFC.</p><h2>How the predictions are made</h2><p>Fight picks come from a gradient-boosted model "
+               "<h1>About MMA Predictor</h1><p>MMA Predictor is a free, independent hobby project by Jack Anderson that "
+               "forecasts UFC events with statistical models. It is rebuilt automatically every day from public data and is "
+               "not affiliated with the UFC.</p><h2>How the predictions are made</h2><p>Fight picks come from a gradient-boosted model "
                "blended with a logistic regression, trained on every UFC fight with point-in-time data only (career "
                "stats, Elo ratings, age, reach, activity, pre-UFC record, home crowd and more) and tested on thousands "
                "of past fights it never saw. Headliner forecasts rank every plausible pairing for an event using "

@@ -249,7 +249,7 @@ export function About() {
   return (
     <>
       <PageHeader title="About MMA Predictor">
-        A free, independent hobby project that forecasts UFC events with statistical models. Not affiliated with the UFC.
+        A free, independent hobby project by Jack Anderson that forecasts UFC events with statistical models. Not affiliated with the UFC.
       </PageHeader>
       <Card>
         <div className="legal">
@@ -284,8 +284,11 @@ export function About() {
             <p>UFCStats, ESPN, Wikipedia and the World Bank - see <Link to="/sources">Data Sources</Link>.</p>
           </section>
           <section className="legal-section">
-            <h2>Contact</h2>
-            <p>Questions, corrections or ideas: use the contact link at the bottom of every page.</p>
+            <h2>Who runs it</h2>
+            <p>
+              MMA Predictor is built and run by Jack Anderson as an independent, non-commercial project. Questions, corrections or ideas:
+              use the contact link at the bottom of every page.
+            </p>
           </section>
         </div>
       </Card>
