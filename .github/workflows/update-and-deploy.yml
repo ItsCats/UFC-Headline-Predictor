@@ -9,6 +9,13 @@ name: Update data, track accuracy, deploy
 on:
   schedule:
     - cron: "17 10 * * *"        # every day at 10:17 UTC
+    # fight-night refreshes (results + scorecards fill in during the card; picks stay frozen once it starts):
+    # Saturday afternoon UTC for European / Asian cards, Saturday night to Sunday morning UTC for US cards.
+    # They skip model training and stop right away when no event is on that weekend.
+    - cron: "41 16 * * 6"
+    - cron: "41 23 * * 6"
+    - cron: "41 2 * * 0"
+    - cron: "41 5 * * 0"
   workflow_dispatch:
     inputs:
       retrain:
@@ -34,6 +41,8 @@ jobs:
     env:
       UFCP_DATA_DIR: ${{ github.workspace }}/data
       PYTHONUNBUFFERED: "1"
+      # "1" on the fight-night refresh schedules (no retraining; data + scoring + export only)
+      REFRESH: ${{ github.event_name == 'schedule' && github.event.schedule != '17 10 * * *' && '1' || '0' }}
       # optional: Wikimedia personal access token (higher Wikipedia API limits); empty = anonymous access
       WIKIMEDIA_ACCESS_TOKEN: ${{ secrets.WIKIMEDIA_ACCESS_TOKEN }}
     steps:
@@ -67,15 +76,33 @@ jobs:
             fi
           fi
 
+      - name: Fight-night refresh - is a card on today or yesterday?
+        if: env.REFRESH == '1'
+        run: |
+          python - >> "$GITHUB_ENV" <<'EOF'
+          import datetime, os, sqlite3
+          on = False
+          if os.path.exists("data/ufc.sqlite3"):
+              today = datetime.date.today()
+              days = [(today - datetime.timedelta(days=d)).isoformat() for d in (0, 1)]
+              con = sqlite3.connect("data/ufc.sqlite3")
+              on = con.execute("SELECT COUNT(*) FROM events WHERE date IN (?, ?)", days).fetchone()[0] > 0
+          print("FIGHT_NIGHT=" + ("1" if on else "0"))
+          EOF
+          grep FIGHT_NIGHT "$GITHUB_ENV" || true
+
       - name: Install dependencies
+        if: env.REFRESH != '1' || env.FIGHT_NIGHT == '1'
         run: python -m pip install -r requirements.txt
 
       - name: Update all data sources
+        if: env.REFRESH != '1' || env.FIGHT_NIGHT == '1'
         env:
-          UFCP_QUICK: ${{ inputs.quick && '1' || '' }}
+          UFCP_QUICK: ${{ (inputs.quick || env.REFRESH == '1') && '1' || '' }}
         run: python -m ufcpredictor update
 
       - name: Backtest - 13-year accuracy check and model selection (weekly, on first run, or when requested)
+        if: env.REFRESH != '1'
         run: |
           if [ "${{ inputs.retrain }}" = "true" ] || [ ! -f data/artifacts/backtest_latest.json ] \
              || [ -n "$(find data/artifacts/backtest_latest.json -mtime +6 2>/dev/null)" ]; then
@@ -85,9 +112,11 @@ jobs:
           fi
 
       - name: Retrain the headliner model on the latest data (daily)
+        if: env.REFRESH != '1'
         run: python -m ufcpredictor train
 
       - name: Fight picks - retrain the winner / method / round model (daily; year-by-year check weekly)
+        if: env.REFRESH != '1'
         run: |
           if [ ! -f data/models/fight_picks.joblib ] || [ -n "$(find data/models/fight_picks.joblib -mtime +6 2>/dev/null)" ] \
              || [ "${{ inputs.retrain }}" = "true" ]; then
@@ -97,16 +126,19 @@ jobs:
           fi
 
       - name: Future Champions forecast (daily, so retirements / releases drop out quickly)
+        if: env.REFRESH != '1'
         run: python -m ufcpredictor forecast
 
       - name: Score announced main events + predict unannounced events
+        if: env.REFRESH != '1' || env.FIGHT_NIGHT == '1'
         run: python -m ufcpredictor track
 
       - name: Export static site
+        if: env.REFRESH != '1' || env.FIGHT_NIGHT == '1'
         run: python -m ufcpredictor export --out site
 
       - name: Save data for the next run
-        if: always()
+        if: always() && (env.REFRESH != '1' || env.FIGHT_NIGHT == '1')
         uses: actions/cache/save@v4
         with:
           # the ~1 GB feature store is rebuilt on retrain days, so it is not worth caching
@@ -116,7 +148,7 @@ jobs:
           key: ufc-data-${{ github.run_id }}
 
       - name: Back up the database (prediction log, pick log, track record) to the data-backup release
-        if: always()
+        if: always() && (env.REFRESH != '1' || env.FIGHT_NIGHT == '1')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -131,7 +163,7 @@ jobs:
           fi
 
       - name: Upload site + logs (for inspection)
-        if: always()
+        if: always() && (env.REFRESH != '1' || env.FIGHT_NIGHT == '1')
         uses: actions/upload-artifact@v4
         with:
           name: site-and-logs
@@ -141,6 +173,7 @@ jobs:
           retention-days: 14
 
       - name: Deploy to Netlify
+        if: env.REFRESH != '1' || env.FIGHT_NIGHT == '1'
         env:
           NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
           NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
@@ -153,6 +186,7 @@ jobs:
             --message "Automated update ${{ github.run_id }}"
 
       - name: Tell Bing / IndexNow which pages changed (Google reads the sitemap)
+        if: env.REFRESH != '1' || env.FIGHT_NIGHT == '1'
         env:
           NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
         run: |

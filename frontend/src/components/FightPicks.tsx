@@ -5,6 +5,7 @@ import { api } from "../api/client";
 import { useApi } from "../api/hooks";
 import type { BoutPick, Factor, FightPicksResponse } from "../api/types";
 import { date, num, pct } from "../lib/format";
+import { factorPoints, tierOf } from "../lib/tiers";
 import { Card, FighterLink } from "./Common";
 import { ImpactBar } from "./ProbBar";
 import { IconAlert } from "./Icons";
@@ -43,7 +44,9 @@ function sideNote(f: BoutPick["fighter1"]) {
   return f.pre_ufc ? `UFC debut · ${f.pre_ufc.record} before the UFC` : "UFC debut";
 }
 
-function FactorList({ title, items, direction, max }: { title: string; items: Factor[]; direction: "up" | "down"; max: number }) {
+function FactorList({ title, items, direction, max, pWin }: {
+  title: string; items: Factor[]; direction: "up" | "down"; max: number; pWin: number;
+}) {
   return (
     <div>
       <h3 className="row" style={{ gap: 6, margin: "0 0 6px", fontSize: 13 }}>
@@ -53,7 +56,12 @@ function FactorList({ title, items, direction, max }: { title: string; items: Fa
       {items.length === 0 ? <div className="small muted">Nothing notable.</div> : items.map((f) => (
         <div key={f.label} className="factor">
           <div className="f-text">
-            <div className="f-label">{f.label}</div>
+            <div className="f-label">
+              {f.label}{" "}
+              <span className="tiny muted tabular" title="Approximate change in the pick's win chance from this factor">
+                {factorPoints(f.impact, pWin) >= 0 ? "+" : ""}{factorPoints(f.impact, pWin)} pts
+              </span>
+            </div>
             <div className="f-detail">{f.detail}</div>
           </div>
           <ImpactBar impact={f.impact} max={max} direction={direction} />
@@ -72,12 +80,12 @@ function WhyPick({ b }: { b: BoutPick }) {
     <div className="pick-why">
       <p className="small" style={{ margin: "0 0 10px" }}>{w.summary}</p>
       <div className="pick-why-grid">
-        <FactorList title={`Favours ${b.pick.winner}`} items={w.factors_for} direction="up" max={max} />
-        <FactorList title={`Favours ${loser}`} items={w.factors_against} direction="down" max={max} />
+        <FactorList title={`Favours ${b.pick.winner}`} items={w.factors_for} direction="up" max={max} pWin={b.pick.p_win} />
+        <FactorList title={`Favours ${loser}`} items={w.factors_against} direction="down" max={max} pWin={b.pick.p_win} />
       </div>
       <p className="tiny muted" style={{ margin: "8px 0 0" }}>
-        Bars show how strongly each factor moved this pick, measured from the model itself (SHAP values). Factors combine -
-        a big edge in one can be outweighed by several smaller ones.
+        Bars and points show how strongly each factor moved this pick (approximate percentage points of win chance), measured
+        from the model itself (SHAP values). Factors combine - a big edge in one can be outweighed by several smaller ones.
       </p>
     </div>
   );
@@ -116,7 +124,13 @@ export function BoutRow({ b, defaultOpen = false, page }: { b: BoutPick; default
         </div>
       </div>
       <div className="pick-call">
-        <span className="pick-label">Pick</span> <strong>{call}</strong>
+        <span className="pick-label">Pick</span> <strong>{call}</strong>{" "}
+        {tierOf(b.pick.p_win) && (
+          <Link to="/model#confidence" className={`badge tier-badge tier-${tierOf(b.pick.p_win)!.toLowerCase().replace(/[^a-z]/g, "")}`}
+            title="Confidence label - see how often each label is right">
+            {tierOf(b.pick.p_win)}
+          </Link>
+        )}
         <span className="small secondary"> · {pct(b.pick.p_win, 0)} to win · {pct(b.pick.p_method, 0)} by {b.pick.method.toLowerCase()}
           {b.pick.round ? ` · round ${b.pick.round.round} is ${pct(b.pick.round.p_given_method, 0)} likely if it ends that way` : ""}</span>
       </div>

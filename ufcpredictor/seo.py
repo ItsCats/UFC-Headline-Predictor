@@ -158,7 +158,7 @@ def safe_name(s: str) -> str:
 def nav_html() -> str:
     links = [("/", "Dashboard"), ("/predictions", "UFC Predictions"), ("/simulator", "Fight Simulator"), ("/dream-fights", "Dream Fights"),
              ("/champions", "Future Champions"), ("/fighters", "Fighters"), ("/insights", "Insights"),
-             ("/model", "Model Accuracy"), ("/about", "About")]
+             ("/model", "Model Accuracy"), ("/upsets", "Upsets"), ("/about", "About")]
     return ('<nav class="pre-nav" aria-label="Site">' + " · ".join(f'<a href="{p}">{e(t)}</a>' for p, t in links) +
             "</nav>")
 
@@ -241,6 +241,25 @@ def fight_page_data(b: dict, ev: dict, f: dict) -> dict:
                            f"reasons behind the pick."}
 
 
+def conf_tier(p: float | None) -> str:
+    from .track_record import tier
+
+    return tier(p) or "-"
+
+
+def factor_points(impact: float, p_win: float) -> int:
+    """A factor's log-odds contribution as approximate percentage points of win chance (d p = p (1 - p) d logit)."""
+    return int(round(100 * impact * p_win * (1 - p_win)))
+
+
+def changes_html(changes: list[dict]) -> str:
+    if not changes:
+        return ""
+    return ("<h2>Pick changes</h2><p>Picks are recomputed every day; these changed since they were first published:</p><ul>"
+            + "".join(f"<li>{e(c['fight'])}: first {e(c['first_pick'])} ({pct(c['first_p'])}, {e((c['first_at'] or '')[:10])}), "
+                      f"now {e(c['last_pick'])} ({pct(c['last_p'])})</li>" for c in changes) + "</ul>")
+
+
 def bout_table(bouts: list[dict], slugs: dict[int, str]) -> str:
     rows = []
     for i, b in enumerate(bouts):
@@ -248,9 +267,9 @@ def bout_table(bouts: list[dict], slugs: dict[int, str]) -> str:
         label = f"{b['fighter1']['name']} vs. {b['fighter2']['name']}"
         link = f'<a href="/fights/{slugs[i]}">{e(label)}</a>' if i in slugs else e(label)
         tag = " (main event)" if b.get("is_main_event") else ""
-        rows.append(f"<tr><td>{link}{tag}</td><td>{e(pk['winner'])}</td><td>{pct(pk['p_win'])}</td>"
+        rows.append(f"<tr><td>{link}{tag}</td><td>{e(pk['winner'])}</td><td>{pct(pk['p_win'])}</td><td>{e(conf_tier(pk['p_win']))}</td>"
                     f"<td>{e(pk['method'])}</td><td>{e((pk.get('round') or {}).get('round') or '-') if pk['method'] != 'Decision' else '-'}</td></tr>")
-    return ("<table><thead><tr><th>Fight</th><th>Pick</th><th>Win %</th><th>Method</th><th>Round</th></tr></thead>"
+    return ("<table><thead><tr><th>Fight</th><th>Pick</th><th>Win %</th><th>Confidence</th><th>Method</th><th>Round</th></tr></thead>"
             f"<tbody>{''.join(rows)}</tbody></table>")
 
 
@@ -351,6 +370,10 @@ def _event_pages(ev: dict, events: list[dict], f: dict) -> tuple[list[Page], dic
                        f"<td>{e(m.get('division') or '')}</td><td>{pct(m['probability'], 1)}</td></tr>" for m in matchups[:10])
         parts.append(f"<h2>Most likely {e(sev)} main events</h2><table><thead><tr><th>#</th><th>Pairing</th><th>Division</th>"
                      f"<th>Chance to headline</th></tr></thead><tbody>{rows}</tbody></table>")
+    from . import track_record as T
+
+    extras = T.event_extras(ev["key"], name, ev["date"] or "", past=False)
+    parts.append(changes_html(extras.get("pick_changes") or []))
     parts.append(faq_html(faq))
     others = [x for x in events if x["slug"] != slug][:8]
     if others:
@@ -374,7 +397,7 @@ def _event_pages(ev: dict, events: list[dict], f: dict) -> tuple[list[Page], dic
                  "fights": [{"slug": fight_slugs[i], "label": f"{b['fighter1']['name']} vs. {b['fighter2']['name']}",
                              "fighter1_id": b["fighter1"]["fighter_id"], "fighter2_id": b["fighter2"]["fighter_id"],
                              "main": bool(b.get("is_main_event"))} for i, b in enumerate(bouts)],
-                 "others": [{"slug": x["slug"], "name": x["name"], "date": x["date"]} for x in others]}
+                 "others": [{"slug": x["slug"], "name": x["name"], "date": x["date"]} for x in others], **extras}
     ev["page_data"] = page_data
     next_fight: dict[str, dict] = {}
     evinfo = {"slug": slug, "name": name, "date": ev["date"], "location": ev.get("location")}
@@ -395,8 +418,9 @@ def _event_pages(ev: dict, events: list[dict], f: dict) -> tuple[list[Page], dic
                     + "</tbody></table>")
         why = b.get("why") or {}
         if why.get("factors_for") or why.get("factors_against"):
-            body.append("<h2>Why this pick</h2><ul>" + "".join(
-                f"<li><strong>{e(x['label'])}</strong>: {e(x['detail'])}</li>"
+            body.append(f"<h2>Why this pick</h2><p>Confidence: {e(conf_tier(pkk['p_win']))}. Points are the approximate "
+                        f"change in {e(pkk['winner'])}'s win chance from each factor.</p><ul>" + "".join(
+                f"<li><strong>{e(x['label'])}</strong> ({factor_points(x['impact'], pkk['p_win']):+d} pts): {e(x['detail'])}</li>"
                 for x in (why.get("factors_for") or []) + (why.get("factors_against") or [])) + "</ul>")
         body.append(faq_html(fd["faq"]))
         body.append(f'<p><a href="{fighter_path(a.get("fighter_id"))}">{e(a["name"])} stats &amp; record</a> · '
@@ -468,20 +492,30 @@ def past_event_pages(data: Path, f: dict, upcoming_slugs: set[str]) -> tuple[lis
                          f"({pct(item['p_win'])}, {e(item['method'])})</td><td>{e(shown)}"
                          f"{' - ' + e(METHOD_NAMES.get(item['actual_method'] or '', item['actual_method'])) if item['actual_method'] else ''}"
                          f"</td><td>{e(outcome)}</td></tr>")
+        from . import track_record as T
+
+        extras = T.event_extras(eid, name, d, past=True)
         title = f"{sev} Predictions vs Results: How the Model's Picks Did | {SITE}"
         h1 = f"{name}: predictions vs results"
         faq = [{"q": f"How did the {sev} predictions do?", "a": intro},
                {"q": "How accurate is the model over many events?", "a": accuracy_sentence(f)}]
         body = (f"<h1>{e(h1)}</h1><p>{e(intro)}</p><table><thead><tr><th>Fight</th><th>Model pick</th><th>Result</th>"
-                f"<th>Pick</th></tr></thead><tbody>{''.join(table)}</tbody></table>{faq_html(faq)}"
-                f'<p><a href="/predictions">Upcoming UFC predictions</a> · <a href="/model">Model accuracy &amp; live record</a></p>')
+                f"<th>Pick</th></tr></thead><tbody>{''.join(table)}</tbody></table>"
+                + ("<h2>By the numbers</h2><ul>" + "".join(f"<li>{e(x)}</li>" for x in extras.get("facts") or []) + "</ul>"
+                   if extras.get("facts") else "")
+                + changes_html(extras.get("pick_changes") or [])
+                + (f"<p>Final picks frozen {e(extras['lock']['locked_at'])} (UTC) · SHA-256 fingerprint of the {extras['lock']['n']} "
+                   f"picks: <code>{e(extras['lock']['sha256'])}</code></p>" if extras.get("lock") else "")
+                + f"{faq_html(faq)}"
+                f'<p><a href="/predictions">Upcoming UFC predictions</a> · <a href="/model">Model accuracy &amp; live record</a> · '
+                f'<a href="/upsets">Biggest upsets by the numbers</a></p>')
         jl = [breadcrumbs(("UFC Predictions", "/predictions"), (sev, path)),
               {"@type": "SportsEvent", "name": name, "startDate": d, "sport": "Mixed martial arts",
                "eventStatus": "https://schema.org/EventScheduled", "url": SITE_URL() + path}]
         pages.append(Page(path, title, intro[:158], wrap(body), jl))
         out.append({"slug": slug, "path": path, "status": "past", "name": name, "short_name": sev, "date": d,
                     "title": title, "h1": h1, "intro": intro, "faq": faq, "results": res_rows,
-                    "summary": {"scored": len(scored), "winner_hits": hits, "method_hits": mhits}})
+                    "summary": {"scored": len(scored), "winner_hits": hits, "method_hits": mhits}, **extras})
     return pages, out
 
 
@@ -570,6 +604,86 @@ def dream_pages(data: Path) -> tuple[list[Page], list[dict]]:
     return pages, items
 
 
+# --------------------------------------------------------------------------- track-record pages
+def track_pages(data: Path) -> list[Page]:
+    """/upsets, /predictable-fighters and /rankings/all-time-elo - evergreen lists from the site's own numbers."""
+    pages = []
+    ups = (_load(data / "track" / "upsets.json") or {}).get("upsets") or []
+    if ups:
+        rows = "".join(
+            f"<tr><td>{e(x['date'])}</td><td><a href=\"{fighter_path(x['winner_id'])}\">{e(x['winner'])}</a> beat "
+            f"<a href=\"{fighter_path(x['loser_id'])}\">{e(x['loser'])}</a></td><td>{pct(x['p_winner'], 1)}</td>"
+            f"<td>{e(METHOD_NAMES.get(x['method'] or '', x['method'] or ''))}</td><td>{e(x['event'])}</td></tr>" for x in ups[:60])
+        pages.append(Page(
+            "/upsets", f"Biggest UFC Upsets Since 2015, by the Numbers | {SITE}",
+            "The biggest UFC upsets since 2015 measured by a statistical model's pre-fight win chance for the eventual winner - "
+            "who beat the longest odds by the stats.",
+            wrap("<h1>Biggest UFC upsets since 2015, by the numbers</h1><p>Every UFC fight since 2015 was predicted by a model "
+                 "trained only on earlier fights, so these are honest pre-fight numbers. The list ranks the wins the model "
+                 "least expected: the lower the winner's chance, the bigger the upset. (These are statistical probabilities, "
+                 f"not betting odds.)</p><table><thead><tr><th>Date</th><th>Fight</th><th>Winner's chance</th><th>Method</th>"
+                 f"<th>Event</th></tr></thead><tbody>{rows}</tbody></table>"),
+            [breadcrumbs(("Biggest upsets", "/upsets"))]))
+    pr = _load(data / "track" / "predictable.json") or {}
+    if pr.get("most"):
+        def tbl(xs):
+            return ("<table><thead><tr><th>Fighter</th><th>Fights</th><th>Model right</th></tr></thead><tbody>" + "".join(
+                f"<tr><td><a href=\"{fighter_path(x['fighter_id'])}\">{e(x['name'])}</a></td><td>{x['n']}</td>"
+                f"<td>{x['hits']} ({pct(x['rate'])})</td></tr>" for x in xs) + "</tbody></table>")
+        pages.append(Page(
+            "/predictable-fighters", f"Most and Least Predictable UFC Fighters | {SITE}",
+            "Which UFC fighters are easiest and hardest to predict? How often a statistical model picked the winner of each "
+            "fighter's UFC fights since 2015.",
+            wrap(f"<h1>Most and least predictable UFC fighters</h1><p>How often the model picked the winner of each fighter's "
+                 f"UFC fights since 2015 (tested on past results, at least {pr.get('min_fights', 6)} fights). Unpredictable "
+                 f"fighters win when the numbers say they should lose - or lose when they should win.</p>"
+                 f"<h2>Most predictable</h2>{tbl(pr['most'])}<h2>Least predictable</h2>{tbl(pr['least'])}"),
+            [breadcrumbs(("Predictable fighters", "/predictable-fighters"))]))
+    elo = (_load(data / "insights" / "leaders_elo_peak.json") or {}).get("leaders") or []
+    if elo:
+        rows = "".join(f"<tr><td>{x['rank']}</td><td><a href=\"{fighter_path(x['fighter_id'])}\">{e(x['name'])}</a></td>"
+                       f"<td>{x['value']:.0f}</td><td>{e((x.get('info') or {}).get('peak_date') or '')}</td>"
+                       f"<td>{e(x.get('record') or '')}</td><td>{e(x.get('division') or '')}</td></tr>" for x in elo[:25])
+        pages.append(Page(
+            "/rankings/all-time-elo", f"Greatest UFC Fighters of All Time by Elo Rating | {SITE}",
+            "The highest Elo ratings ever reached in the UFC - an all-time ranking from every UFC fight result.",
+            wrap("<h1>Greatest UFC fighters of all time by Elo rating</h1><p>Elo rates every fighter from the results of every "
+                 "UFC fight: beating strong opponents raises a rating more than beating weak ones. This is each fighter's peak "
+                 "rating. Ratings from different eras are not perfectly comparable.</p><table><thead><tr><th>#</th>"
+                 f"<th>Fighter</th><th>Peak Elo</th><th>Peak date</th><th>UFC record</th><th>Division</th></tr></thead><tbody>{rows}"
+                 "</tbody></table><p>More rankings and leaders on the <a href=\"/insights\">Insights</a> page.</p>"),
+            [breadcrumbs(("All-time Elo", "/rankings/all-time-elo"))]))
+    return pages
+
+
+EMBED_CSS = ("body{margin:0;font:14px/1.4 'Helvetica Neue',Helvetica,Arial,sans-serif;background:#fff;color:#111}"
+             ".c{border:1px solid #e2e2e2;border-left:4px solid #d20a0a;padding:12px 14px}"
+             ".e{color:#d20a0a;font-weight:700;font-size:11px;letter-spacing:.06em;text-transform:uppercase}"
+             ".t{font-weight:800;font-size:17px;margin:4px 0}.bar{display:flex;height:10px;margin:8px 0 4px}"
+             ".a{background:#d20a0a}.b{background:#c6c6c6}.r{display:flex;justify-content:space-between;font-weight:700}"
+             ".m{color:#464646;font-size:12px;margin-top:6px}a{color:#d20a0a}"
+             "@media (prefers-color-scheme:dark){body{background:#111110;color:#f3f2ea}.c{border-color:#33332f}.m{color:#c3c2b7}}")
+
+
+def embed_page(fd: dict) -> str:
+    """A tiny standalone pick card for /embed/fights/<slug> (iframes on blogs, forums, Discord previews)."""
+    b = fd["bout"]
+    a, c = b["fighter1"]["name"], b["fighter2"]["name"]
+    pa = float(b.get("p_fighter1_wins") or 0.5)
+    pk = b["pick"]
+    rnd = round_phrase(pk)
+    url = f"{SITE_URL()}/fights/{fd['slug']}"
+    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,'
+            f'initial-scale=1"><meta name="robots" content="noindex"><link rel="canonical" href="{e(url)}"><title>{e(a)} vs. '
+            f'{e(c)} prediction</title><style>{EMBED_CSS}</style></head><body><div class="c"><div class="e">'
+            f'{e(fd["event"]["short_name"])} · {e(nice_date(fd["event"]["date"], False))}</div><div class="t">{e(a)} vs. {e(c)}</div>'
+            f'<div class="bar"><span class="{"a" if pa >= 0.5 else "b"}" style="width:{100 * pa:.1f}%"></span><span class="'
+            f'{"a" if pa < 0.5 else "b"}" style="width:{100 * (1 - pa):.1f}%"></span></div><div class="r"><span>{pct(pa)}</span>'
+            f'<span>{pct(1 - pa)}</span></div><div class="m">Pick: <strong>{e(pk["winner"])} {e(method_phrase(pk["method"]))}{e(rnd)}'
+            f'</strong> · just a prediction, not betting advice</div><div class="m"><a href="{e(url)}" target="_blank" '
+            f'rel="noopener">Forecast by MMA Predictor</a></div></div></body></html>')
+
+
 # --------------------------------------------------------------------------- other pages
 def hub_page(events: list[dict], past: list[dict], f: dict) -> Page:
     items = []
@@ -656,6 +770,9 @@ def fighter_summary(prof: dict, nf: dict | None) -> str:
     if nf:
         s += (f" Next fight: vs. {nf['opponent']} at {nf['event']} on {nice_date(nf['date'], False)} - the model picks "
               f"{nf['pick']} ({pct(nf['p_win'])}).")
+    mr = (prof.get("model_record") or {}).get("tested") or {}
+    if mr.get("n", 0) >= 3:
+        s += f" Tested on past results, the model picked the winner in {mr['hits']} of {name}'s {mr['n']} UFC fights since 2015."
     if st.get("slpm") is not None:
         s += (f" Career: {st['slpm']:.2f} significant strikes landed per minute"
               + (f" at {pct(st.get('sig_acc'))} accuracy" if st.get("sig_acc") is not None else "")
@@ -752,7 +869,26 @@ STATIC_PAGES = {
 }
 
 
-def model_page(f: dict) -> Page:
+def trust_html(data: Path) -> str:
+    t = _load(data / "track" / "trust.json") or {}
+    tested = t.get("tested") or {}
+    if not tested.get("n"):
+        return ""
+    rows = "".join(f"<tr><td>{e(x['tier'])}</td><td>{pct(x['from'])}-{pct(x['to'])}</td><td>{x['n']:,}</td><td>{pct(x['rate'])}</td></tr>"
+                   for x in tested.get("tiers") or [])
+    base = "".join(f"<li>{e(b['label'])}: {pct(b['rate'])} on the same {b['n']:,} fights (model {pct(b['model_rate'])})</li>"
+                   for b in t.get("baselines") or [])
+    live = t.get("live") or {}
+    lv = (f"<p>Live record (picks frozen before fight night): {live['hits']} of {live['n']} winners ({pct(live['rate'])}) "
+          f"over {live.get('events', 0)} events.</p>" if live.get("n") else "")
+    return (f"<h2>Confidence labels</h2><p>Every pick is labelled by its win probability. Tested on {tested['n']:,} fights:</p>"
+            f"<table><thead><tr><th>Label</th><th>Win probability</th><th>Fights</th><th>Winner right</th></tr></thead>"
+            f"<tbody>{rows}</tbody></table>"
+            + (f"<p>Brier score {tested['brier']:.3f} (lower is better; always saying 50% scores 0.250).</p>" if tested.get("brier") else "")
+            + (f"<h2>Compared with simple rules</h2><ul>{base}</ul>" if base else "") + lv + f"<p>{e(t.get('note', ''))}</p>")
+
+
+def model_page(f: dict, data: Path | None = None) -> Page:
     hl = ""
     if f.get("hl_top1") is not None:
         hl = (f" For headliners, predictions made {f.get('hl_horizon') or 60} days before an event ranked the real main event "
@@ -760,7 +896,10 @@ def model_page(f: dict) -> Page:
               f"({pct(f.get('hl_num_top1'))} #1 for numbered events) - most hits come from bookings already reported in the media.")
     body = (f"<h1>How accurate are MMA Predictor's UFC predictions?</h1><p>{e(accuracy_sentence(f))}"
             f"{' When the method was right, the round of a finish was right ' + pct(f['round']) + ' of the time.' if f.get('round') else ''}"
-            f"{e(hl)}</p><p>Every pick is also logged before fight night and scored afterwards in the live track record.</p>")
+            f"{e(hl)}</p><p>Every pick is also logged before fight night and scored afterwards in the live track record.</p>"
+            + (trust_html(data) if data else "")
+            + '<p><a href="/upsets">Biggest upsets by the numbers</a> · <a href="/predictable-fighters">Most and least '
+              'predictable fighters</a></p>')
     return Page("/model", f"UFC Prediction Accuracy & Live Track Record | {SITE}",
                 "How accurate are MMA Predictor's UFC picks? Winner, method and round accuracy on thousands of past fights, "
                 "and a live record scored after every event.", wrap(body))
@@ -927,7 +1066,8 @@ def build(out: Path, profiled: list[tuple[str, str, dict]] | None = None) -> dic
         "upcoming": [{"slug": ev["slug"], "key": ev["key"], "name": ev["name"], "date": ev["date"],
                       "hypothetical": ev["hypothetical"]} for ev in events],
         "past": [{"slug": p["slug"], "name": p["name"], "date": p["date"], "summary": p["summary"]} for p in past]})
-    pages += [hub_page(events, past, f), home_page(events, f), model_page(f)]
+    pages += [hub_page(events, past, f), home_page(events, f), model_page(f, data)]
+    pages += track_pages(data)
     ch = champions_page(data)
     if ch:
         pages.append(ch)
@@ -952,6 +1092,11 @@ def build(out: Path, profiled: list[tuple[str, str, dict]] | None = None) -> dic
         if pg:
             pages.append(pg)
             n_f += 1
+    for ev in events:   # embeddable pick cards (noindex, not in the sitemap)
+        for fd in ev.get("fight_data", []):
+            p_ = out / "embed" / "fights" / f"{fd['slug']}.html"
+            p_.parent.mkdir(parents=True, exist_ok=True)
+            p_.write_text(embed_page(fd), encoding="utf-8")
     _preview_images(out, events, pages, dreams)
     changed = write(out, pages)
     _write(out.parent / f"{out.name}-indexnow.json", {"urls": changed, "generated_at": db.utcnow_iso()})

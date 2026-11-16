@@ -325,9 +325,18 @@ export function FighterProfile() {
 
       <div className="stack">
         <Warnings items={d.warnings} />
-        {(d.seo?.summary || d.seo?.next_fight) && (
+        {(d.seo?.summary || d.seo?.next_fight || d.model_record) && (
           <div className="card fighter-summary">
             {d.seo?.summary && <p style={{ margin: 0 }}>{d.seo.summary}</p>}
+            {d.model_record && (d.model_record.tested.n > 0 || d.model_record.live.n > 0) && (
+              <p className="small" style={{ margin: "8px 0 0" }}>
+                <strong>Model record on {f.name}'s fights:</strong>{" "}
+                {d.model_record.tested.n > 0 && <>{d.model_record.tested.hits}-{d.model_record.tested.n - d.model_record.tested.hits} tested since 2015</>}
+                {d.model_record.tested.n > 0 && d.model_record.live.n > 0 && " · "}
+                {d.model_record.live.n > 0 && <>{d.model_record.live.hits}-{d.model_record.live.n - d.model_record.live.hits} live</>}
+                {" "}<Link className="tiny" to="/predictable-fighters">Most / least predictable fighters</Link>
+              </p>
+            )}
             {d.seo?.next_fight && (
               <p className="small" style={{ margin: "8px 0 0" }}>
                 <strong>Next fight:</strong> <Link to={d.seo.next_fight.fight_path}>{f.name} vs. {d.seo.next_fight.opponent} prediction</Link>

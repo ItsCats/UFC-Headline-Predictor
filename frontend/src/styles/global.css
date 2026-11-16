@@ -2620,3 +2620,32 @@ details.disclosure.card > summary {
   font-size: 13px;
   color: var(--text-secondary);
 }
+
+/* ---- confidence labels, embeds ------------------------------------------------------------------------- */
+.tier-badge {
+  text-decoration: none;
+  vertical-align: middle;
+}
+.tier-strong {
+  background: var(--accent);
+  color: #fff;
+}
+.tier-lean {
+  background: var(--surface-3);
+  color: var(--text-primary);
+}
+.tier-tossup {
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-strong);
+}
+.embed-code {
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: all;
+}

@@ -83,6 +83,37 @@ function Results({ p }: { p: EventPageData }) {
   );
 }
 
+function EventExtras({ p }: { p: EventPageData }) {
+  const changes = p.pick_changes ?? [];
+  if (!changes.length && !(p.facts ?? []).length && !p.lock) return null;
+  return (
+    <>
+      {(p.facts ?? []).length > 0 && (
+        <Card title="By the numbers" sub="Generated from the results">
+          <ul className="link-list">{(p.facts ?? []).map((f) => <li key={f}>{f}</li>)}</ul>
+        </Card>
+      )}
+      {changes.length > 0 && (
+        <Card title="Pick changes" sub="Picks are recomputed every day; these changed since they were first published">
+          <ul className="link-list small">
+            {changes.map((c) => (
+              <li key={c.fight}>
+                <strong>{c.fight}</strong>: first {c.first_pick} ({pct(c.first_p, 0)}, {date(c.first_at)}) → now {c.last_pick} ({pct(c.last_p, 0)})
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+      {p.lock && (
+        <p className="tiny muted" style={{ margin: 0 }}>
+          Final picks frozen {p.lock.locked_at.replace("T", " ").replace("Z", " UTC")} · SHA-256 fingerprint of the {p.lock.n} picks:{" "}
+          <code style={{ wordBreak: "break-all" }}>{p.lock.sha256}</code>
+        </p>
+      )}
+    </>
+  );
+}
+
 export function EventPage() {
   const { slug = "" } = useParams();
   const st = useApi((s) => api.eventPage(slug, s), [slug]);
@@ -115,6 +146,7 @@ export function EventPage() {
         {header}
         <div className="stack">
           <Results p={p} />
+          <EventExtras p={p} />
           <Faq items={p.faq} />
           <p className="small"><Link to="/predictions">Upcoming UFC predictions</Link> · <Link to="/model">Model accuracy & live record</Link></p>
         </div>
@@ -127,6 +159,7 @@ export function EventPage() {
       <Predictor key={slug} eventName={p.name} slug={slug} header={header} fightLinks={links}
         focus={window.location.hash === "#fight-picks"} />
       <div className="stack" style={{ marginTop: 16 }}>
+        <EventExtras p={p} />
         <Faq items={p.faq} />
         <OtherEvents items={p.others ?? []} />
       </div>
@@ -168,6 +201,9 @@ export function FightPage() {
             {b.fighter2.fighter_id && <li><Link to={`/fighters/${b.fighter2.fighter_id}`}>{b.fighter2.name} stats & record</Link></li>}
             <li><Link to={sim}>Run this fight in the Fight Simulator</Link></li>
           </ul>
+        </Card>
+        <Card title="Embed this pick" sub="For blogs, forums and fan sites - free to use with the credit link">
+          <pre className="embed-code">{`<iframe src="https://mmapredictor.net/embed/fights/${p.slug}" width="100%" height="170" style="border:0;max-width:520px" loading="lazy" title="${b.fighter1.name} vs. ${b.fighter2.name} prediction"></iframe>`}</pre>
         </Card>
       </div>
     </>

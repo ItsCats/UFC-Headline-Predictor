@@ -8,6 +8,7 @@ import type { CalibrationSeries, ModelPerformanceResponse } from "../api/types";
 import { AccuracySection } from "../components/Accuracy";
 import { AtAGlance } from "../components/AtAGlance";
 import { LiveRecord } from "../components/LiveRecord";
+import { TrustPanel } from "../components/TrustPanel";
 import { Badge } from "../components/Badges";
 import { ChartLegend, ThemedTooltip, useAxisProps, type SeriesSpec } from "../components/charts";
 import { Card, PageHeader, Segmented } from "../components/Common";
@@ -232,6 +233,7 @@ export function ModelPerformance() {
         whether the probabilities are calibrated.
       </PageHeader>
       {d && d.available && <div style={{ marginBottom: 20 }}><AtAGlance d={d} /></div>}
+      {isStaticMode() && <div style={{ marginBottom: 20 }}><TrustPanel /></div>}
       <div style={{ marginBottom: 20 }}>
         <AccuracySection />
         <LiveRecord />

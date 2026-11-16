@@ -15,6 +15,9 @@ const Predictor = page(() => import("./pages/Predictor"), "Predictor");
 const EventPage = page(() => import("./pages/EventPages"), "EventPage");
 const FightPage = page(() => import("./pages/EventPages"), "FightPage");
 const About = page(() => import("./pages/EventPages"), "About");
+const UpsetsPage = page(() => import("./pages/TrackPages"), "UpsetsPage");
+const PredictablePage = page(() => import("./pages/TrackPages"), "PredictablePage");
+const AllTimeEloPage = page(() => import("./pages/TrackPages"), "AllTimeEloPage");
 const DreamFightPage = page(() => import("./pages/EventPages"), "DreamFightPage");
 const DreamFightsHub = page(() => import("./pages/EventPages"), "DreamFightsHub");
 const Simulator = page(() => import("./pages/Simulator"), "Simulator");
@@ -48,6 +51,9 @@ export function App() {
             <Route path="/fights/:slug" element={<FightPage />} />
             <Route path="/about" element={<About />} />
             <Route path="/dream-fights" element={<DreamFightsHub />} />
+            <Route path="/upsets" element={<UpsetsPage />} />
+            <Route path="/predictable-fighters" element={<PredictablePage />} />
+            <Route path="/rankings/all-time-elo" element={<AllTimeEloPage />} />
             <Route path="/dream-fights/:slug" element={<DreamFightPage />} />
             <Route path="/simulator" element={<Simulator />} />
             <Route path="/privacy" element={<PrivacyPolicy />} />

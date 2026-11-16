@@ -520,6 +520,8 @@ export interface FighterDetail {
   warnings?: string[];
   /** Plain-language summary + next booked fight (written by the static export, seo.py). */
   seo?: { summary?: string; next_fight?: NextFight; path?: string };
+  /** How often the fight-pick model got this fighter's fights right (tested since 2015 / live). */
+  model_record?: { tested: { n: number; hits: number }; live: { n: number; hits: number } };
 }
 
 export interface NextFight {
@@ -535,11 +537,29 @@ export interface EventPageResult {
   actual_winner: string | null; actual_method: string | null; actual_round: number | null; outcome: string;
   method_hit: boolean | null; fighter1_id: string; fighter2_id: string;
 }
+export interface PickChange { fight: string; first_pick: string; first_p: number; first_at: string; last_pick: string; last_p: number; last_at: string }
+export interface PicksLock { locked_at: string; sha256: string; n: number }
+export interface TierStat { tier: string; from: number; to: number; n: number; hits: number; rate: number | null }
+export interface TrustPanel {
+  tiers_definition: { tier: string; from: number; to: number }[];
+  tested: { n: number; hits: number; rate: number | null; tiers: TierStat[]; brier?: number; years?: number[];
+    calibration: { from: number; to: number; n: number; mean_confidence: number; win_accuracy: number }[] };
+  baselines: { key: string; label: string; n: number; rate: number; model_rate: number; disagreements?: number; model_right_when_disagree?: number }[];
+  live: { n: number; hits: number; rate: number | null; tiers: TierStat[]; events?: number; since?: string };
+  model: { trained_at?: string; n_bouts?: number; version?: string };
+  note: string;
+}
+export interface UpsetItem {
+  bout_id: string; date: string; event: string; event_id: string; winner: string; winner_id: string; loser: string; loser_id: string;
+  p_winner: number; method: string | null; round: number | null; weight_class: string | null; main_event: boolean; title: boolean;
+}
+export interface PredictableFighter { fighter_id: string; name: string; n: number; hits: number; rate: number; log_loss: number }
 export interface EventPage {
   slug: string; path: string; status: "upcoming" | "hypothetical" | "past"; name: string; short_name: string;
   date: string | null; location?: string | null; event_id?: string; title: string; h1: string; intro: string; faq: FaqItem[];
   fights?: EventPageFight[]; others?: { slug: string; name: string; date: string | null }[];
   results?: EventPageResult[]; summary?: { scored: number; winner_hits: number; method_hits: number };
+  pick_changes?: PickChange[]; lock?: PicksLock | null; facts?: string[];
 }
 export interface FightPage {
   slug: string; title: string; h1: string; intro: string; faq: FaqItem[]; description: string;

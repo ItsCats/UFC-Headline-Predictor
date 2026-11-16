@@ -27,6 +27,27 @@ def _pair_key(a: str, b: str) -> str:
 
 
 # --------------------------------------------------------------------------- logging
+def _card_started(ev: dict) -> bool:
+    """True once the event's first bout has begun (ESPN start time; without one, from noon UTC on fight day)."""
+    from datetime import datetime, timezone
+
+    today = date.today().isoformat()
+    if not ev.get("date") or ev["date"] > today:
+        return False
+    if ev["date"] < today:
+        return True
+    now = datetime.now(timezone.utc)
+    try:
+        from .sources import espn_odds
+
+        st = (espn_odds.event_start_times(ev["event_id"]) or {}).get("first_bout_utc")
+        if st:
+            return now >= datetime.fromisoformat(st.replace("Z", "+00:00"))
+    except Exception:
+        pass
+    return now.hour >= 12
+
+
 def log_fight_picks() -> dict[str, int]:
     """Store today's fight picks for every upcoming announced bout (first + latest)."""
     from .fight_picks import upcoming_picks
@@ -36,6 +57,8 @@ def log_fight_picks() -> dict[str, int]:
     first_rows, last_rows = [], []
     for card in upcoming_picks():
         ev = card["event"]
+        if _card_started(ev):   # picks are frozen once the card begins (fight-night rebuilds must not change them)
+            continue
         days = (date.fromisoformat(ev["date"]) - date.today()).days
         for b in card["bouts"]:
             f1, f2 = b["fighter1"]["fighter_id"], b["fighter2"]["fighter_id"]
@@ -69,10 +92,44 @@ def log_fight_picks() -> dict[str, int]:
 _METHOD = {"KO/TKO": "KO/TKO", "SUB": "Submission", "DEC_U": "Decision", "DEC_S": "Decision", "DEC_M": "Decision"}
 
 
+def _espn_results(event_id: str, event_date: str) -> dict[str, dict]:
+    """Results of a just-finished card from ESPN (UFCStats can take a day): pair key -> bout dict like the bouts table.
+
+    Used only while UFCStats has no result yet; ESPN posts official results as each fight ends, so fight-night
+    rebuilds can score picks (and grade the "you vs the model" game) during the card."""
+    from .sources import espn
+
+    espn_id = event_id.split(":", 1)[1] if event_id.startswith("espn:") else None
+    if not espn_id:
+        r = db.query("SELECT espn_id FROM events WHERE event_id=?", (event_id,))
+        espn_id = r[0]["espn_id"] if r and r[0]["espn_id"] else None
+    if not espn_id:
+        return {}
+    try:
+        card = espn.event_card(espn_id, event_date)
+    except Exception as exc:
+        log.info("ESPN results for %s unavailable: %s", event_id, exc)
+        return {}
+    by_espn = {r["espn_id"]: r["fighter_id"] for r in db.query("SELECT fighter_id, espn_id FROM fighters WHERE espn_id IS NOT NULL")}
+    out = {}
+    for b in card.get("bouts") or []:
+        if b.get("status") != "post" or b.get("cancelled") or b.get("is_tba"):
+            continue
+        f1 = by_espn.get((b.get("fighter1_ref") or {}).get("espn_id"))
+        f2 = by_espn.get((b.get("fighter2_ref") or {}).get("espn_id"))
+        if not f1 or not f2:
+            continue
+        winner = f1 if b.get("winner_name") == b["fighter1_name"] else f2 if b.get("winner_name") == b["fighter2_name"] else None
+        out[_pair_key(f1, f2)] = {"winner_id": winner, "result": b.get("result"), "method": b.get("method"), "round": b.get("round")}
+    return out
+
+
 def score_fight_picks() -> dict[str, int]:
-    """Score logged picks whose event has taken place."""
+    """Score logged picks whose event has taken place (UFCStats results; ESPN for the first days after a card)."""
     today = date.today().isoformat()
-    rows = db.query("SELECT rowid, * FROM pick_log WHERE scored_at IS NULL AND event_date < ?", (today,))
+    # fight night: a card that started yesterday (UTC) or today can already have results
+    rows = db.query("SELECT rowid, * FROM pick_log WHERE scored_at IS NULL AND event_date <= ?", (today,))
+    espn_cache: dict[str, dict[str, dict]] = {}
     scored = cancelled = 0
     updates = []
     for r in rows:
@@ -81,6 +138,12 @@ def score_fight_picks() -> dict[str, int]:
         b = db.query("""SELECT b.* FROM bouts b JOIN events e USING(event_id)
                         WHERE e.date BETWEEN ? AND ? AND ((b.fighter1_id=? AND b.fighter2_id=?) OR (b.fighter1_id=? AND b.fighter2_id=?))""",
                      (lo, hi, r["fighter1_id"], r["fighter2_id"], r["fighter2_id"], r["fighter1_id"]))
+        if not b and r["event_date"] >= (date.today() - timedelta(days=3)).isoformat():
+            if r["event_id"] not in espn_cache:
+                espn_cache[r["event_id"]] = _espn_results(r["event_id"], r["event_date"])
+            eb = espn_cache[r["event_id"]].get(r["pair"])
+            if eb and eb["result"] in ("win", "draw", "nc"):
+                b = [eb]
         if not b:
             if r["event_date"] < (date.today() - timedelta(days=4)).isoformat():   # results are in by now: it did not happen
                 updates.append({"id": r["rowid"], "status": "no_contest_or_cancelled", "aw": None, "am": None, "ar": None,
@@ -96,7 +159,7 @@ def score_fight_picks() -> dict[str, int]:
             continue
         wh = int(b["winner_id"] == r["winner_id"])
         mh = int(wh and method == r["method"])
-        rh = int(mh and method != "Decision" and r["round"] is not None and int(b["round"]) == int(r["round"]))
+        rh = int(mh and method != "Decision" and r["round"] is not None and b["round"] is not None and int(b["round"]) == int(r["round"]))
         updates.append({"id": r["rowid"], "status": "scored", "aw": b["winner_id"], "am": method, "ar": b["round"],
                         "wh": wh, "mh": mh, "rh": rh})
         scored += 1
