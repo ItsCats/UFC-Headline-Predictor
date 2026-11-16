@@ -77,3 +77,34 @@ Full research report: [SEO_RESEARCH.md](SEO_RESEARCH.md).
 - **Big queries:** "UFC 335 predictions" is dominated by betting sites and big media, and usually takes months.
 - **Peaks:** traffic will spike in fight week and around announcements.
 - **What actually counts:** the graded track record, which builds with every event.
+
+## Built from the competitor research (see COMPETITOR_RESEARCH.md)
+
+- **"You vs the model" pick game** on every event page.
+  - Picks are saved in the visitor's own browser.
+  - Graded after the card, with a season record.
+  - A share link with the picks in it, and a downloadable pick card.
+- **Confidence labels on every pick.** In testing: Strong (70%+) won 79% of the time, Lean 67%, Toss-up 55%.
+- **"Can you trust the fight picks?" panel** on Model Performance:
+  - tested and live results kept apart;
+  - Brier score;
+  - comparisons with the higher-Elo fighter and the betting favourite, on the same fights.
+- **Model vs the betting favourites** on each past event, and a "where the model disagrees with the favourite" box on upcoming events.
+  - This shows only who the favourite was: no odds and no sportsbook names.
+  - It uses ESPN's pre-fight lines, which exist from 2019 on.
+- **Each fighter's model record** on their page.
+- **New pages:** /upsets, /predictable-fighters, /rankings/all-time-elo.
+- **Post-event "by the numbers" facts**, a pick-change log, and a SHA-256 fingerprint of the frozen final picks.
+- **Countdown and start times** in the visitor's own time zone.
+- **Fight-night refreshes** on weekends.
+  - Results come from ESPN while UFCStats catches up.
+  - Picks never change once a card starts.
+- **Embeddable pick cards:** an embed snippet on each fight page.
+- **Win-chance points** on every "why this pick" factor.
+
+## Later (needs an account or a server)
+
+- **A free newsletter:** Kit (up to 10k subscribers) or beehiiv (2.5k).
+- **A Discord server or subreddit link** for discussion.
+- **Crowd-pick percentages per fight:** needs somewhere to store votes, e.g. Cloudflare's free tier.
+- **Nickname leaderboards for the pick game:** needs identity, anti-cheat and moderation, so it comes last.
