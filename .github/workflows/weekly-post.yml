@@ -1,0 +1,42 @@
+# Fight-week post to X and Bluesky every Thursday (scripts/weekly_post.py).
+# Posts only to platforms whose secrets are set; with none set it just prints the post in the run log.
+#   X:        X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN, X_ACCESS_SECRET
+#   Bluesky:  BLUESKY_HANDLE, BLUESKY_APP_PASSWORD
+name: Weekly fight-week post
+
+on:
+  schedule:
+    - cron: "41 16 * * 4"        # Thursdays 16:41 UTC (late morning US Eastern)
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only show the post, publish nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Write and publish this week's post
+        env:
+          X_API_KEY: ${{ secrets.X_API_KEY }}
+          X_API_SECRET: ${{ secrets.X_API_SECRET }}
+          X_ACCESS_TOKEN: ${{ secrets.X_ACCESS_TOKEN }}
+          X_ACCESS_SECRET: ${{ secrets.X_ACCESS_SECRET }}
+          BLUESKY_HANDLE: ${{ secrets.BLUESKY_HANDLE }}
+          BLUESKY_APP_PASSWORD: ${{ secrets.BLUESKY_APP_PASSWORD }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" = "true" ]; then
+            python scripts/weekly_post.py --dry-run
+          else
+            python scripts/weekly_post.py
+          fi
