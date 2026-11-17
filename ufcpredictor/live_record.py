@@ -64,7 +64,7 @@ def log_fight_picks() -> dict[str, int]:
             f1, f2 = b["fighter1"]["fighter_id"], b["fighter2"]["fighter_id"]
             if not f1 or not f2:
                 continue
-            pk = b["pick"]
+            pk = b["pick"]       # the default variant's pick; payload (the bout JSON) also holds b["stats_only"]
             row = {"event_id": ev["event_id"], "pair": _pair_key(f1, f2), "event_name": ev["name"], "event_date": ev["date"],
                    "fighter1_id": f1, "fighter2_id": f2, "fighter1_name": b["fighter1"]["name"],
                    "fighter2_name": b["fighter2"]["name"], "is_main_event": int(b["is_main_event"]), "made_at": now,

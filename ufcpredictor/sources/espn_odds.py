@@ -510,6 +510,40 @@ def favourites_by_bout() -> dict[str, tuple[str, float]]:
         "WHERE bout_id IS NOT NULL AND favourite_id IS NOT NULL AND p_favourite IS NOT NULL")}
 
 
+# captures that are pre-fight lines by construction: ``pre_fight`` is read before the bout's segment starts and frozen
+# afterwards; ``archive`` is ESPN's stored pre-fight (closing) line with in-play feeds skipped (see the docstring)
+PRE_FIGHT_CAPTURES = ("pre_fight", "archive")
+
+
+def lines_by_bout() -> dict[str, tuple[str | None, float]]:
+    """``{bout_id: (favourite_id or None, p_favourite)}`` for completed bouts with a pre-fight line, pick'ems included
+    (``favourite_id`` None, ``p_favourite`` 0.5). Lines whose favourite is not mapped to our fighters are left out.
+
+    For the fight-pick model's market feature (internal; the numbers are never exported)."""
+    rows = db.query(
+        "SELECT bout_id, favourite_id, favourite_espn_id, p_favourite FROM bout_favourites WHERE bout_id IS NOT NULL "
+        "AND p_favourite IS NOT NULL AND capture IN (%s)" % ",".join("?" * len(PRE_FIGHT_CAPTURES)), PRE_FIGHT_CAPTURES)
+    out: dict[str, tuple[str | None, float]] = {}
+    for r in rows:
+        if r["favourite_id"]:
+            out[r["bout_id"]] = (r["favourite_id"], float(r["p_favourite"]))
+        elif r["favourite_espn_id"] is None:          # pick'em
+            out[r["bout_id"]] = (None, 0.5)
+    return out
+
+
+def upcoming_line(event_id: str, f1_id: str, f2_id: str) -> tuple[str | None, float] | None:
+    """Like :func:`upcoming_favourite`, but a pick'em is ``(None, 0.5)`` instead of None. None = no line."""
+    if not (event_id and f1_id and f2_id):
+        return None
+    r = _pair_row("bout_favourites", "favourite_id, favourite_espn_id, p_favourite", event_id, f1_id, f2_id)
+    if not r or r["p_favourite"] is None:
+        return None
+    if r["favourite_id"]:
+        return r["favourite_id"], float(r["p_favourite"])
+    return (None, 0.5) if r["favourite_espn_id"] is None else None
+
+
 def _pair_row(table: str, cols: str, event_id: str, f1: str, f2: str) -> dict | None:
     rows = db.query(f"SELECT {cols} FROM {table} WHERE event_id=? AND ((fighter1_id=? AND fighter2_id=?) OR "
                     f"(fighter1_id=? AND fighter2_id=?)) LIMIT 1", (event_id, f1, f2, f2, f1))

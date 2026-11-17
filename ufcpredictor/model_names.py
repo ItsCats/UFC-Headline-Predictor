@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 NAMES = {
+    # internal version = fight_picks.feature_signature() (v5: with-betting-odds and stats-only variants -> 3.0)
     "fight": ("KnockoutCast", "Fight picks: winner, method and round of every fight"),
     "headliner": ("CardCast", "Who will headline each UFC event"),
     "champions": ("CrownCast", "Each fighter's chance of winning a UFC title"),

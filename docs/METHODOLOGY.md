@@ -325,6 +325,11 @@ custom/hypothetical predictions and the job controls.
 
 `ufcpredictor/fight_picks.py`, shown on the Event Predictor page and the dashboard; CLI `python -m ufcpredictor picks`.
 
+Since v5 (KnockoutCast 3.0) there are two variants, trained on the same bouts: **stats only** (everything below; also
+the Fight Simulator's model) and **with betting odds** (the same model plus the betting market's pre-fight view,
+see "Betting market" at the end of this section). The site shows the with-betting-odds picks by default on bouts
+with a line and the stats-only picks everywhere else, with a toggle.
+
 * **Model**: six outcomes (fighter A / B × KO-TKO / submission / decision). Regularised LightGBM (200 trees, 8
   leaves, 120 bouts per leaf, L2 20) blended 70/30 with a multinomial logistic regression (standardised, imputed)
   on the same features. Both are trained on both corner orientations and averaged over both when predicting, so the
@@ -420,3 +425,68 @@ model):
 * **Limits**: the method and round are much harder than the winner (exact winner + method about 34%, round about
   49% of finishes). Winner accuracy from UFC statistics alone tops out around 62-63%. Picks are statistical
   estimates, not betting advice.
+
+### Betting market (v5, 2026-11-17)
+
+* **Data**: `ufcpredictor/sources/espn_odds.py` keeps, per bout, who ESPN's pre-fight line favours and the no-vig
+  implied probability (`espn_odds.lines_by_bout`, pick'ems as 0.5). Completed bouts carry ESPN's archived pre-fight
+  (closing) line, in-play feeds skipped; upcoming bouts the latest line, frozen once the card segment starts. Only
+  captures `pre_fight` and `archive` are read, so no line taken during or after a fight can enter. Lines exist from
+  2019-04 on (none 2015-2018), and ESPN's archive has none for most cards from 2025-12 to 2026-08.
+* **Features** (`MARKET_COLS`, part of the design matrix, `pair_matrix(..., market=)`): `market_p_a` = the market's
+  probability that corner A wins (NaN without a line), `market_logit_a` its log-odds (0 without a line) and
+  `has_market`. Swapping corners turns `market_p_a` into 1 - value and negates the log-odds, like `elo_win_prob`.
+* **With-betting-odds model** (`FightPickModel(market=True)`): the stats-only trees + regression, and on bouts with a
+  line the winner probability blended with the market: logit P(A wins) = a · logit P_stats(A wins) + b · market
+  log-odds, with a and b fitted by a logistic regression without intercept on both corner orientations (so it stays
+  corner symmetric) - **inside the training data**: the outcome model refitted on all but its last 3 years predicts
+  the bouts with a line in those years (at least 200, otherwise no blend). Each side's method shares are kept, so
+  method and round picks of the same winner do not change. On the full data (fitted on the 1,099 bouts with a line
+  of 2024-2026) a = 0.30, b = 0.99: the market carries most of the weight, the statistics a little. Bouts without a line get exactly the stats-only prediction. The "why"
+  list gets a **Betting favourite** factor that names the favourite (never a price).
+* **Payload** (`predict_card`): the top-level fields of each bout are the default variant (`"variant": "market"`
+  when the bout has a line and the market variant is adopted, else `"stats"`), `stats_only` always holds the
+  stats-only prediction, `market` only `{"available", "favourite"}`; the card has `variants` (default, the two
+  labels, bouts with a line). No prices, implied probabilities or bookmakers are exported. The pick log keeps logging
+  the default pick; its payload holds the stats-only one. The simulator always exports the stats-only model.
+* **Adoption rule** (`compare_variants`, run by `train()` on the two rolling-origin backtests): the market variant is
+  the default only if, on bouts with a line, its winner log loss improves with a 95% paired-bootstrap interval below
+  zero and its outcome log loss is not significantly worse, and on bouts without a line it is not significantly
+  worse. **Adopted** (`default_variant = "market"`).
+
+Rolling origin 2015-2026 (5,819 bouts; 3,337 with a line, 2,482 without; "favourite" = pick the betting favourite, a
+pick'em counting half; calibration error = bout-weighted |confidence − hit rate| over the confidence buckets):
+
+| Bouts | Variant | Winner | Winner log loss | Outcome log loss | Method if winner right | Exact | Round (finishes) | Round log loss given method | Calibration error |
+|---|---|---|---|---|---|---|---|---|---|
+| all 5,819 | stats only | 62.0% | 0.6483 | 1.5900 | 54.1% | 33.7% | 49.4% | 1.0575 | 0.028 |
+| all 5,819 | **with betting odds (default)** | **64.6%** | **0.6257** | **1.5675** | 54.1% | 34.9% | 49.3% | 1.0575 | 0.015 |
+| with a line 3,337 | stats only | 62.0% | 0.6485 | 1.5844 | 54.2% | 33.9% | 49.5% | 1.0475 | 0.030 |
+| with a line 3,337 | **with betting odds** | **66.4%** | **0.6092** | **1.5452** | 54.2% | 36.0% | 49.4% | 1.0475 | 0.023 |
+| with a line 3,337 | pick the favourite | 67.4% | 0.6048 | - | - | - | - | - | - |
+| no line 2,482 | both (identical) | 62.1% | 0.6480 | 1.5976 | 54.0% | 33.4% | 49.2% | 1.0705 | 0.025 |
+
+Paired bootstrap, with betting odds minus stats only (2,000 resamples): bouts with a line - winner +4.4 points (+2.9
+to +6.0), winner log loss -0.0393 (-0.0483 to -0.0295), outcome log loss -0.0393 (-0.0483 to -0.0295; the same,
+because only the winner split moves); all bouts - winner +2.5 points (+1.6 to +3.4), winner log loss -0.0225
+(-0.0282 to -0.0169); bouts without a line 0 by construction.
+
+* **Against the favourite**: on 2019 bouts the market variant cannot use the market yet (no lines before 2019 in its
+  training data), which explains the gap above. From 2020 on (3,043 bouts) it matches the favourite: winner 67.5% vs
+  67.7%, winner log loss 0.6019 vs 0.6026 (difference -0.0007, -0.0032 to +0.0019), against 62.7% / 0.6450 for stats
+  only. The statistics add little to a closing line; the value of the variant is a calibrated probability, a method
+  and a round on top of the market's winner.
+* **Rejected variants** (bouts with a line; Δ winner log loss against stats only; last column the same on bouts
+  without a line):
+
+| With-market variant | Winner | Winner log loss | Outcome log loss | Δ with a line (95% interval) | Δ without a line |
+|---|---|---|---|---|---|
+| market columns as inputs of the trees + regression | 65.8% | 0.6202 | 1.5577 | -0.0283 (-0.0333 to -0.0234) | +0.0021 (+0.0010 to +0.0031) |
+| ... without `has_market` | 66.1% | 0.6198 | 1.5569 | -0.0287 (-0.0337 to -0.0237) | +0.0021 (+0.0010 to +0.0032) |
+| ... regression weight 0.5 | 65.8% | 0.6198 | 1.5614 | -0.0287 (-0.0343 to -0.0231) | +0.0011 (-0.0009 to +0.0031) |
+| ... + the market blend | 66.6% | 0.6096 | 1.5471 | -0.0389 (-0.0479 to -0.0290) | +0.0021 (+0.0010 to +0.0031) |
+| **stats-only model + market blend (adopted)** | **66.4%** | **0.6092** | **1.5452** | **-0.0393 (-0.0483 to -0.0295)** | **0** |
+
+  The trees use a strong single input poorly under the regularisation that suits the weak statistical signals, and
+  with the market as an input the model reads "no line" as the pre-2019 era, which hurt the 2026 bouts whose lines
+  ESPN did not archive.

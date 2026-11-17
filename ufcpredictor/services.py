@@ -390,4 +390,12 @@ def fight_pick_summary() -> dict[str, Any] | None:
         return None
     keys = ("n_bouts", "years", "winner_accuracy", "elo_winner_accuracy", "winner_log_loss", "method_accuracy_given_winner",
             "exact_outcome_accuracy", "round_accuracy_finishes", "debut_bouts", "debut_winner_accuracy", "share_decisions")
-    return _clean({k: ev.get(k) for k in keys})
+    out = {k: ev.get(k) for k in keys}
+    # stats only vs with the betting market on the backtest bouts with a line (accuracies only, no odds)
+    var = (b or {}).get("variants") or {}
+    wl = var.get("with_line") or {}
+    if wl.get("stats") and wl.get("market"):
+        mk = ("n", "winner_accuracy", "winner_log_loss", "method_accuracy_given_winner", "exact_outcome_accuracy")
+        out["variants"] = {"default": (b or {}).get("default_variant"), "first_line": var.get("first_line"),
+                           "with_line": {v: {k: (wl.get(v) or {}).get(k) for k in mk} for v in ("stats", "market", "favourite")}}
+    return _clean(out)
