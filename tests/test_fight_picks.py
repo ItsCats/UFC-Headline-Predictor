@@ -344,3 +344,192 @@ def test_live_replacements(tmp_db):
     assert out[0] == ("b", 12.0)          # from the withdrawal note: Alpha One's opponent pulled out
     assert out[1] == ("e", 10.0)          # a late addition to an announced card
     assert out[2][0] is None              # booked two months out
+
+
+# --------------------------------------------------------------------------- betting market (v5)
+def _add_lines(world, every: int = 2, seed: int = 1):
+    """Pre-fight lines for every ``every``-th bout of the second half of the world: the winner is the favourite about
+    70% of the time; one pick'em and one line of an unknown capture type (must be ignored)."""
+    import random
+
+    rnd = random.Random(seed)
+    bouts = world["bouts"][len(world["bouts"]) // 2::every]
+    rows = []
+    for k, b in enumerate(bouts):
+        loser = b["fighter2_id"] if b["winner_id"] == b["fighter1_id"] else b["fighter1_id"]
+        fav = b["winner_id"] if rnd.random() < 0.7 else loser
+        rows.append({"espn_competition_id": f"c{k}", "espn_event_id": "e", "event_id": b["event_id"], "bout_id": b["bout_id"],
+                     "fighter1_id": b["fighter1_id"], "fighter2_id": b["fighter2_id"], "favourite_espn_id": f"x{fav}",
+                     "favourite_id": fav, "p_favourite": round(0.55 + 0.3 * rnd.random(), 3), "source": "espn",
+                     "is_final": 1, "capture": "archive"})
+    rows[0].update(favourite_espn_id=None, favourite_id=None, p_favourite=0.5)          # pick'em
+    rows[1].update(capture="in_play")                                                   # never used
+    with db.session() as conn:
+        db.upsert_many(conn, "bout_favourites", rows, ["espn_competition_id"])
+    return rows
+
+
+def test_market_feature_and_corner_symmetry(tmp_db, monkeypatch):
+    assert F.market_p_a(("a", 0.7), "a", "b") == 0.7 and abs(F.market_p_a(("b", 0.7), "a", "b") - 0.3) < 1e-12
+    assert F.market_p_a((None, 0.5), "a", "b") == 0.5                                   # pick'em
+    assert np.isnan(F.market_p_a(("z", 0.7), "a", "b")) and np.isnan(F.market_p_a(None, "a", "b"))
+    w = make_world(n_events=60)
+    lines = _add_lines(w)
+    D = F.training_data(_ctx(), start="2000-01-01")
+    by = D.set_index("bout_id")
+    pick_em, in_play, normal = lines[0], lines[1], lines[2]
+    assert by.loc[pick_em["bout_id"], "market_p_a"] == 0.5 and by.loc[pick_em["bout_id"], "has_market"] == 1
+    assert np.isnan(by.loc[in_play["bout_id"], "market_p_a"]) and by.loc[in_play["bout_id"], "has_market"] == 0
+    exp = normal["p_favourite"] if normal["favourite_id"] == normal["fighter1_id"] else 1 - normal["p_favourite"]
+    assert abs(by.loc[normal["bout_id"], "market_p_a"] - exp) < 1e-9
+    first_line = min(D.loc[D["has_market"] > 0, "date"])
+    assert D.loc[D["date"] < first_line, "market_p_a"].isna().all()       # no line: NaN, log-odds 0
+    assert (D.loc[D["has_market"] == 0, "market_logit_a"] == 0).all()
+    # swapping corners: P(A) -> 1 - P(A), log-odds negated, the indicator unchanged; swapping twice is the identity
+    S = F._swap(D)
+    m = D["has_market"] > 0
+    assert np.allclose(S.loc[m, "market_p_a"], 1 - D.loc[m, "market_p_a"])
+    assert np.allclose(S["market_logit_a"], -D["market_logit_a"]) and S["has_market"].equals(D["has_market"])
+    SS = F._swap(S)
+    assert np.allclose(SS["market_p_a"], D["market_p_a"], equal_nan=True)
+    # the stats-only model never sees the market. The with-market model: the same trees + regression, and on bouts
+    # with a line a blend with the market log-odds whose weights are chosen inside the training data
+    monkeypatch.setattr(F, "MARKET_BLEND_INNER_YEARS", 1)       # the small world spans 2.3 years
+    monkeypatch.setattr(F, "MARKET_BLEND_MIN_BOUTS", 20)
+    st = F.FightPickModel().fit(D)
+    mk = F.FightPickModel(market=True).fit(D)
+    assert not set(st.cols) & set(F.MARKET_COLS) and not set(st.lr_cols) & set(F.MARKET_COLS)
+    assert mk.cols == st.cols and mk.blend is not None and mk.blend["b"] > 0 and st.blend is None
+    X = D.head(40).reset_index(drop=True)
+    nl = X["has_market"].to_numpy() == 0
+    assert nl.any() and np.allclose(mk.outcome_proba(X)[nl], st.outcome_proba(X)[nl])   # no line: stats only
+    # the experimental variant with the market as an input of the trees and the regression
+    mf = F.FightPickModel(market=True, market_features=True, market_blend=False).fit(D)
+    assert set(F.MARKET_COLS) <= set(mf.cols) and {"market_logit_a", "has_market"} <= set(mf.lr_cols)
+    for m_ in (mk, mf):
+        p, q = m_.outcome_proba(X), m_.outcome_proba(F._swap(X))
+        assert np.allclose(p, q[:, F.SWAP], atol=1e-9)                   # corner symmetric with the market too
+        assert np.allclose(p.sum(axis=1), 1)
+    # the market moves the with-market model: making corner A a heavy favourite raises P(A wins)
+    lo = X.assign(**F.market_columns(np.full(len(X), 0.2)))
+    hi = X.assign(**F.market_columns(np.full(len(X), 0.8)))
+    assert (mk.outcome_proba(hi)[:, :3].sum(axis=1) > mk.outcome_proba(lo)[:, :3].sum(axis=1)).all()
+    # ... keeping each side's method shares (the blend only moves the winner split)
+    ph, ps = mk.outcome_proba(hi), st.outcome_proba(hi)
+    assert np.allclose(ph[:, :3] / ph[:, :3].sum(axis=1, keepdims=True), ps[:, :3] / ps[:, :3].sum(axis=1, keepdims=True))
+    assert (mf.outcome_proba(hi)[:, :3].sum(axis=1) > mf.outcome_proba(lo)[:, :3].sum(axis=1)).mean() > 0.9
+    # ... but not the stats-only one
+    assert np.allclose(st.outcome_proba(hi), st.outcome_proba(lo))
+    # explanations of the with-market model name the favourite, without numbers
+    A = D[[c for c in D.columns if c.startswith("a_")]].head(40).rename(columns=lambda c: c[2:]).reset_index(drop=True)
+    B = D[[c for c in D.columns if c.startswith("b_")]].head(40).rename(columns=lambda c: c[2:]).reset_index(drop=True)
+    Xh = hi.reset_index(drop=True)
+    pa = mk.outcome_proba(Xh)[:, :3].sum(axis=1)
+    why = F.explain_picks(mk, Xh, A, B, ["Ann"] * 40, ["Bea"] * 40, [bool(v >= 0.5) for v in pa])
+    for wy, p_ann in zip(why, pa):
+        fav = [f for f in wy["factors_for"] + wy["factors_against"] if f["key"] == "market"]
+        assert len(fav) == 1 and fav[0]["label"] == "Betting favourite" and fav[0]["detail"] == "Ann is the betting favourite"
+        # the line pushes toward Ann: for the pick when Ann is picked, against it otherwise
+        assert fav[0] in (wy["factors_for"] if p_ann >= 0.5 else wy["factors_against"])
+    assert not any(f["key"] == "market" for wy in F.explain_picks(st, Xh, A, B, ["Ann"] * 40, ["Bea"] * 40, [True] * 40)
+                   for f in wy["factors_for"] + wy["factors_against"])
+
+
+def test_compare_variants_decision():
+    import pandas as pd
+
+    rng = np.random.default_rng(0)
+    n = 1200
+    y = rng.integers(0, 6, n)
+    pc = [f"p{k}" for k in range(6)]
+
+    def frame(sharp):
+        P = np.full((n, 6), (1 - sharp) / 5)
+        P[np.arange(n), y] = sharp
+        return pd.DataFrame(P, columns=pc).assign(bout_id=[f"b{i}" for i in range(n)], y=y, round_hit=np.nan,
+                                                   round_pick=np.nan, p_round_true_method=np.nan)
+
+    D = pd.DataFrame({"bout_id": [f"b{i}" for i in range(n)], "date": ["2020-01-01"] * n,
+                      "market_p_a": np.where(np.arange(n) % 2 == 0, np.where(y < 3, 0.7, 0.3), np.nan)})
+    Rs = frame(0.3)
+    line = D["market_p_a"].notna().to_numpy()
+    better = Rs.copy()
+    better.loc[line, pc] = frame(0.4).loc[line, pc].to_numpy()          # better on bouts with a line, same elsewhere
+    cmp = F.compare_variants(D, Rs, better, n_boot=200)
+    assert cmp["n_with_line"] == n // 2 and cmp["n_without_line"] == n - n // 2 and cmp["adopt_market"]
+    assert cmp["overall"]["favourite"]["n"] == n // 2 and cmp["overall"]["favourite"]["winner_accuracy"] == 1.0
+    assert cmp["overall"]["default"]["winner_log_loss"] == pytest.approx(cmp["overall"]["market"]["winner_log_loss"])
+    assert cmp["without_line"]["market_minus_stats"]["d_win_ll"]["mean"] == 0
+    worse = better.copy()
+    worse.loc[~line, pc] = frame(0.2).loc[~line, pc].to_numpy()          # hurts bouts without a line
+    assert not F.compare_variants(D, Rs, worse, n_boot=200)["adopt_market"]
+    assert not F.compare_variants(D, Rs, Rs, n_boot=200)["adopt_market"]            # no improvement: stats only
+
+
+def test_predict_card_variants_contract(tmp_db, monkeypatch):
+    import json as _json
+
+    w = make_world(n_events=60)
+    _add_lines(w)
+    monkeypatch.setattr(F, "MARKET_BLEND_INNER_YEARS", 1)       # the small world spans 2.3 years
+    monkeypatch.setattr(F, "MARKET_BLEND_MIN_BOUTS", 20)
+    D = F.training_data(_ctx(), start="2000-01-01")
+    bundle = {"model": F.FightPickModel().fit(D), "market_model": F.FightPickModel(market=True).fit(D),
+              "default_variant": "market", "evaluation": None, "market_evaluation": None, "trained_at": "x",
+              "n_bouts": len(D), "data_until": "x", "feature_signature": F.feature_signature()}
+    monkeypatch.setattr(F, "load", lambda: bundle)
+    ev_date = (date.today() + timedelta(days=10)).isoformat()
+    ids = [r["fighter_id"] for r in db.query("SELECT fighter_id FROM fighters WHERE fighter_id LIKE 'we%' ORDER BY fighter_id")]
+    names = {r["fighter_id"]: r["name"] for r in db.query("SELECT fighter_id, name FROM fighters")}
+    with db.session() as conn:
+        db.upsert_many(conn, "events", [{"event_id": "up2", "name": "UFC Fight Night: X vs. Y", "date": ev_date,
+                                         "event_type": "fight_night", "status": "scheduled", "source": "t", "retrieved_at": "x"}], ["event_id"])
+        db.upsert_many(conn, "scheduled_bouts", [
+            {"event_id": "up2", "source": "espn", "bout_order": k, "is_main_event": int(k == 0), "fighter1_name": names[ids[2 * k]],
+             "fighter2_name": names[ids[2 * k + 1]], "fighter1_id": ids[2 * k], "fighter2_id": ids[2 * k + 1],
+             "weight_class": "Welterweight", "first_seen_at": "x", "last_seen_at": "2026-01-02"} for k in range(3)],
+            ["event_id", "source", "fighter1_name", "fighter2_name"])
+        # upcoming lines: bout 0 fighter 2 a heavy favourite (ESPN lists the athletes the other way round), bout 1 a pick'em
+        db.upsert_many(conn, "bout_favourites", [
+            {"espn_competition_id": "u0", "espn_event_id": "e2", "event_id": "up2", "fighter1_id": ids[1], "fighter2_id": ids[0],
+             "favourite_espn_id": "k", "favourite_id": ids[1], "p_favourite": 0.85, "source": "espn", "is_final": 0,
+             "capture": "pre_fight"},
+            {"espn_competition_id": "u1", "espn_event_id": "e2", "event_id": "up2", "fighter1_id": ids[2], "fighter2_id": ids[3],
+             "favourite_espn_id": None, "favourite_id": None, "p_favourite": 0.5, "source": "espn", "is_final": 0,
+             "capture": "pre_fight"}], ["espn_competition_id"])
+    from ufcpredictor import predict as PR
+    monkeypatch.setattr(PR, "live_context", _ctx)
+    event = db.query("SELECT * FROM events WHERE event_id='up2'")[0]
+    card = F.predict_card(event)
+    assert card["available"] and len(card["bouts"]) == 3
+    v = card["variants"]
+    assert set(v) == {"default", "market_name", "stats_name", "with_line"}
+    assert v["default"] == "market" and v["with_line"] == 2
+    assert v["market_name"] == "KnockoutCast 3.0 (with betting odds)" and v["stats_name"] == "KnockoutCast 3.0 (stats only)"
+    keys = {"p_fighter1_wins", "pick", "outcomes", "p_decision", "p_ko", "p_sub", "finish_by_round", "why"}
+    fav_bout, pickem, no_line = card["bouts"]
+    for b in card["bouts"]:
+        assert keys <= set(b) and set(b["stats_only"]) == keys
+        assert set(b["market"]) == {"available", "favourite"}
+        assert b["market"]["favourite"] is None or isinstance(b["market"]["favourite"], str)
+    assert fav_bout["variant"] == "market" and fav_bout["market"] == {"available": True, "favourite": names[ids[1]]}
+    assert pickem["variant"] == "market" and pickem["market"] == {"available": True, "favourite": None}
+    assert no_line["variant"] == "stats" and no_line["market"] == {"available": False, "favourite": None}
+    # no line: the top-level fields are exactly the stats-only prediction
+    assert {k: no_line[k] for k in keys} == no_line["stats_only"]
+    # with a line: the with-market model (fighter 2 a heavy favourite pulls toward fighter 2)
+    assert fav_bout["p_fighter1_wins"] < fav_bout["stats_only"]["p_fighter1_wins"]
+    detail = [f["detail"] for f in fav_bout["why"]["factors_for"] + fav_bout["why"]["factors_against"] if f["key"] == "market"]
+    assert detail == [f"{names[ids[1]]} is the betting favourite"]
+    assert not any(f["key"] == "market" for f in fav_bout["stats_only"]["why"]["factors_for"]
+                   + fav_bout["stats_only"]["why"]["factors_against"])
+    # no prices, implied probabilities or bookmakers anywhere in the exported picks
+    txt = _json.dumps(card).lower()
+    for word in ("p_favourite", "moneyline", "market_p", "draftkings", "fanduel", "bet365", "consensus", "espn bet"):
+        assert word not in txt
+    # stats-only default: the same payload shape, every bout "stats"
+    bundle["default_variant"] = "stats"
+    card2 = F.predict_card(event)
+    assert card2["variants"]["default"] == "stats" and card2["variants"]["with_line"] == 2
+    assert all(b["variant"] == "stats" and {k: b[k] for k in keys} == b["stats_only"] for b in card2["bouts"])
+    assert card2["bouts"][0]["market"] == fav_bout["market"]

@@ -200,6 +200,12 @@ def main(argv: list[str] | None = None) -> int:
                       f"{ev['winner_accuracy']:.1%} (higher Elo: {ev['elo_winner_accuracy']:.1%}), method right "
                       f"{ev['method_accuracy_given_winner']:.1%} when the winner is right, exact winner+method "
                       f"{ev['exact_outcome_accuracy']:.1%}, round of finishes {ev['round_accuracy_finishes'] or 0:.1%}")
+            wl = (res.get("variants") or {}).get("with_line") or {}
+            if wl.get("stats") and wl.get("market") and wl["stats"].get("n"):
+                fav = wl.get("favourite") or {}
+                print(f"bouts with a betting line ({wl['stats']['n']}): winner right stats only "
+                      f"{wl['stats']['winner_accuracy']:.1%}, with betting odds {wl['market']['winner_accuracy']:.1%}, "
+                      f"favourite {fav.get('winner_accuracy') or 0:.1%}; default: {res.get('default_variant')}")
             for card in upcoming_picks()[:2]:
                 print(f"\n{card['event']['name']} ({card['event']['date']})")
                 for b in card["bouts"]:

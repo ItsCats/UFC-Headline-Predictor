@@ -2,7 +2,7 @@
 
 The website has no server, so the simulation runs in the browser with the real fight-pick model:
 
-* ``export_model`` writes the trained model in a portable form - the LightGBM trees (one tree list per class), the
+* ``export_model`` writes the trained stats-only model (never the with-betting-market variant) in a portable form - the LightGBM trees (one tree list per class), the
   multinomial logistic regression (imputer medians, scaler, coefficients), the missing-value imputer, the blend
   weight, the round prior and the round model (hazard coefficients on top of the prior) - plus the exact column order
   the model expects.
@@ -57,7 +57,10 @@ def export_model(bundle: dict | None = None) -> dict[str, Any] | None:
     bundle = bundle or F.load()
     if not bundle:
         return None
+    # always the STATS-ONLY model (bundle["model"]): dream fights have no betting line
     m: F.FightPickModel = bundle["model"]
+    if set(m.cols) & set(F.MARKET_COLS):
+        raise ValueError("the simulator needs the stats-only fight-pick model (no betting-market columns)")
     forests = []
     for est in m.outcomes:
         dump = est.booster_.dump_model()
@@ -193,7 +196,7 @@ def simulate(fighter_a: dict, snap_a: dict, fighter_b: dict, snap_b: dict, divis
     from . import fight_picks as F
 
     bundle = F.load()
-    m = bundle["model"]
+    m = bundle["model"]          # stats only (no betting line for a simulated fight)
     mj = {"side_cols": list(F.SIDE_COLS), "div_weight": dict(F.DIV_WEIGHT)}
     A = pd.DataFrame([side_for_bout(mj, fighter_a, snap_a, division, venue)])
     B = pd.DataFrame([side_for_bout(mj, fighter_b, snap_b, division, venue)])

@@ -63,3 +63,27 @@ def test_score_and_called_it(tmp_db):
     assert len(calls) == 1 and calls[0]["best_rank"] == 1 and calls[0]["days_before_event"] == 40
     assert calls[0]["perfect_call"] and calls[0]["perfect_with_round"] and rec["perfect_calls"] == 1
     assert calls[0]["last_pick"]["winner"] == "A" and calls[0]["last_pick"]["actual_method"] == "KO/TKO"
+
+
+def test_log_fight_picks_keeps_default_and_stats_only_pick(tmp_db, monkeypatch):
+    from ufcpredictor import fight_picks as F
+
+    db.init_db()
+    future = (date.today() + timedelta(days=5)).isoformat()
+
+    def pick(winner, wid, p):
+        return {"winner": winner, "winner_id": wid, "p_win": p, "method": "Decision", "p_method": 0.3,
+                "p_method_given_win": 0.5, "round": None}
+
+    bout = {"is_main_event": True, "fighter1": {"fighter_id": "a", "name": "A"}, "fighter2": {"fighter_id": "b", "name": "B"},
+            "p_fighter1_wins": 0.4, "pick": pick("B", "b", 0.6), "variant": "market",
+            "stats_only": {"p_fighter1_wins": 0.55, "pick": pick("A", "a", 0.55)},
+            "market": {"available": True, "favourite": "B"}}
+    card = {"event": {"event_id": "up", "name": "UFC 999", "date": future}, "bouts": [bout],
+            "variants": {"default": "market"}}
+    monkeypatch.setattr(F, "upcoming_picks", lambda: [card])
+    assert L.log_fight_picks() == {"bouts_logged": 1}
+    rows = db.query("SELECT * FROM pick_log WHERE kind='last'")
+    assert len(rows) == 1 and rows[0]["winner_id"] == "b" and rows[0]["p_win"] == 0.6      # the default pick
+    stored = json.loads(rows[0]["payload"])
+    assert stored["variant"] == "market" and stored["stats_only"]["pick"]["winner_id"] == "a"   # scorable later

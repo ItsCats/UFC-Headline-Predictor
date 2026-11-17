@@ -49,6 +49,18 @@ def test_export_and_snapshots(trained):
     json.dumps(mj), json.dumps(one)          # serialisable (no NaN)
 
 
+def test_export_is_stats_only(trained):
+    import copy
+
+    mkt = copy.copy(trained["model"])
+    mkt.cols = list(mkt.cols) + ["market_p_a", "has_market"]
+    # a bundle with both variants: the simulator always exports the stats-only model (no line for a dream fight)
+    mj = S.export_model({**trained, "market_model": mkt, "default_variant": "market"})
+    assert mj["cols"] == trained["model"].cols and not set(mj["cols"]) & set(F.MARKET_COLS)
+    with pytest.raises(ValueError):
+        S.export_model({**trained, "model": mkt})
+
+
 @pytest.mark.skipif(not ESBUILD.exists() or shutil.which("node") is None, reason="needs node + frontend deps")
 def test_browser_model_matches_python(trained, tmp_path):
     mj = S.export_model(trained)
