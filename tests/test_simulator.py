@@ -29,6 +29,8 @@ def trained(tmp_db, monkeypatch):
     make_world(n_events=70)
     D = F.training_data(_ctx(), start="2000-01-01")
     model = F.FightPickModel().fit(D)
+    # the small test world may leave the round model at the prior: fix its penalty / blend so the export carries it
+    model.rounds = F.RoundModel(lam=1.0, weight=0.8).fit(D)
     bundle = {"model": model, "trained_at": "x", "n_bouts": len(D), "feature_signature": F.feature_signature(),
               "evaluation": None}
     monkeypatch.setattr(F, "load", lambda: bundle)
@@ -38,6 +40,8 @@ def trained(tmp_db, monkeypatch):
 def test_export_and_snapshots(trained):
     mj = S.export_model(trained)
     assert mj["cols"] == trained["model"].cols and len(mj["forests"][0]) % 6 == 0
+    rm = mj["rounds"]["model"]
+    assert rm and rm["weight"] == 0.8 and len(rm["beta"]["0"]) == len(rm["med"]) == len(F.ROUND_COLS)
     snaps = S.fighter_snapshots(_ctx())
     assert snaps and all(s["snapshots"] for s in snaps.values())
     one = next(iter(snaps.values()))
@@ -72,21 +76,27 @@ def test_browser_model_matches_python(trained, tmp_path):
     runner = tmp_path / "run.ts"
     runner.write_text(f"""
 import {{ readFileSync }} from "fs";
-import {{ outcomeProba, roundProba }} from "{(ROOT / 'frontend/src/lib/simModel.ts').as_posix()}";
+import {{ outcomeProba, pairRow, roundProba }} from "{(ROOT / 'frontend/src/lib/simModel.ts').as_posix()}";
 const m = JSON.parse(readFileSync("{(tmp_path / 'model.json').as_posix()}", "utf8"));
 const cases = JSON.parse(readFileSync("{(tmp_path / 'cases.json').as_posix()}", "utf8"));
 const nan = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v === null ? NaN : v]));
 let worst = 0;
+const rounds1 = new Set();
 for (const c of cases) {{
   const p = outcomeProba(m, nan(c.A), nan(c.B), c.ctx);
   p.forEach((v, j) => {{ worst = Math.max(worst, Math.abs(v - c.expected.p[j])); }});
-  roundProba(m, false, c.rounds).forEach((v, j) => {{ worst = Math.max(worst, Math.abs(v - c.expected.r_ko[j])); }});
-  roundProba(m, true, c.rounds).forEach((v, j) => {{ worst = Math.max(worst, Math.abs(v - c.expected.r_sub[j])); }});
+  const x = pairRow(m, nan(c.A), nan(c.B), c.ctx);
+  const rko = roundProba(m, false, c.rounds, x), rsub = roundProba(m, true, c.rounds, x);
+  rko.forEach((v, j) => {{ worst = Math.max(worst, Math.abs(v - c.expected.r_ko[j])); }});
+  rsub.forEach((v, j) => {{ worst = Math.max(worst, Math.abs(v - c.expected.r_sub[j])); }});
+  rounds1.add(rko[0].toFixed(6));
+  if (Math.abs(rko.reduce((a, b) => a + b, 0) - 1) > 1e-9) worst = 1;
 }}
-console.log(JSON.stringify({{ worst, n: cases.length }}));
+console.log(JSON.stringify({{ worst, n: cases.length, distinct_r1: rounds1.size }}));
 """)
     out = tmp_path / "run.cjs"
     subprocess.run([str(ESBUILD), str(runner), "--bundle", "--platform=node", "--format=cjs", f"--outfile={out}"],
                    check=True, capture_output=True)
     res = json.loads(subprocess.run(["node", str(out)], check=True, capture_output=True, text=True).stdout)
     assert res["n"] == 40 and res["worst"] < 1e-9, res
+    assert res["distinct_r1"] > 2, res        # the round model, not the fixed prior, was compared

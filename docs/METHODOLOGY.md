@@ -293,8 +293,18 @@ custom/hypothetical predictions and the job controls.
   leaves, 120 bouts per leaf, L2 20) blended 70/30 with a multinomial logistic regression (standardised, imputed)
   on the same features. Both are trained on both corner orientations and averaged over both when predicting, so the
   order of the names never matters.
-* **Round**: P(round | finish method, scheduled rounds) from the finishes of the last 10 years before the training
-  cutoff (Laplace-smoothed). The learned round model it replaced scored worse than this prior.
+* **Round**: a fight-specific round model (`RoundModel`) built on the **round prior** (`RoundPrior`: P(round | finish
+  method, scheduled rounds) from the finishes of the last 10 years before the training cutoff, Laplace-smoothed).
+  Per method (KO/TKO, submission) a discrete-time hazard logistic regression of "finished in round r, given the fight
+  got to round r", with the prior's hazard as offset, so zero coefficients give exactly the prior. Inputs (30): the
+  mean of both fighters' round-1 finish rates (won / lost), average finishing round, KO / submission win and loss
+  rates, finished rate, knockdowns landed / absorbed per fight, strikes landed / absorbed per minute, average fight
+  time, distance and decision rates, age, UFC fights, round-1 strike share, head strikes absorbed, submission
+  attempts made / absorbed, takedowns, control, late-round output, striking accuracy / defence, plus the Elo gap,
+  division weight, women's bout and title fight (winner-agnostic, so the same for both corners). The L2 penalty and a
+  blend weight toward the prior are chosen inside the training data (fitted on all but its last 3 years, scored on
+  those); with too little data the prior is used as is. An earlier learned round model (a classifier over all
+  features) scored worse than the prior.
 * **Features** (all point-in-time, from the bouts before the fight): Elo, record, finish and decision rates, striking
   and grappling rates, physical attributes, layoff, experience, home country / region, official rank, fight time and
   late-round output (cardio), recent form, previous meetings, weight-class moves, the **pre-UFC record** for a
@@ -337,7 +347,34 @@ v3 experiments (5,819 test bouts, 2015-2026; Δ = paired-bootstrap change in out
   are new signings rather than early exits); now 61.3%, close to the overall rate. The 2026 winner log loss fell from
   0.7025 to 0.6315. The headline accuracy is lower because the old figure was partly the leak.
 * **Round**: given the true finish method, the prior picks the right round 49.3% of the time (log loss 1.064)
-  against 47.3% (1.100) for the learned model.
+  against 47.3% (1.100) for the first learned model (since replaced by the round model below).
+
+Round model experiments (2026-11-17; the 2,952 finishes among the 5,819 test bouts, 2015-2026, rolling origin; each
+candidate's penalty and blend weight chosen inside its training window; Δ = paired bootstrap, 2,000 resamples,
+against the prior on the same finishes; "full pick" = the round of the model's own pick, method from the outcome
+model):
+
+| Round model | Log loss given method | Δ log loss (95% interval) | Accuracy given method | Full-pick round accuracy | Picks other than round 1 (accuracy) |
+|---|---|---|---|---|---|
+| Prior (`RoundPrior`) | 1.0641 | - | 49.32% | 49.32% | 0.4% (12; 25%) |
+| **Hazard LR, 30 winner-agnostic inputs (adopted)** | **1.0575** | **-0.0066 (-0.0101 to -0.0031)** | **49.36%** | **49.39%** | **0.7% (21; 29%)** |
+| Hazard LR, 13 inputs | 1.0570 | -0.0071 (-0.0105 to -0.0036) | 49.36% | 49.25% | 0.6% (17; 24%) |
+| Hazard LR, winner-specific inputs (mixed over the winner) | 1.0573 | -0.0069 (-0.0105 to -0.0030) | 49.46% | 49.39% | 0.5% (16; 31%) |
+| Hazard LR, separate effects for rounds 2+ | 1.0591 | -0.0050 (-0.0083 to -0.0016) | 49.22% | 49.36% | 0.6% (17; 29%) |
+| Hazard LR, 13 inputs + the outcome model's P(finish) | 1.0576 | -0.0066 (-0.0103 to -0.0025) | 49.32% | 49.19% | 0.5% (16; 13%) |
+| Hazard LightGBM (boosted from the prior) | 1.0569 | -0.0072 (-0.0104 to -0.0039) | 49.29% | 49.32% | 0.4% (12; 25%) |
+| Multinomial LR per method and format | 1.0593 | -0.0048 (-0.0077 to -0.0021) | 49.29% | 49.32% | 0.5% (14; 29%) |
+
+* Every variant improves the log loss by about the same amount (0.005-0.007, 95% intervals excluding zero), so the
+  fighters do carry some round information; the adopted one also leaves both accuracies unchanged (+0.03 and +0.07
+  points, within noise). The model's P(round 1 | finish) is mostly between 0.43 and 0.58 (10th-90th percentile) and is
+  well calibrated (finishes split into fifths by predicted P(round 1): predicted 39 / 48 / 51 / 54 / 58%, observed
+  39 / 48 / 49 / 53 / 57%). By method: KO/TKO 1.0546 → 1.0467, submission 1.0816 → 1.0774; 3-round bouts 1.0085 →
+  1.0028, 5-round bouts 1.4985 → 1.4845.
+* **Why the pick still says round 1**: round 1 holds about half of all finishes (3-round KOs 2015-2026: 53% round 1,
+  31% round 2, 16% round 3), and no fighter information moves round 2 above round 1 except in rare cases, mostly
+  5-round fights. The round shown is the single most likely round, so it is round 1 for about 99% of finishes; the
+  round model changes its probability (and the finish-by-round chart), not usually the label.
 * **Short-notice replacements** (from the `withdrawals` table since 2019: 331 bouts, replacement won 33.5%): the
   feature improves those bouts (winner 65.6% to 68.3%, the replacement's average win probability 44.2% to 41.8%)
   but not the whole backtest (with 3 seeds averaged either: -0.0003, -0.0010 to +0.0004), so it is left out

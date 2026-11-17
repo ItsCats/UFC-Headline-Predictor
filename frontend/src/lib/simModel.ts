@@ -2,7 +2,7 @@
  * Browser copy of the fight-pick model (ufcpredictor/simulator.py exports it as data/sim/model.json).
  *
  * Rebuilds the model input exactly like fight_picks.pair_matrix -> Imputer.transform -> both corner orientations,
- * evaluates the LightGBM trees and the multinomial logistic regression, blends them, and applies the round prior.
+ * evaluates the LightGBM trees and the multinomial logistic regression, blends them, and applies the round model.
  * tests/test_simulator.py checks that this file and the Python model give the same probabilities.
  */
 
@@ -22,10 +22,21 @@ export interface SimModel {
     by_division: string[]; median_cols: string[]; zero_cols: string[];
     median: Record<string, number | null>; by_div: Record<string, Record<string, number | null>>;
   };
-  rounds: { alpha: number; counts: Record<string, number[]> };
+  rounds: { alpha: number; counts: Record<string, number[]>; model?: RoundModel | null };
   div_weight: Record<string, number>;
   glicko_q: number;
   evaluation?: Record<string, unknown> | null;
+}
+
+/** fight_picks.RoundModel: hazard coefficients per method ("0" KO/TKO, "1" submission) on top of the prior. */
+export interface RoundModel {
+  side: string[];
+  context: string[];
+  weight: number;
+  med: number[];
+  mean: number[];
+  scale: number[];
+  beta: Record<string, number[]>;
 }
 
 export type Row = Record<string, number>;
@@ -147,12 +158,52 @@ export function outcomeProba(m: SimModel, A: Row, B: Row, ctx: Row): number[] {
   return p1.map((v, j) => (v + p2[SWAP[j]]) / 2);
 }
 
-/** P(round | finish by the method, scheduled rounds) - the round prior. */
-export function roundProba(m: SimModel, methodSub: boolean, rounds: number): number[] {
-  const n = rounds >= 5 ? 5 : Math.min(Math.max(Math.round(rounds), 1), 5);
+/** Scheduled rounds as fight_picks reads them: 5 for 5+, otherwise 1-5. */
+const schedRounds = (rounds: number) => (rounds >= 5 ? 5 : Math.min(Math.max(Math.trunc(rounds), 1), 5));
+
+/** P(round | finish by the method, scheduled rounds) - the round prior (fight_picks.RoundPrior). */
+export function roundPrior(m: SimModel, methodSub: boolean, rounds: number): number[] {
+  const n = schedRounds(rounds);
   const c = (m.rounds.counts[`${methodSub ? 1 : 0}|${n === 5 ? 1 : 0}`] ?? []).slice(0, n).map((v) => v + m.rounds.alpha);
   const s = c.reduce((a, b) => a + b, 0);
   const out = new Array(5).fill(0);
   c.forEach((v, i) => { out[i] = v / s; });
   return out;
+}
+
+/** fight_picks.round_features: mean of both fighters' values, Elo gap, bout context (from the raw pair row). */
+function roundFeatures(rm: RoundModel, x: Row): number[] {
+  const v = rm.side.map((c) => (num(x[`a_${c}`]) + num(x[`b_${c}`])) / 2);
+  v.push(Math.abs(num(x.a_elo) - num(x.b_elo)));
+  for (const c of rm.context) v.push(num(x[c]));
+  return v;
+}
+
+/**
+ * P(round | finish by the method, scheduled rounds, the two fighters) - fight_picks.RoundModel: the prior's hazards
+ * shifted by the fighters' features, blended with the prior. `x` is the raw pair row (pairRow, before impute);
+ * without it, or without a round model in the export, the prior.
+ */
+export function roundProba(m: SimModel, methodSub: boolean, rounds: number, x?: Row): number[] {
+  const p0 = roundPrior(m, methodSub, rounds);
+  const rm = m.rounds.model;
+  if (!rm || !x || rm.weight <= 0) return p0;
+  const n = schedRounds(rounds);
+  const beta = rm.beta[methodSub ? "1" : "0"];
+  let z = 0;
+  roundFeatures(rm, x).forEach((v, i) => {
+    const w = Number.isFinite(v) ? v : rm.med[i];
+    z += Math.min(5, Math.max(-5, (w - rm.mean[i]) / rm.scale[i])) * beta[i];
+  });
+  const tail = new Array(5).fill(0);              // P(round >= r), summed from the last round like numpy's cumsum
+  for (let r = 4, acc = 0; r >= 0; r--) { acc += p0[r]; tail[r] = acc; }
+  const out = new Array(5).fill(0);
+  let surv = 1;
+  for (let r = 0; r < 5; r++) {
+    const h0 = Math.min(1 - 1e-6, Math.max(1e-6, tail[r] > 0 ? p0[r] / tail[r] : 1));
+    const h = r + 1 === n ? 1 : r + 1 > n ? 0 : 1 / (1 + Math.exp(-(Math.log(h0) - Math.log1p(-h0) + z)));
+    out[r] = surv * h;
+    surv *= 1 - h;
+  }
+  return out.map((v, r) => rm.weight * v + (1 - rm.weight) * p0[r]);
 }

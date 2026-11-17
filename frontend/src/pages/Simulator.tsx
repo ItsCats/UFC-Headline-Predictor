@@ -13,7 +13,7 @@ import { DreamFightList } from "../components/DreamFightList";
 import { IconAlert } from "../components/Icons";
 import { SkeletonCard } from "../components/States";
 import { num, pct } from "../lib/format";
-import { outcomeProba, roundProba, type Row, type SimModel } from "../lib/simModel";
+import { outcomeProba, pairRow, roundProba, type Row, type SimModel } from "../lib/simModel";
 
 const DIVISIONS = ["Flyweight", "Bantamweight", "Featherweight", "Lightweight", "Welterweight", "Middleweight", "Light Heavyweight",
   "Heavyweight", "Women's Strawweight", "Women's Flyweight", "Women's Bantamweight", "Women's Featherweight"];
@@ -166,9 +166,11 @@ export function Simulator() {
     const A = sideForBout(m, fa.data, snapA, div, venue);
     const B = sideForBout(m, fb.data, snapB, div, venue);
     const r = Number(rounds);
-    const p = outcomeProba(m, A, B, boutContext(m, div, r, title, venue));
-    const rko = roundProba(m, false, r);
-    const rsub = roundProba(m, true, r);
+    const ctx = boutContext(m, div, r, title, venue);
+    const p = outcomeProba(m, A, B, ctx);
+    const x = pairRow(m, A, B, ctx);
+    const rko = roundProba(m, false, r, x);
+    const rsub = roundProba(m, true, r, x);
     const pa = p[0] + p[1] + p[2];
     const aWins = pa >= 0.5;
     const side = aWins ? 0 : 3;

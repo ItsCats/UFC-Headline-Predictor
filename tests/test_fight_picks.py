@@ -213,6 +213,52 @@ def test_round_prior():
     assert np.allclose(m.round_proba(None, 0.0, np.array([3.0, 5.0])), ko)
 
 
+def _round_world(n=3000, seed=0):
+    """Synthetic finishes: the more both fighters finished in round 1 before, the likelier a round-1 finish."""
+    import pandas as pd
+
+    rng = np.random.default_rng(seed)
+    a, b = rng.uniform(0, 0.5, n), rng.uniform(0, 0.5, n)
+    five = (rng.uniform(size=n) < 0.2).astype(float)
+    y = rng.choice([0, 1, 3, 4], n)
+    p1 = np.clip(0.25 + (a + b), 0, 0.95)
+    rnd = np.where(rng.uniform(size=n) < p1, 1, np.where(five > 0, rng.integers(2, 6, n), rng.integers(2, 4, n)))
+    days = rng.integers(0, 10 * 365, n)
+    dates = (pd.Timestamp("2014-01-01") + pd.to_timedelta(days, unit="D")).strftime("%Y-%m-%d")
+    D = pd.DataFrame({"date": dates, "y": y, "round": rnd, "five_rounds": five,
+                      "a_r1_fin_win_rate": a, "b_r1_fin_win_rate": b, "a_elo": 1500.0, "b_elo": 1500.0,
+                      "weight_lbs": 155.0, "womens": 0.0, "title": 0.0})
+    return D.sort_values("date").reset_index(drop=True)
+
+
+def test_round_model_learns_fight_specific_rounds():
+    D = _round_world()
+    rm = F.RoundModel().fit(D)
+    assert rm.weight > 0 and rm.lam in F.ROUND_LAMBDAS            # chosen inside the training data
+    X = D.head(200)
+    for sub in (0.0, 1.0):
+        for n in (3.0, 5.0):
+            p = rm.proba(X, sub, np.full(len(X), n))
+            assert np.allclose(p.sum(axis=1), 1) and np.all(p >= 0)
+            assert np.all(p[:, int(n):] == 0)                       # nothing beyond the scheduled rounds
+    lo = D.head(1).assign(a_r1_fin_win_rate=0.0, b_r1_fin_win_rate=0.0)
+    hi = D.head(1).assign(a_r1_fin_win_rate=0.5, b_r1_fin_win_rate=0.5)
+    assert rm.proba(hi, 0.0, [3.0])[0, 0] > rm.proba(lo, 0.0, [3.0])[0, 0] + 0.1
+    # corner symmetric: the inputs are the mean of both fighters
+    sw = X.rename(columns={"a_r1_fin_win_rate": "b_r1_fin_win_rate", "b_r1_fin_win_rate": "a_r1_fin_win_rate"})
+    assert np.allclose(rm.proba(sw, 0.0, np.full(len(X), 3.0)), rm.proba(X, 0.0, np.full(len(X), 3.0)))
+    # weight 0 (or no signal / too little data) is exactly the prior
+    pr = F.RoundPrior().fit(D)
+    flat = F.RoundModel(lam=10.0, weight=0.0).fit(D)
+    assert np.allclose(flat.proba(X, 1.0, np.full(len(X), 5.0)), pr.proba(1.0, np.full(len(X), 5.0)))
+    tiny = F.RoundModel().fit(D.head(50))
+    assert tiny.weight == 0 and np.allclose(tiny.proba(X, 0.0, np.full(len(X), 3.0)), F.RoundPrior().fit(D.head(50)).proba(0.0, np.full(len(X), 3.0)))
+    # the model's round_proba uses it
+    m = F.FightPickModel()
+    m.rounds = rm
+    assert np.allclose(m.round_proba(X, 0.0, np.full(len(X), 3.0)), rm.proba(X, 0.0, np.full(len(X), 3.0)))
+
+
 def test_backtest_per_bout_probabilities_and_bootstrap(tmp_db, monkeypatch):
     make_world(n_events=60)
     D = F.training_data(_ctx(), start="2000-01-01")

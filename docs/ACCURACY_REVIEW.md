@@ -370,7 +370,9 @@ unverified; Kaggle was unreachable. Low priority.
 - **Pooled or per-event-type headliner calibrators.** MEASURED: +0.017 log loss, not significant.
 - **More hyperparameter search.** MEASURED: four regularised variants all land at 1.604–1.611.
 - **Red-corner feature across all years.** MEASURED: hurts.
-- **A learned round model with current features.** MEASURED: no skill.
+- **A learned round model with current features.** MEASURED: no skill. (2026-11-17: a hazard model built on the
+  prior does help a little: round log loss -0.0066, 95% interval -0.0101 to -0.0031, accuracy unchanged; adopted,
+  see METHODOLOGY.md section 11.)
 - **Already rejected, no new angle:** opponent-adjusted rates, Glicko, venue, wider candidate rules, roster-off
   features, numbered specialists.
 - **Scraping BestFightOdds, Tapology or UFCStats directly.** Terms are unverified or forbid it; the API covers the need.

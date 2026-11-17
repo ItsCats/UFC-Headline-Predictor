@@ -4,7 +4,8 @@ The website has no server, so the simulation runs in the browser with the real f
 
 * ``export_model`` writes the trained model in a portable form - the LightGBM trees (one tree list per class), the
   multinomial logistic regression (imputer medians, scaler, coefficients), the missing-value imputer, the blend
-  weight and the round prior - plus the exact column order the model expects.
+  weight, the round prior and the round model (hazard coefficients on top of the prior) - plus the exact column order
+  the model expects.
 * ``fighter_snapshots`` writes, per fighter, the point-in-time side features as they stood at the end of every year
   the fighter fought in (and today for the current year), computed by the same code as the live picks.
 * ``venues`` lists host cities (country, altitude, UFC Apex).
@@ -27,7 +28,7 @@ from .logging_setup import get_logger
 
 log = get_logger("simulator")
 
-MODEL_VERSION = 1
+MODEL_VERSION = 2       # 2: fight-specific round model (rounds.model)
 
 
 def _num(v: Any) -> float | None:
@@ -72,7 +73,14 @@ def export_model(bundle: dict | None = None) -> dict[str, Any] | None:
               "scale": [float(v) for v in sc.scale_], "coef": [[float(v) for v in row] for row in reg.coef_],
               "intercept": [float(v) for v in reg.intercept_], "classes": [int(c) for c in reg.classes_]}
     imp = m.imputer
-    rp = m.rounds
+    rm = m.rounds
+    rp = rm if isinstance(rm, F.RoundPrior) else rm.prior
+    fit = None if isinstance(rm, F.RoundPrior) else rm.fit_
+    round_model = None if fit is None or rm.weight <= 0 else {
+        "side": list(F.ROUND_SIDE), "context": list(F.ROUND_CONTEXT), "weight": float(rm.weight),
+        "med": [float(v) for v in fit["med"]], "mean": [float(v) for v in fit["mean"]],
+        "scale": [float(v) for v in fit["scale"]],
+        "beta": {str(s): [float(v) for v in fit["beta"][s]] for s in (0, 1)}}
     return {
         "version": MODEL_VERSION, "trained_at": bundle.get("trained_at"), "n_bouts": bundle.get("n_bouts"),
         "feature_signature": bundle.get("feature_signature"),
@@ -83,7 +91,8 @@ def export_model(bundle: dict | None = None) -> dict[str, Any] | None:
             "zero_cols": list(F.IMPUTE_ZERO), "median": {k: _num(v) for k, v in imp.median.items()},
             "by_div": {c: {k: _num(v) for k, v in d.items()} for c, d in imp.by_div.items()}},
         "rounds": {"alpha": float(F.ROUND_PRIOR_ALPHA),
-                   "counts": {f"{sub}|{five}": [float(x) for x in rp.counts[(sub, five)]] for sub in (0, 1) for five in (0, 1)}},
+                   "counts": {f"{sub}|{five}": [float(x) for x in rp.counts[(sub, five)]] for sub in (0, 1) for five in (0, 1)},
+                   "model": round_model},
         "div_weight": dict(F.DIV_WEIGHT), "glicko_q": float(F.Ratings.Q),
         "evaluation": F.public_evaluation(bundle.get("evaluation")),
     }

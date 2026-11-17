@@ -17,8 +17,11 @@ women's bout.
 * Outcome model: regularised gradient-boosted trees (LightGBM, multiclass) blended 70/30 with a multinomial
   logistic regression, both trained on both orientations of every bout (A/B swapped) and averaged over both
   orientations when predicting, so the pick never depends on which corner a fighter is listed in.
-* Round: the empirical P(round | finish method, scheduled rounds) of the last 10 years of training data (a learned
-  round model scored worse than this prior).
+* Round: a discrete-time hazard model (RoundModel) on top of the empirical P(round | finish method, scheduled rounds)
+  of the last 10 years of training data (RoundPrior): both fighters' round-1 finishing / being-finished history,
+  knockdowns, durability, pace, fight time, age, the Elo gap and the division shift the prior's per-round hazards.
+  Backtest round log loss given the true method -0.0066 (95% interval -0.0101 to -0.0031) against the prior; the
+  most likely round is still round 1 for almost every finish (it is for ~50% of finishes, round 2 for ~30%).
 * Honest evaluation: rolling-origin backtest - each year from 2015 is predicted by models trained only on earlier
   years - against two baselines (higher pre-fight Elo; the historical outcome mix). ``backtest`` also returns the
   per-bout probabilities (``_bouts``) so feature groups can be compared with ``paired_bootstrap``.
@@ -91,7 +94,8 @@ PRE_UFC_MAX_UFC_FIGHTS = 4      # pre-UFC record used for a fighter's first 3 UF
 
 
 def feature_signature() -> str:
-    return "v3:" + ",".join(sorted(set(GROUPS) - set(EXCLUDED_GROUPS)))
+    # v4: fight-specific round model (RoundModel) - the stored backtest's round metrics must be recomputed
+    return "v4:" + ",".join(sorted(set(GROUPS) - set(EXCLUDED_GROUPS)))
 
 
 def group_columns(groups) -> set[str]:
@@ -766,6 +770,17 @@ LR_MIN_COVERAGE = 0.3    # the regression only uses columns known for at least 3
 SEEDS = (7,)             # tree seeds averaged (backtest(..., seeds=(7, 11, 13)) for experiments)
 ROUND_PRIOR_YEARS = 10   # round prior: finishes of the last 10 years before the training cutoff
 ROUND_PRIOR_ALPHA = 1.0  # Laplace smoothing per scheduled round
+# round model (RoundModel): fight-specific hazard on top of the prior; inputs are the mean of both fighters' values
+ROUND_SIDE = ["r1_fin_win_rate", "r1_fin_loss_rate", "avg_fin_round", "ko_rate", "sub_rate", "finished_rate",
+              "ko_loss_rate", "sub_loss_rate", "kd_rate", "kd_abs_rate", "slpm", "sapm", "avg_fight_min",
+              "distance_rate", "dec_rate", "age", "n_fights", "r1_share", "head_abs_pm", "sub15", "sub_abs15", "td15",
+              "ctrl15", "late_output_ratio", "sig_acc", "sig_def"]
+ROUND_CONTEXT = ["weight_lbs", "womens", "title"]
+ROUND_COLS = [f"mean_{c}" for c in ROUND_SIDE] + ["elo_gap"] + ROUND_CONTEXT
+ROUND_LAMBDAS = (1.0, 10.0, 100.0, 1000.0, 10000.0)      # L2 penalties tried (standardised inputs)
+ROUND_BLEND = tuple(float(w) for w in np.linspace(0, 1, 11))  # blend weights toward the prior tried
+ROUND_INNER_YEARS = 3    # the penalty and blend weight are chosen on the last 3 years of the training data
+ROUND_MIN_FINISHES = 100  # fewer finishes per method (or to validate on): the prior alone
 # missing physical data and home: imputed so that "not on record" carries no signal
 IMPUTE_MEDIAN_BY_DIVISION = ("reach", "height")
 IMPUTE_MEDIAN = ("age",)
@@ -843,8 +858,8 @@ class Imputer:
 
 class RoundPrior:
     """P(round | finish method, scheduled rounds): the share of KO/TKO (or submission) finishes in each round over
-    the last ROUND_PRIOR_YEARS of training data, Laplace-smoothed. The learned round model it replaces scored worse
-    than this prior (the features carry no usable signal about the round)."""
+    the last ROUND_PRIOR_YEARS of training data, Laplace-smoothed. An earlier learned round model (a classifier over
+    all features) scored worse than this prior; RoundModel builds on it instead (and falls back to it)."""
 
     def fit(self, D: pd.DataFrame) -> "RoundPrior":
         last = str(D["date"].max())
@@ -868,12 +883,173 @@ class RoundPrior:
         return out
 
 
+def _rounds_n(rounds) -> np.ndarray:
+    """Scheduled rounds as RoundPrior.proba reads them: 5 for 5+, NaN -> 3, else 1-5."""
+    r = np.asarray(rounds, dtype=float)
+    return np.where(np.isnan(r), 3, np.where(r >= 5, 5, np.clip(np.nan_to_num(r, nan=3.0), 1, 5))).astype(int)
+
+
+def _hazards(p: np.ndarray) -> np.ndarray:
+    """Discrete hazards h_r = P(round r) / P(round >= r), clipped away from 0 and 1."""
+    surv = np.cumsum(p[:, ::-1], axis=1)[:, ::-1]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        h = np.where(surv > 0, p / np.where(surv > 0, surv, 1.0), 1.0)
+    return np.clip(h, 1e-6, 1 - 1e-6)
+
+
+def _from_hazards(h: np.ndarray, n: np.ndarray) -> np.ndarray:
+    """P(round r) from hazards; the last scheduled round takes whatever is left (the fight was a finish)."""
+    out = np.zeros_like(h)
+    surv = np.ones(len(h))
+    for r in range(5):
+        hr = np.where(r + 1 == n, 1.0, np.where(r + 1 > n, 0.0, h[:, r]))
+        out[:, r] = surv * hr
+        surv = surv * (1 - hr)
+    return out
+
+
+def round_features(X: pd.DataFrame) -> np.ndarray:
+    """(n, len(ROUND_COLS)) round-model inputs from a raw design matrix (pair_matrix): the mean of both fighters'
+    values of ROUND_SIDE (the winner is unknown when the round is predicted), the Elo gap and the bout context."""
+    def col(c):
+        return X[c].to_numpy(dtype=float) if c in X else np.full(len(X), np.nan)
+
+    cols = [(col(f"a_{c}") + col(f"b_{c}")) / 2 for c in ROUND_SIDE]
+    cols.append(np.abs(col("a_elo") - col("b_elo")))
+    cols += [col(c) for c in ROUND_CONTEXT]
+    return np.column_stack(cols) if len(X) else np.zeros((0, len(ROUND_COLS)))
+
+
+class RoundModel:
+    """P(round | finish method, scheduled rounds, the two fighters): a discrete-time hazard model built on RoundPrior.
+
+    For each method (KO/TKO, submission) a logistic regression of "finished in round r, given the fight reached round
+    r" with the prior's hazard as offset: logit h_r = logit h_r(prior) + z . beta, z = ROUND_COLS standardised
+    (training medians for missing values, clipped at +-5 SD). beta = 0 is exactly the prior. The L2 penalty and a
+    blend weight toward the prior (P = w * model + (1 - w) * prior) are chosen inside the training data: fitted on all
+    but its last ROUND_INNER_YEARS years, scored (round log loss) on those. With too little data the prior is used
+    as is (w = 0). ``lam`` / ``weight`` fix the two for tests."""
+
+    def __init__(self, lam: float | None = None, weight: float | None = None):
+        self.lam_fixed, self.weight_fixed = lam, weight
+
+    # ---- one fit at a given penalty
+    @staticmethod
+    def _finishes(D: pd.DataFrame) -> pd.DataFrame:
+        n = np.where(D["five_rounds"].to_numpy(dtype=float) > 0, 5, 3)
+        r = D["round"].to_numpy(dtype=float)
+        keep = (D["y"].to_numpy() % 3 != 2) & (r >= 1) & (r <= n)
+        return D[keep]
+
+    @staticmethod
+    def _offsets(prior: "RoundPrior", sub: int, n: np.ndarray) -> np.ndarray:
+        p0 = prior.proba(float(sub), n)
+        h0 = _hazards(p0)
+        return np.log(h0) - np.log1p(-h0)
+
+    def _fit_beta(self, fin: pd.DataFrame, prior: "RoundPrior", lam: float) -> dict[str, Any]:
+        from scipy.optimize import minimize
+
+        Z = pd.DataFrame(round_features(fin)).replace([np.inf, -np.inf], np.nan)
+        med = Z.median().fillna(0.0)
+        Zi = Z.fillna(med)
+        mu = Zi.mean().fillna(0.0)
+        sd = Zi.std().fillna(1.0).replace(0.0, 1.0)
+        std = {"med": med.to_numpy(float), "mean": mu.to_numpy(float), "scale": sd.to_numpy(float)}
+        Zs = self._standardise(round_features(fin), std)
+        sub = (fin["y"].to_numpy() % 3 == 1).astype(int)
+        n = np.where(fin["five_rounds"].to_numpy(dtype=float) > 0, 5, 3)
+        r = fin["round"].to_numpy(dtype=int)
+        beta = {}
+        for s in (0, 1):
+            ix = np.where(sub == s)[0]
+            off = self._offsets(prior, s, n[ix])
+            # person-period rows: rounds 1 .. min(final round, last scheduled round - 1)
+            rows, rr = [], []
+            for j, i in enumerate(ix):
+                for k in range(1, min(r[i], n[i] - 1) + 1):
+                    rows.append(j); rr.append(k)
+            rows_a, rr_a = np.array(rows, dtype=int), np.array(rr, dtype=int)
+            Zp, o = Zs[ix][rows_a], off[rows_a, rr_a - 1]
+            yv = (rr_a == r[ix][rows_a]).astype(float)
+
+            def f(b, Zp=Zp, o=o, yv=yv):
+                eta = o + Zp @ b
+                return (np.sum(np.logaddexp(0, eta) - yv * eta) + lam * b @ b,
+                        Zp.T @ (1 / (1 + np.exp(-eta)) - yv) + 2 * lam * b)
+
+            beta[s] = minimize(f, np.zeros(Zs.shape[1]), jac=True, method="L-BFGS-B").x if len(rows_a) else np.zeros(Zs.shape[1])
+        return {**std, "beta": beta}
+
+    @staticmethod
+    def _standardise(Z: np.ndarray, std: dict) -> np.ndarray:
+        Z = np.where(np.isfinite(Z), Z, np.nan)
+        Z = np.where(np.isnan(Z), std["med"], Z)
+        return np.clip((Z - std["mean"]) / std["scale"], -5, 5)
+
+    @staticmethod
+    def _proba(fit: dict | None, prior: "RoundPrior", X: pd.DataFrame, method_sub: float, rounds, weight: float) -> np.ndarray:
+        n = _rounds_n(rounds)
+        p0 = prior.proba(method_sub, n)
+        if fit is None or weight <= 0 or not len(X):
+            return p0
+        z = RoundModel._standardise(round_features(X), fit) @ fit["beta"][int(method_sub >= 0.5)]
+        h0 = _hazards(p0)
+        h = 1 / (1 + np.exp(-(np.log(h0) - np.log1p(-h0) + z[:, None])))
+        return weight * _from_hazards(h, n) + (1 - weight) * p0
+
+    # ---- fit with the penalty and blend weight chosen inside the training data
+    def fit(self, D: pd.DataFrame) -> "RoundModel":
+        self.prior = RoundPrior().fit(D)
+        fin = self._finishes(D)
+        self.fit_, self.lam, self.weight = None, None, 0.0
+        if self.lam_fixed is not None:
+            self.lam, self.weight = float(self.lam_fixed), float(1.0 if self.weight_fixed is None else self.weight_fixed)
+        else:
+            years = sorted({str(d)[:4] for d in fin["date"]})
+            if len(years) <= ROUND_INNER_YEARS:
+                return self
+            cut = f"{years[-ROUND_INNER_YEARS]}-01-01"
+            tr, va = D[D["date"] < cut], fin[fin["date"] >= cut]
+            fin_tr = fin[fin["date"] < cut]
+            sub_tr = fin_tr["y"].to_numpy() % 3 == 1
+            if min(sub_tr.sum(), (~sub_tr).sum()) < ROUND_MIN_FINISHES or len(va) < ROUND_MIN_FINISHES:
+                return self
+            prior_in = RoundPrior().fit(tr)
+            r = va["round"].to_numpy(dtype=int)
+            sub = va["y"].to_numpy() % 3 == 1
+            sched = np.where(va["five_rounds"].to_numpy(dtype=float) > 0, 5.0, 3.0)
+            p0 = np.where(sub[:, None], prior_in.proba(1.0, sched), prior_in.proba(0.0, sched))
+            best = (_round_ll(p0, r), None, 0.0)
+            for lam in ROUND_LAMBDAS:
+                f = self._fit_beta(fin_tr, prior_in, lam)
+                pm = np.where(sub[:, None], self._proba(f, prior_in, va, 1.0, sched, 1.0),
+                              self._proba(f, prior_in, va, 0.0, sched, 1.0))
+                for w in ROUND_BLEND:
+                    v = _round_ll(w * pm + (1 - w) * p0, r)
+                    if v < best[0] - 1e-12:
+                        best = (v, lam, float(w))
+            if best[1] is None or best[2] <= 0:
+                return self
+            self.lam, self.weight = float(best[1]), best[2]
+        self.fit_ = self._fit_beta(fin, self.prior, self.lam)
+        return self
+
+    def proba(self, X: pd.DataFrame, method_sub: float, rounds) -> np.ndarray:
+        """(n, 5) P(round | finish by the method, scheduled rounds), zero beyond the scheduled rounds."""
+        return self._proba(self.fit_, self.prior, X, method_sub, rounds, self.weight)
+
+
+def _round_ll(p: np.ndarray, r: np.ndarray) -> float:
+    return float(-np.log(np.clip(p[np.arange(len(r)), r - 1], 1e-9, 1)).mean())
+
+
 def _clean_matrix(X: pd.DataFrame) -> pd.DataFrame:
     return X.replace([np.inf, -np.inf], np.nan).clip(-1e4, 1e4)
 
 
 class FightPickModel:
-    """Outcome (6 classes, corner-symmetric: trees blended with a logistic regression) + round prior.
+    """Outcome (6 classes, corner-symmetric: trees blended with a logistic regression) + round model.
 
     ``params`` (tree settings), ``lr_weight``, ``seeds`` and ``impute`` can be changed for experiments; the defaults
     are the production model."""
@@ -910,7 +1086,7 @@ class FightPickModel:
             self.lr_cols = [c for c in cols if Xc[c].notna().mean() > LR_MIN_COVERAGE]
             self.lr = make_pipeline(SimpleImputer(strategy="median"), StandardScaler(),
                                     LogisticRegression(C=LR_C, max_iter=500)).fit(Xc[self.lr_cols], y)
-        self.rounds = RoundPrior().fit(D)
+        self.rounds = RoundModel().fit(D)
         self.n_train = int(len(D))
         return self
 
@@ -931,8 +1107,11 @@ class FightPickModel:
         return (self._proba_one(Xi) + self._proba_one(_swap(Xi))[:, SWAP]) / 2
 
     def round_proba(self, X: pd.DataFrame, method_sub: float, rounds: np.ndarray) -> np.ndarray:
-        """(n, 5) P(round | finish by the method, scheduled rounds), zero beyond the scheduled rounds."""
-        return self.rounds.proba(method_sub, rounds)
+        """(n, 5) P(round | finish by the method, scheduled rounds, the two fighters), zero beyond the scheduled
+        rounds. ``X`` is the raw design matrix (pair_matrix), not the imputed one."""
+        if isinstance(self.rounds, RoundPrior):        # models saved before the round model
+            return self.rounds.proba(method_sub, rounds)
+        return self.rounds.proba(X, method_sub, rounds)
 
 
 # --------------------------------------------------------------------------- explanations
@@ -1164,12 +1343,13 @@ def backtest(D: pd.DataFrame, progress: Callable[[float, str], None] | None = No
             pick_a = pa >= 0.5
             pick = int(np.argmax(p))
             # round pick (finishes only): most likely round of the most likely finish method of the pick
-            rnd_hit = rnd_true = rnd_true_hit = None
+            rnd_hit = rnd_true = rnd_true_hit = rnd_pick = None
             if yv % 3 != 2 and 1 <= r["round"] <= 5:
                 side = 0 if pick_a else 3
                 meth = side + int(np.argmax(p[side:side + 2]))
                 rp = (r_sub if meth % 3 == 1 else r_ko)[j]
-                rnd_hit = int(np.argmax(rp) + 1 == int(r["round"]))
+                rnd_pick = int(np.argmax(rp) + 1)
+                rnd_hit = int(rnd_pick == int(r["round"]))
                 rt = (r_sub if yv % 3 == 1 else r_ko)[j]          # given the true finish method
                 rnd_true = float(rt[int(r["round"]) - 1])
                 rnd_true_hit = int(np.argmax(rt) + 1 == int(r["round"]))
@@ -1177,7 +1357,7 @@ def backtest(D: pd.DataFrame, progress: Callable[[float, str], None] | None = No
                          "p_true": p[yv], "pa": pa, "a_won": yv < 3, "pick_a": pick_a,
                          "pick": pick, "elo_a": r["elo_win_prob"], "prior_true": prior[yv],
                          "method_true": yv % 3, "method_pred_for_winner": int(np.argmax(p[(yv // 3) * 3:(yv // 3) * 3 + 3])),
-                         "round_hit": rnd_hit, "p_round_true_method": rnd_true,
+                         "round_hit": rnd_hit, "round_pick": rnd_pick, "p_round_true_method": rnd_true,
                          "round_hit_true_method": rnd_true_hit, "five": r["five_rounds"],
                          "debut": bool(r["a_n_fights"] == 0 or r["b_n_fights"] == 0),
                          "one_side_missing_physical": bool(one_missing[ix])})
@@ -1219,12 +1399,16 @@ def backtest(D: pd.DataFrame, progress: Callable[[float, str], None] | None = No
         "round_accuracy_given_method": float(fin["round_hit_true_method"].mean()) if len(fin) else None,
         "round_log_loss_given_method": float(-np.log(np.clip(fin["p_round_true_method"].astype(float), 1e-9, 1)).mean())
         if len(fin) else None,
+        # how often the round pick is not round 1 (finishes), and how often those picks are right
+        "round_picks_not_round1": float((fin["round_pick"] != 1).mean()) if len(fin) else None,
+        "round_accuracy_not_round1": float(fin.loc[fin["round_pick"] != 1, "round_hit"].mean())
+        if len(fin) and (fin["round_pick"] != 1).any() else None,
         "outcome_log_loss": float(-np.mean(np.log(np.clip(R["p_true"], 1e-6, 1)))),
         "baseline_outcome_log_loss": float(-np.mean(np.log(np.clip(R["prior_true"], 1e-6, 1)))),
         "baseline_most_common_outcome": "decision",
         "share_decisions": float((R["method_true"] == 2).mean()),
         "confidence_buckets": buckets, "by_year": by_year,
-        "_bouts": R[["bout_id", "year", "y", "p0", "p1", "p2", "p3", "p4", "p5", "round_hit", "p_round_true_method",
+        "_bouts": R[["bout_id", "year", "y", "p0", "p1", "p2", "p3", "p4", "p5", "round_hit", "round_pick", "p_round_true_method",
                      "debut", "one_side_missing_physical"]].copy(),
     }
     return out
@@ -1485,7 +1669,9 @@ def predict_card(event: dict) -> dict[str, Any]:
                        "the opponent, short-notice replacements) and the bout context (3 or 5 rounds, title fight, "
                        "division). Missing reach / height / stance count as typical for the division. The pick is the "
                        "more likely winner; method and round are the most likely for that winner (the round from how "
-                       "often finishes by that method came in each round over the last 10 years). Debuting fighters "
+                       "often finishes by that method came in each round over the last 10 years, adjusted for how "
+                       "early both fighters have finished and been finished, their pace, durability, age and "
+                       "division - round 1 stays the most likely round for almost every finish). Debuting fighters "
                        "have no UFC history, so their picks are weaker.")}
 
 
