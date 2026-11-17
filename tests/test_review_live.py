@@ -446,3 +446,76 @@ def test_live_booking_window_covers_cards_just_before_a_distant_event():
                 "nodate": {"event": "next fight listed"}, "past": {"date": "2026-11-01", "event": "old"}}
     got = booking_features(bookings, event_date="2027-02-27", cutoff="2026-11-10")
     assert set(got) == {"van", "nodate"}
+
+
+def test_pairings_and_later_bookings_announced_elsewhere_are_left_out(live):
+    """A pairing announced for another card cannot headline this one (the announced UFC 336 main event was a top-3
+    pick for UFC 335); nor can a fighter whose announced next bout is on a later card, whatever the distance (the
+    'booked' feature only reaches 28 days past the event)."""
+    from ufcpredictor import db, predict
+
+    _events([
+        {"event_id": "t", "name": "UFC 9001", "date": _d(35), "status": "scheduled", "event_type": "numbered",
+         "event_number": 9001},
+        {"event_id": "before", "name": "UFC Fight Night: Before", "date": _d(15), "status": "scheduled",
+         "event_type": "fight_night"},
+        {"event_id": "after", "name": "UFC Fight Night: After", "date": _d(90), "status": "scheduled",
+         "event_type": "fight_night"},
+    ])
+    base = predict.predict_event("UFC 9001", top_n=30, log_prediction=False)
+    top = base["matchups"][0]
+    a, b = top["fighter1"]["fighter_id"], top["fighter2"]["fighter_id"]
+    c = next(f for m in base["matchups"][1:] for f in (m["fighter1"]["fighter_id"], m["fighter2"]["fighter_id"])
+             if f not in (a, b))
+    with db.session() as conn:
+        for eid, x, y in (("before", a, b), ("after", c, "nobody")):
+            conn.execute("INSERT INTO scheduled_bouts(event_id, source, bout_order, is_main_event, fighter1_name, "
+                         "fighter2_name, fighter1_id, fighter2_id) VALUES (?,?,?,?,?,?,?,?)", (eid, "espn", 0, 1, x, y, x, y))
+    assert predict.announced_elsewhere({"event_id": "t", "date": _d(35)}) == (
+        {frozenset((a, b)), frozenset((c, "nobody"))},
+        {c: {"event": "UFC Fight Night: After", "date": _d(90)},
+         "nobody": {"event": "UFC Fight Night: After", "date": _d(90)}})
+    res = predict.predict_event("UFC 9001", top_n=30, log_prediction=False)
+    shown = [{m["fighter1"]["fighter_id"], m["fighter2"]["fighter_id"]} for m in res["matchups"]]
+    assert {a, b} not in shown                                         # the pairing is taken ...
+    assert any(a in s or b in s for s in shown)                        # ... its fighters are not (earlier card)
+    assert not any(c in s for s in shown)                              # booked on a later card
+    assert c not in {f["fighter"]["fighter_id"] for f in res["fighters"]}
+    assert sum(m["probability"] for m in res["matchups"]) + res["other_probability"] <= 1 + 1e-6
+    # the 'after' card itself still sees its own announced bout
+    own = predict.announced_elsewhere({"event_id": "after", "date": _d(90)})
+    assert frozenset((c, "nobody")) not in own[0] and c not in own[1]
+
+
+def test_joint_scheduling_is_symmetric_and_independent_of_call_order(live, monkeypatch):
+    """Two Fight Nights a week apart without announced main events are predicted together: each gives up part of a
+    pairing the other also wants, whichever is predicted first (the export predicts them in date order, the API in
+    any order). Numbered events are left as scored."""
+    from ufcpredictor import predict
+
+    monkeypatch.setattr(predict, "_numbered_cadence", lambda: (None, None, 28.0))   # no hypothetical neighbours
+    _events([
+        {"event_id": "fa", "name": "UFC Fight Night: A", "date": _d(50), "status": "scheduled", "event_type": "fight_night"},
+        {"event_id": "fb", "name": "UFC Fight Night: B", "date": _d(57), "status": "scheduled", "event_type": "fight_night"},
+        {"event_id": "nn", "name": "UFC 9002", "date": _d(64), "status": "scheduled", "event_type": "numbered",
+         "event_number": 9002},
+    ])
+
+    def probs(res):
+        return {frozenset((m["fighter1"]["fighter_id"], m["fighter2"]["fighter_id"])): m["probability"]
+                for m in res["matchups"]}
+
+    raw_b = probs(predict.predict_event("UFC Fight Night: B", top_n=10, log_prediction=False, joint=False))
+    predict._RAW.clear()
+    a_first = predict.predict_event("UFC Fight Night: A", top_n=10, log_prediction=False)
+    b_second = predict.predict_event("UFC Fight Night: B", top_n=10, log_prediction=False)
+    predict._RAW.clear()
+    b_first = predict.predict_event("UFC Fight Night: B", top_n=10, log_prediction=False)
+    a_second = predict.predict_event("UFC Fight Night: A", top_n=10, log_prediction=False)
+    assert probs(b_first) == pytest.approx(probs(b_second)) and probs(a_first) == pytest.approx(probs(a_second))
+    shared = set(probs(a_first)) & set(raw_b)
+    assert shared                                              # the two cards want the same pairings ...
+    top = max(shared, key=lambda k: raw_b[k])
+    assert probs(b_first).get(top, 0.0) < raw_b[top]           # ... and B gives up part of its favourite
+    assert any("jointly" in w and "UFC Fight Night: A" in w for w in b_first["data_warnings"])
+    assert not any("jointly" in w for w in predict.predict_event("UFC 9002", top_n=5, log_prediction=False)["data_warnings"])

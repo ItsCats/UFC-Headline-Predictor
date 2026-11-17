@@ -11,6 +11,7 @@ import json
 import math
 import re
 import threading
+from dataclasses import replace as dc_replace
 from datetime import date, timedelta
 from typing import Any
 
@@ -289,6 +290,53 @@ def booking_features(bookings: dict[str, dict], event_date: str, cutoff: str) ->
     return {f: b for f, b in bookings.items() if not b.get("date") or start <= b["date"] <= end}
 
 
+def announced_elsewhere(event: dict) -> tuple[set[frozenset], dict[str, dict]]:
+    """Bouts announced on OTHER upcoming cards that rule a candidate out of this event's main event:
+
+    * every announced pairing (main event or undercard): a pairing is booked for one card only;
+    * every fighter announced on a card dated after this event: their next fight is after it.
+
+    Cards on the same date are skipped (two sources can list one card under different ids).
+
+    Training never saw these as possible headliners: the booking proxy marks fighters by their *next* real bout, so a
+    fighter whose next bout is after the target event cannot have headlined it. The 'booked' feature only covers
+    bouts up to 28 days after the event (``booking_features``), which left e.g. the announced UFC 336 main event as a
+    top-3 pick for UFC 335 six weeks earlier. Bouts on cards before this event stay a soft feature (a quick
+    turnaround after them is possible)."""
+    today = date.today().isoformat()
+    rows = db.query(
+        """SELECT s.event_id, s.fighter1_id, s.fighter2_id, e.date AS event_date, e.name AS event_name
+           FROM scheduled_bouts s JOIN events e ON e.event_id=s.event_id
+           WHERE e.date >= ? AND e.status='scheduled'""", (today,))
+    ev_id, ev_date = event.get("event_id"), event.get("date") or ""
+    pairs: set[frozenset] = set()
+    later: dict[str, dict] = {}
+    for r in rows:
+        if (ev_id and r["event_id"] == ev_id) or r["event_date"] == ev_date:
+            continue
+        a, b = r["fighter1_id"], r["fighter2_id"]
+        if a and b and a != b:
+            pairs.add(frozenset((a, b)))
+        if r["event_date"] > ev_date:
+            for f in (a, b):
+                if f:
+                    later.setdefault(f, {"event": r["event_name"], "date": r["event_date"]})
+    return pairs, later
+
+
+def venue_scenarios(spec: EventSpec) -> list[EventSpec]:
+    """Event profiles to average over. A Fight Night whose location is not announced yet (e.g. 'UFC Fight Night 297'
+    two months out) would otherwise be scored with ``event_country_known = 0``, which training almost never saw (the
+    backtest knows every completed event's location): it is scored as a UFC Apex card and as a US arena card and the
+    two are averaged. Measured on 173 Fight Nights 2021-2026, 60 days out, with the location removed: log loss 4.035
+    as 'unknown' vs 3.839 for the 50/50 average (paired bootstrap 95% CI of the difference -0.405 to -0.026), top-1
+    15.0% -> 16.2%; with the real location known it is 3.935."""
+    if spec.event_type == "fight_night" and not spec.country and not spec.city:
+        return [dc_replace(spec, country="United States", city="Las Vegas"),
+                dc_replace(spec, country="United States", city=None)]
+    return [spec]
+
+
 def same_card_bookings(event: dict) -> dict[str, dict]:
     if not event.get("event_id"):
         return {}
@@ -461,7 +509,9 @@ def _detail(feat: str, row: pd.Series) -> str:
 
 # ===================================================================== main entry
 def predict_event(query: str, *, date_override: str | None = None, country: str | None = None,
-                  event_type: str | None = None, top_n: int = 10, log_prediction: bool = True) -> dict[str, Any]:
+                  event_type: str | None = None, top_n: int = 10, log_prediction: bool = True,
+                  joint: bool = True) -> dict[str, Any]:
+    """``joint=False`` skips the cross-event adjustment (used to compute the other cards' raw probabilities)."""
     bundle = load_bundle()
     meta = bundle["meta"]
     event = resolve_event(query, date_override, country, event_type)
@@ -493,31 +543,56 @@ def predict_event(query: str, *, date_override: str | None = None, country: str 
         n_sus = len(unavailable) - n_off
         warnings.append(f"Left out {n_off} fighter(s) no longer on the UFC roster (retired or released)"
                         + (f" and {n_sus} suspended past the event date" if n_sus else "") + ".")
+    # announced on another card: that pairing, and fighters whose next announced bout is after this event
+    taken_pairs, booked_later = announced_elsewhere(event)
+    booked_later = {f: b for f, b in booked_later.items() if f not in same_card and f not in unavailable}
+    if booked_later:
+        warnings.append(f"Left out {len(booked_later)} fighter(s) already announced for a bout on a later card.")
     cutoff = live_cutoff()
     from .features.builder import article_for_features
 
     art, _ = article_for_features(ctx.articles.get((event.get("event_id"), 0)) if event.get("event_id") else None)
-    ff = ctx.fighter_frame(spec, cutoff, bookings=booking_features(bookings, event["date"], cutoff),
-                           exclude=set(same_card) | set(unavailable), article=art)
-    XA = stage_a_matrix(ff, spec, h).reindex(columns=meta["stage_a_columns"])
-    sc = bundle["stage_a"].score(XA)
-    pairs = generate_pairs(ff, sc, cfg, max_pairs=cfg.max_pairs)
-    P = ctx.pair_frame(ff, pairs, spec, cutoff, h, retrieval_scores=sc)
-    X = P.reindex(columns=meta["columns"]).astype(float)
-    groups = np.zeros(len(P), dtype=int)
-    probs = score_all(bundle, X, groups, event_type=spec.event_type)
+    venues = venue_scenarios(spec)
+    if len(venues) > 1:
+        warnings.append("The venue is not announced yet: the estimate averages a UFC Apex card and a US arena card "
+                        "(an unknown location is almost never seen in training).")
+    frames = []
+    for vs in venues:
+        ff = ctx.fighter_frame(vs, cutoff, bookings=booking_features(bookings, event["date"], cutoff),
+                               exclude=set(same_card) | set(unavailable) | set(booked_later), article=art)
+        XA = stage_a_matrix(ff, vs, h).reindex(columns=meta["stage_a_columns"])
+        sc = bundle["stage_a"].score(XA)
+        frames.append((vs, ff, sc, generate_pairs(ff, sc, cfg, max_pairs=cfg.max_pairs)))
+    # one candidate set for all venue scenarios (same pool, same row order): the union of their pairs
+    pairs = np.unique(np.vstack([f[3] for f in frames]), axis=0) if len(frames) > 1 else frames[0][3]
+    if taken_pairs and len(pairs):
+        ids = frames[0][1].index.to_numpy(dtype=object)
+        keep = np.array([frozenset((ids[i], ids[j])) not in taken_pairs for i, j in pairs], dtype=bool)
+        if not keep.all():
+            warnings.append(f"Left out {int((~keep).sum())} pairing(s) already announced for another card.")
+        pairs = pairs[keep]
+    groups = np.zeros(len(pairs), dtype=int)
+    scored = []
+    for vs, ff, sc, _ in frames:
+        P = ctx.pair_frame(ff, pairs, vs, cutoff, h, retrieval_scores=sc)
+        X = P.reindex(columns=meta["columns"]).astype(float)
+        scored.append(score_all(bundle, X, groups, event_type=spec.event_type))
+    # the last scenario's frames are used for explanations (for an unknown venue: the US arena card)
+    probs = {n: (np.mean([s[n][0] for s in scored], axis=0), np.mean([s[n][1] for s in scored], axis=0))
+             for n in scored[0] if all(n in s for s in scored)}
     if not probs:
         raise ModelError("Every model in the trained bundle failed to score this event's candidates.",
                          hint="Retrain the model (Data Sources -> 'Train') and check data/logs/ufcpredictor.log.")
     sel = meta["selected_model"] if meta["selected_model"] in probs else next(iter(probs))
     if "segmented" in probs:        # numbered event + backtest showed the numbered specialists are better there
         sel = "segmented"
-    # joint scheduling: a fighter likely to headline an EARLIER unannounced event is unlikely to headline this one
-    avail, joint_note = _availability_after_earlier_events(event, days_ahead)
-    if avail:
-        f1 = P["fighter1_id"].to_numpy(dtype=object)
-        f2 = P["fighter2_id"].to_numpy(dtype=object)
-        w = np.array([avail.get(a, 1.0) * avail.get(b, 1.0) for a, b in zip(f1, f2)])
+    # joint scheduling across the upcoming cards without an announced main event (see joint_weights)
+    f1 = P["fighter1_id"].to_numpy(dtype=object)
+    f2 = P["fighter2_id"].to_numpy(dtype=object)
+    _remember_raw(event, spec.event_type, f1, f2, probs[sel], announced=announced_main(event) is not None
+                  if event.get("event_id") else False)
+    w, joint_note = joint_weights(event, spec.event_type, f1, f2, probs[sel], days_ahead) if joint else (None, "")
+    if w is not None:
         for name, (pn, pon) in list(probs.items()):
             adj = pn * w
             tot = adj.sum() + float(pon[0])
@@ -608,75 +683,160 @@ def predict_event(query: str, *, date_override: str | None = None, country: str 
         "fighters": fighters, "data_warnings": warnings, "disclaimer": DISCLAIMER,
         "n_candidates": int(len(P)),
     }
-    _remember_for_schedule(event, result, marg, announced=bool(ann_out))
     if log_prediction:
         _log(result)
     return result
 
 
 # ===================================================================== joint scheduling
-JOINT_WINDOW_DAYS = 120      # headlining an event this soon before the target makes headlining the target unlikely
-_SCHEDULE: dict[tuple[str, str], dict[str, Any]] = {}   # (event name, date) -> fighter headline probabilities
+# A pairing (and a fighter) can headline only one card. The model scores each event on its own, and in training the
+# booking proxy already knew who fought on the other cards; live, the other cards' main events are often not announced
+# yet. So the upcoming cards without an announced main event are predicted together: each card's raw probabilities are
+# multiplied by the chance that neither fighter headlines one of the other cards (mean-field fixed point,
+# ``_mean_field``), then renormalised with the 'other' outcome.
+#
+# Measured on the same-day backtest (docs/RESULTS.md, "Same-day predictions of neighbouring cards"): 540 events
+# 2014-2026, each predicted 60 days out together with every card within 6 weeks of it. Applied to Fight Nights (and
+# TUF finales / specials) against all neighbouring cards, the 60-day log loss fell 4.430 -> 4.417 versus the previous
+# earlier-events-only rule (paired bootstrap 95% CI -0.022 to -0.003); top-1/3/5 unchanged within one event.
+# Numbered events are left as scored: they are booked first, and discounting them for Fight Nights' (diffuse)
+# probabilities made their log loss worse in both halves of the backtest.
+JOINT_WINDOW_DAYS = 42          # other cards within this many days before / after the target count
+JOINT_ITERATIONS = 5
+_RAW: dict[tuple, dict[str, Any]] = {}      # (event key, date, day, model version) -> raw probabilities
 
 
-def _remember_for_schedule(event: dict, result: dict, marg: dict[str, float], announced: bool) -> None:
-    key = (event["name"], event["date"])
-    _SCHEDULE[key] = {"date": event["date"], "name": event["name"], "announced": announced,
-                      "event_id": event.get("event_id"), "fighters": {f: float(q) for f, q in marg.items() if q >= 0.005},
-                      "day": date.today().isoformat()}
+def _event_key(event: dict) -> tuple[str, str]:
+    return (event.get("event_id") or f"name:{event['name']}", event["date"])
 
 
-def _earlier_events(event: dict) -> list[dict]:
-    """Unannounced events between today and the target (within JOINT_WINDOW_DAYS before it) with fighter headline
-    probabilities: predicted earlier in this process, else today's logged predictions."""
-    today = date.today().isoformat()
-    lo = (date.fromisoformat(event["date"]) - timedelta(days=JOINT_WINDOW_DAYS)).isoformat()
-    out: dict[tuple[str, str], dict] = {}
-    for key, e in _SCHEDULE.items():
-        if e["day"] == today and max(today, lo) <= e["date"] < event["date"] and key != (event["name"], event["date"]):
-            if not e["announced"] and (e["event_id"] is None or e["event_id"] != event.get("event_id")):
-                out[key] = e
+def _raw_cache_key(event: dict) -> tuple:
     try:
-        rows = db.query(
-            """SELECT p.event_name, p.event_date, p.payload FROM predictions p
-               JOIN (SELECT event_name, MAX(id) id FROM predictions WHERE created_at >= ? GROUP BY event_name) l
-                 ON l.id = p.id
-               WHERE p.main_event_announced = 0 AND p.event_date >= ? AND p.event_date < ? AND p.event_date >= ?""",
-            (today, today, event["date"], lo))
+        version = load_bundle()["meta"]["version"]
     except Exception:
-        rows = []
-    for r in rows:
-        key = (r["event_name"], r["event_date"])
-        if key in out or r["event_name"] == event["name"]:
+        version = None
+    return (*_event_key(event), date.today().isoformat(), version, _live.get("fp"))
+
+
+def _remember_raw(event: dict, event_type: str, f1: np.ndarray, f2: np.ndarray,
+                  prob: tuple[np.ndarray, np.ndarray], announced: bool) -> None:
+    """Keep this card's probabilities before the joint adjustment (for the other cards' adjustment)."""
+    p, po = prob
+    key = _raw_cache_key(event)
+    entry = {"name": event["name"], "date": event["date"], "event_type": event_type, "announced": announced,
+             "f1": np.asarray(f1, dtype=object), "f2": np.asarray(f2, dtype=object), "p": np.asarray(p, dtype=float),
+             "po": float(np.asarray(po).ravel()[0])}
+    with _lock:                       # the API serves requests from several threads
+        for k in [k for k in _RAW if k[2] != key[2]]:       # earlier days
+            _RAW.pop(k, None)
+        _RAW[key] = entry
+
+
+def _neighbour_events(event: dict) -> list[dict]:
+    """Upcoming cards within JOINT_WINDOW_DAYS of the target, plus the next two not-yet-scheduled numbered events
+    (the ones the site predicts), excluding the target itself and cards whose main event is announced (their
+    headliners are known bookings already)."""
+    d0 = date.fromisoformat(event["date"])
+    lo = (d0 - timedelta(days=JOINT_WINDOW_DAYS)).isoformat()
+    hi = (d0 + timedelta(days=JOINT_WINDOW_DAYS)).isoformat()
+    out = []
+    for e in upcoming_events():
+        if (event.get("event_id") and e["event_id"] == event["event_id"]) or e["date"] == event["date"]:
             continue
+        if lo <= e["date"] <= hi and not e["announced_main_event"]:
+            out.append({"query": e["event_id"], "name": e["name"], "date": e["date"], "event_id": e["event_id"]})
+    last_num, last_date, cadence = _numbered_cadence()
+    if last_num is not None:
+        for k in (1, 2):
+            dt = (date.fromisoformat(last_date) + timedelta(days=round(cadence * k))).isoformat()
+            if lo <= dt <= hi and event.get("event_number") != last_num + k and dt != event["date"] \
+                    and dt >= date.today().isoformat():
+                out.append({"query": f"UFC {last_num + k}", "name": f"UFC {last_num + k}", "date": dt, "event_id": None})
+    return out
+
+
+def _raw_for(nb: dict) -> dict[str, Any] | None:
+    """Raw (unadjusted) probabilities of a neighbouring card: cached for the day, else predicted now."""
+    hit = _RAW.get(_raw_cache_key(nb))
+    if hit is None:
+        from .errors import UFCPError
+
         try:
-            payload = json.loads(r["payload"])
-        except (TypeError, ValueError):
-            continue
-        fighters = {f["fighter"]["fighter_id"]: float(f["probability"]) for f in payload.get("fighters", [])}
-        out[key] = {"date": r["event_date"], "name": r["event_name"], "fighters": fighters}
-    return sorted(out.values(), key=lambda e: e["date"])
+            res = predict_event(nb["query"], top_n=1, log_prediction=False, joint=False)
+        except UFCPError as exc:
+            log.info("joint scheduling: %s skipped (%s)", nb["name"], exc)
+            return None
+        hit = _RAW.get(_raw_cache_key({"event_id": res["event"]["event_id"], "name": res["event"]["name"],
+                                       "date": res["event"]["date"]}))
+    return None if hit is None or hit["announced"] else hit
 
 
-def _availability_after_earlier_events(event: dict, days_ahead: int) -> tuple[dict[str, float], str]:
-    """{fighter_id: P(not headlining an earlier unannounced event)} and a note for the prediction's warnings."""
-    if event.get("date") is None or days_ahead < 0:
-        return {}, ""
-    earlier = _earlier_events(event)
-    avail: dict[str, float] = {}
-    for e in earlier:
-        for fid, q in e["fighters"].items():
-            avail[fid] = avail.get(fid, 1.0) * max(0.0, 1.0 - min(q, 1.0))
-    avail = {f: a for f, a in avail.items() if a < 0.995}
-    if not avail:
-        return {}, ""
-    top = sorted(avail.items(), key=lambda x: x[1])[:2]
-    ctx = live_context()
-    names = ", ".join(f"{ctx.names.get(f, f)} ({1 - a:.0%})" for f, a in top)
-    note = (f"Adjusted for {len(earlier)} earlier event(s) without an announced main event "
-            f"({', '.join(e['name'] for e in earlier[:3])}{'...' if len(earlier) > 3 else ''}): fighters likely to "
-            f"headline those are less likely to headline this one - e.g. {names} chance of headlining earlier.")
-    return avail, note
+def _mean_field(cards: list[dict], iterations: int = JOINT_ITERATIONS) -> list[np.ndarray]:
+    """Joint headline probabilities of several cards. ``cards``: dicts with fighter ids f1/f2, raw pair
+    probabilities p and 'other' po. Fixed point of
+
+        q_e(k) ∝ p_e(k) * prod_{e' != e} P(neither fighter of k headlines e'),
+        P(...) = 1 - m_e'(f1) - m_e'(f2) + q_e'(k)        (m = fighter headline probability under q)
+
+    renormalised per card together with its 'other' outcome. Returns the log availability weights of each card."""
+    ids: dict[str, int] = {}
+    enc = []
+    for c in cards:
+        a = np.array([ids.setdefault(f, len(ids)) for f in c["f1"]], dtype=np.int64)
+        b = np.array([ids.setdefault(f, len(ids)) for f in c["f2"]], dtype=np.int64)
+        enc.append((a, b, np.minimum(a, b) * (1 << 31) + np.maximum(a, b)))
+    n = len(ids)
+    q = [c["p"].copy() for c in cards]
+    logw = [np.zeros(len(c["p"])) for c in cards]
+    for _ in range(iterations):
+        marg = [np.bincount(a, qq, minlength=n) + np.bincount(b, qq, minlength=n) for (a, b, _), qq in zip(enc, q)]
+        pair = [dict(zip(k.tolist(), qq.tolist())) for (_, _, k), qq in zip(enc, q)]
+        for i, (a, b, k) in enumerate(enc):
+            lw = np.zeros(len(a))
+            for j in range(len(cards)):
+                if i != j:
+                    same = np.array([pair[j].get(x, 0.0) for x in k.tolist()])
+                    lw += np.log(np.clip(1.0 - marg[j][a] - marg[j][b] + same, 1e-6, 1.0))
+            logw[i] = lw
+        new = []
+        for c, lw in zip(cards, logw):
+            adj = c["p"] * np.exp(lw)
+            new.append(adj / (adj.sum() + c["po"]))
+        q = new
+    return logw
+
+
+def joint_weights(event: dict, event_type: str, f1: np.ndarray, f2: np.ndarray,
+                  prob: tuple[np.ndarray, np.ndarray], days_ahead: int) -> tuple[np.ndarray | None, str]:
+    """Per-candidate availability weights for ``event`` given the other upcoming cards (None = no adjustment)."""
+    if event_type == "numbered" or days_ahead < 0 or not event.get("date"):
+        return None, ""
+    nbs = []
+    for nb in _neighbour_events(event):
+        raw = _raw_for(nb)
+        if raw is not None and len(raw["p"]):
+            nbs.append(raw)
+    if not nbs:
+        return None, ""
+    me = {"f1": np.asarray(f1, dtype=object), "f2": np.asarray(f2, dtype=object),
+          "p": np.asarray(prob[0], dtype=float), "po": float(np.asarray(prob[1]).ravel()[0])}
+    w = np.exp(_mean_field([me] + nbs)[0])
+    # fighters most likely to be taken by the other cards (raw probabilities), for the note
+    taken: dict[str, float] = {}
+    for c in nbs:
+        m: dict[str, float] = {}
+        for a, b, x in zip(c["f1"], c["f2"], c["p"]):
+            m[a] = m.get(a, 0.0) + x
+            m[b] = m.get(b, 0.0) + x
+        for f, x in m.items():
+            taken[f] = 1 - (1 - taken.get(f, 0.0)) * (1 - min(x, 1.0))
+    top = sorted(((f, t) for f, t in taken.items() if f in set(me["f1"]) | set(me["f2"])), key=lambda x: -x[1])[:2]
+    names = ", ".join(f"{live_context().names.get(f, f)} ({t:.0%})" for f, t in top)
+    note = (f"Predicted jointly with {len(nbs)} other card(s) within {JOINT_WINDOW_DAYS} days that have no announced "
+            f"main event ({', '.join(c['name'] for c in nbs[:3])}{'...' if len(nbs) > 3 else ''}): a pairing can "
+            f"headline only one card, so fighters likely to headline those are less likely here"
+            + (f" - e.g. {names} chance of headlining another of them." if names else "."))
+    return w, note
 
 
 def _data_warnings() -> list[str]:

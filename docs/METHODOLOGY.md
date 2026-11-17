@@ -167,8 +167,44 @@ model training and calibration, and added regression tests (`tests/test_review_l
 * **Embargo** – the effective embargo is max(90 days, longest horizon).
 
 Remaining, documented approximations: the backtest booking proxy (§6), the event country taken from the completed
-event (the venue may not have been announced 90 days earlier), the production model being chosen on the same folds
-that are reported (a mild optimism in the headline numbers), and Wikipedia article titles reflecting today's state.
+event (the venue may not have been announced 90 days earlier; live, see §6c), the production model being chosen on
+the same folds that are reported (a mild optimism in the headline numbers), and Wikipedia article titles reflecting
+today's state.
+
+## 6c. Several upcoming cards at once (live)
+
+The model scores one event at a time, so cards a week apart with no announced main event get near-identical
+favourites (in November 2026, Du Plessis vs Allen and Menifield vs de Ridder were top-3 picks for both *UFC Fight
+Night: Dallas* and *UFC Fight Night 297*). In the backtest this is hidden by the booking proxy, which knows who really
+fought on the other cards. Three live rules in `predict.py` address it; the measurements are in `docs/RESULTS.md`
+("Same-day predictions of neighbouring cards"), from a harness that predicts every card within 6 weeks of a test
+event from the same cutoff, with only *public* main events of other cards counted as bookings.
+
+* **Announced elsewhere** (`announced_elsewhere`): a pairing announced for another card is removed from the candidate
+  set, and a fighter announced for a bout on a *later* card is left out (training never saw such a fighter headline:
+  the proxy marks fighters by their next real bout). Bouts on earlier cards stay a soft "booked" feature, since a
+  quick turnaround is possible. Before this, the announced UFC 336 main event (Van vs Kape) ranked #3 for UFC 335 six
+  weeks earlier, because the "booked" feature only reaches 28 days past the event. This is a rule, not a learned
+  effect, and the backtest cannot score it (it has no announcement history).
+* **Joint scheduling** (`joint_weights`): a Fight Night (or TUF finale / special) is predicted together with every
+  upcoming card within 42 days that has no announced main event, plus the next two unscheduled numbered events. Each
+  candidate's probability is multiplied by P(neither fighter headlines each other card) = 1 − m(f1) − m(f2) + q(pair),
+  iterated to a mean-field fixed point (5 passes) and renormalised with the "other" outcome. Numbered events are left
+  as scored: they are booked first, and discounting them for Fight Nights' diffuse probabilities hurt their log loss
+  in both halves of the backtest. The other cards' raw probabilities are cached for the day, so the result does not
+  depend on the order in which events are predicted (the static export predicts every upcoming event and the next
+  two numbered events). Effect at 60 days (540 events): log loss 4.430 → 4.417 against the previous rule (earlier
+  cards only, CI −0.022 to −0.003), top-1/3/5 unchanged within one event. It replaces that rule, which also hurt
+  numbered events (+0.015).
+* **Unknown venue** (`venue_scenarios`): a Fight Night with no announced location is scored as a UFC Apex card and
+  as a US arena card and the two are averaged, instead of with `event_country_known = 0`, which training (completed
+  events, location known) almost never saw. On 173 Fight Nights 2021-2026 with the location removed: log loss 4.035 →
+  3.839 (CI of the change −0.405 to −0.026).
+
+What this does **not** fix: two adjacent cards still share favourites. 60 days out, 68% of events have a top pick that
+is also the top pick of another card within 6 weeks, and those shared picks rarely headline either card (6% the
+event, 4% the other card). The model cannot tell such cards apart from what is known two months ahead; spreading
+the favourites over the cards by force made the probabilities worse.
 
 ## 7b. Live accuracy (prospective track record)
 
