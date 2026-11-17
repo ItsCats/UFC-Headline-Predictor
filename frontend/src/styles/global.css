@@ -2831,3 +2831,9 @@ details.disclosure.card > summary {
 .countdown-main strong {
   font-size: 20px;
 }
+
+/* ---- KnockoutCast variant toggle ---- */
+.variant-toggle {
+  margin: 0 0 12px;
+  align-items: center;
+}

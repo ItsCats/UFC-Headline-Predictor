@@ -5,8 +5,9 @@ import { api } from "../api/client";
 import { useApi } from "../api/hooks";
 import type { BoutPick, Factor, FightPicksResponse } from "../api/types";
 import { date, num, pct } from "../lib/format";
+import { applyVariant, usePickVariant } from "../lib/pickVariant";
 import { factorPoints, tierOf } from "../lib/tiers";
-import { Card, FighterLink } from "./Common";
+import { Card, FighterLink, Segmented } from "./Common";
 import { ImpactBar } from "./ProbBar";
 import { IconAlert } from "./Icons";
 import { SkeletonCard } from "./States";
@@ -92,10 +93,29 @@ function WhyPick({ b }: { b: BoutPick }) {
   );
 }
 
+/** "With betting odds" (default) / "Stats only" switch for KnockoutCast's picks. */
+export function VariantToggle({ show = true }: { show?: boolean }) {
+  const [v, setV] = usePickVariant();
+  if (!show) return null;
+  return (
+    <div className="row variant-toggle" style={{ gap: 8, flexWrap: "wrap" }}>
+      <Segmented label="Which KnockoutCast picks to show" value={v} onChange={setV}
+        options={[{ key: "market", label: "With betting odds" }, { key: "stats", label: "Stats only" }]} />
+      <span className="tiny muted">
+        {v === "market"
+          ? "Uses public stats plus who the betting favourite is (when a line exists). No odds shown, not betting advice."
+          : "Public UFC stats only - an independent view that ignores the betting market."}
+      </span>
+    </div>
+  );
+}
+
 /** Key of a bout's own page in `fightLinks`: the two fighter ids, sorted. */
 export const pairKey = (a: string | null | undefined, b: string | null | undefined) => [a ?? "", b ?? ""].sort().join("|");
 
-export function BoutRow({ b, defaultOpen = false, page }: { b: BoutPick; defaultOpen?: boolean; page?: string }) {
+export function BoutRow({ b: raw, defaultOpen = false, page }: { b: BoutPick; defaultOpen?: boolean; page?: string }) {
+  const [variant] = usePickVariant();
+  const b = applyVariant(raw, variant);
   const [open, setOpen] = useState(defaultOpen);
   const pa = b.p_fighter1_wins;
   const aWins = pa >= 0.5;
@@ -135,6 +155,13 @@ export function BoutRow({ b, defaultOpen = false, page }: { b: BoutPick; default
         <span className="small secondary"> · {pct(b.pick.p_win, 0)} to win · {pct(b.pick.p_method, 0)} by {b.pick.method.toLowerCase()}
           {b.pick.round ? ` · round ${b.pick.round.round} is ${pct(b.pick.round.p_given_method, 0)} likely if it ends that way` : ""}</span>
       </div>
+      {variant === "market" && raw.market && (
+        <div className="tiny muted">
+          {raw.market.available && raw.market.favourite
+            ? `Betting favourite: ${raw.market.favourite}${raw.variant === "market" ? "" : " (not used for this pick)"}`
+            : "No betting line yet - this pick uses stats only until one is posted."}
+        </div>
+      )}
       <div className="pick-split small secondary">
         How it ends: Decision <strong>{pct(b.p_decision, 0)}</strong> · KO/TKO <strong>{pct(b.p_ko, 0)}</strong> · Submission{" "}
         <strong>{pct(b.p_sub, 0)}</strong>
@@ -165,6 +192,7 @@ export function FightPicks({ eventId, autoScroll = false, fightLinks }: {
   eventId: string; autoScroll?: boolean; fightLinks?: Record<string, string>;
 }) {
   const st = useApi((s) => api.fightPicks(eventId, s), [eventId]);
+  const [variant] = usePickVariant();
   const ref = useRef<HTMLDivElement>(null);
   const scrolled = useRef(false);
   const ready = !!st.data?.available && !!st.data.bouts?.length;
@@ -191,6 +219,7 @@ export function FightPicks({ eventId, autoScroll = false, fightLinks }: {
           </div>
         </div>
       </div>
+      <VariantToggle show={!!d.bouts?.some((x) => x.stats_only)} />
       {d.evaluation && <Accuracy ev={d.evaluation} />}
       <div className="pick-list">
         {d.bouts.map((b) => {
@@ -199,7 +228,7 @@ export function FightPicks({ eventId, autoScroll = false, fightLinks }: {
         })}
       </div>
       <p className="tiny muted" style={{ margin: "10px 0 0" }}>
-        Picks by <ModelName kind="fight" />. {d.method} Trained {d.model ? date(d.model.trained_at) : "—"} on {num(d.model?.n_bouts)} UFC bouts; updated every day.
+        Picks by {d.variants ? <strong>{variant === "stats" ? d.variants.stats_name : d.variants.market_name}</strong> : <ModelName kind="fight" />}. {d.method} Trained {d.model ? date(d.model.trained_at) : "—"} on {num(d.model?.n_bouts)} UFC bouts; updated every day.
       </p>
     </Card>
     </div>

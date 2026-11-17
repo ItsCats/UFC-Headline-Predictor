@@ -11,7 +11,7 @@ import { useApi } from "../api/hooks";
 import type { EventPage as EventPageData, FaqItem } from "../api/types";
 import { Card, PageHeader } from "../components/Common";
 import { ErrorPanel } from "../components/ErrorPanel";
-import { BoutRow, pairKey } from "../components/FightPicks";
+import { BoutRow, VariantToggle, pairKey } from "../components/FightPicks";
 import { SkeletonCard } from "../components/States";
 import { date, pct } from "../lib/format";
 import { setPageMeta } from "../lib/pageMeta";
@@ -221,6 +221,7 @@ export function FightPage() {
       <PageHeader title={p.h1}>{p.intro}</PageHeader>
       <div className="stack">
         <Card title="Fight prediction" sub={`${p.event.name} · ${p.event.date ? date(p.event.date) : "date TBD"} · just a prediction, not betting advice`}>
+          <VariantToggle show={!!b.stats_only} />
           <div className="pick-list">
             <BoutRow b={b} defaultOpen />
           </div>

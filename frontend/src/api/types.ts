@@ -946,6 +946,12 @@ export interface BoutPick {
   p_fighter1_wins: number;
   /** Why the model picked this winner: factors for and against, strongest first. */
   why?: { summary: string; factors_for: Factor[]; factors_against: Factor[] } | null;
+  /** Which KnockoutCast variant the top-level fields are ("market" = with betting odds). */
+  variant?: "market" | "stats";
+  /** The stats-only prediction (always present once the model has both variants). */
+  stats_only?: Pick<BoutPick, "p_fighter1_wins" | "pick" | "outcomes" | "p_decision" | "p_ko" | "p_sub" | "finish_by_round" | "why">;
+  /** Who the betting favourite is (never odds or bookmakers). */
+  market?: { available: boolean; favourite: string | null };
   pick: {
     winner: string;
     winner_id: string | null;
@@ -987,6 +993,7 @@ export interface FightPicksResponse {
   evaluation?: FightPicksEvaluation | null;
   disclaimer?: string;
   method?: string;
+  variants?: { default: "market" | "stats"; market_name: string; stats_name: string; with_line: number };
 }
 
 // ------------------------------------------------------------------------------------------------ live record
