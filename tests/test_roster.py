@@ -187,21 +187,55 @@ def test_setback_date_parsing():
     assert R.setback_date(None, "2024-05-01") is None
 
 
-def test_joint_scheduling_discounts_fighters_of_earlier_events(monkeypatch):
+def _card(pairs, po=0.2):
+    import numpy as np
+
+    return {"f1": np.array([a for a, _, _ in pairs], dtype=object), "f2": np.array([b for _, b, _ in pairs], dtype=object),
+            "p": np.array([p for _, _, p in pairs], dtype=float), "po": po}
+
+
+def test_joint_mean_field_shares_a_pairing_between_cards():
+    import numpy as np
+
+    from ufcpredictor import predict as PR
+
+    one = _card([("a", "b", 0.5), ("c", "d", 0.3)])
+    two = _card([("a", "b", 0.5), ("e", "f", 0.3)])
+    alone = _card([("g", "h", 0.8)])
+    w1, w2, w3 = (np.exp(lw) for lw in PR._mean_field([one, two, alone]))
+    assert w3 == pytest.approx([1.0])                     # no shared fighters: untouched
+    assert w1[1] == pytest.approx(1.0) and w2[1] == pytest.approx(1.0)
+    assert 0.5 < w1[0] < 0.9 and w1[0] == pytest.approx(w2[0])   # symmetric: both cards give up some of a-b
+    # one fighter of the pairing busy elsewhere also lowers it (a vs x on the other card)
+    w = np.exp(PR._mean_field([_card([("a", "b", 0.5)]), _card([("a", "x", 0.6)])])[0])
+    assert w[0] < 0.6
+    # P(neither headlines the other card) counts a pairing once, not once per fighter: a-b at 0.5 elsewhere gives
+    # (1 - 0.5 - 0.5 + 0.5) = 0.5 on the first pass, not (1 - 0.5)^2
+    w = np.exp(PR._mean_field([_card([("a", "b", 0.01)], po=0.99), _card([("a", "b", 0.5)], po=0.5)], iterations=1)[0])
+    assert w[0] == pytest.approx(0.5)
+
+
+def test_joint_weights_fight_nights_only_and_skip_announced_cards(monkeypatch):
+    import numpy as np
+
     from ufcpredictor import predict as PR
 
     today = date.today()
-    monkeypatch.setattr(PR, "_SCHEDULE", {})
-    monkeypatch.setattr(PR.db, "query", lambda *a, **k: [])
+    ev = {"name": "UFC Fight Night: X", "date": (today + timedelta(days=60)).isoformat(), "event_id": "fn"}
+    nbs = [{"query": "n1", "name": "UFC Fight Night: Y", "date": (today + timedelta(days=67)).isoformat(), "event_id": "n1"},
+           {"query": "n2", "name": "UFC 999", "date": (today + timedelta(days=50)).isoformat(), "event_id": "n2"}]
+    raws = {"n1": {**_card([("a", "b", 0.4)]), "name": "UFC Fight Night: Y", "announced": False},
+            "n2": None}                                   # announced main event / failed prediction: ignored
+    monkeypatch.setattr(PR, "_neighbour_events", lambda e: nbs)
+    monkeypatch.setattr(PR, "_raw_for", lambda nb: raws[nb["event_id"]])
     monkeypatch.setattr(PR, "live_context", lambda: type("C", (), {"names": {"a": "A", "b": "B"}})())
-    early = {"name": "UFC 1", "date": (today + timedelta(days=30)).isoformat(), "event_id": None}
-    PR._remember_for_schedule(early, {}, {"a": 0.4, "b": 0.1, "c": 0.001}, announced=False)
-    announced = {"name": "UFC 0", "date": (today + timedelta(days=20)).isoformat(), "event_id": "x"}
-    PR._remember_for_schedule(announced, {}, {"d": 0.9}, announced=True)
-    late = {"name": "UFC 2", "date": (today + timedelta(days=60)).isoformat(), "event_id": None}
-    avail, note = PR._availability_after_earlier_events(late, 60)
-    assert avail == {"a": pytest.approx(0.6), "b": pytest.approx(0.9)} and "UFC 1" in note
-    # events after the target, or more than JOINT_WINDOW_DAYS before it, do not count
-    assert PR._availability_after_earlier_events(early, 30)[0] == {}
-    far = {"name": "UFC 9", "date": (today + timedelta(days=30 + PR.JOINT_WINDOW_DAYS + 5)).isoformat(), "event_id": None}
-    assert PR._availability_after_earlier_events(far, 200)[0] == {}
+    me = _card([("a", "b", 0.3), ("c", "d", 0.3)])
+    w, note = PR.joint_weights(ev, "fight_night", me["f1"], me["f2"], (me["p"], np.array([0.4])), 60)
+    assert w[0] < 0.8 and w[1] == pytest.approx(1.0)
+    assert "UFC Fight Night: Y" in note and "UFC 999" not in note and "A (40%)" in note
+    # numbered events are booked first: left as scored
+    assert PR.joint_weights(ev, "numbered", me["f1"], me["f2"], (me["p"], np.array([0.4])), 60) == (None, "")
+    # past events and cards without neighbours: no adjustment
+    assert PR.joint_weights(ev, "fight_night", me["f1"], me["f2"], (me["p"], np.array([0.4])), -1) == (None, "")
+    monkeypatch.setattr(PR, "_neighbour_events", lambda e: [])
+    assert PR.joint_weights(ev, "fight_night", me["f1"], me["f2"], (me["p"], np.array([0.4])), 60) == (None, "")

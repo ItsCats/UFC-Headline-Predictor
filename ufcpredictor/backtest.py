@@ -770,8 +770,46 @@ def results_markdown(rep: dict[str, Any]) -> str:
               "| Factor | Correlation | Headliner rate, top 10% | bottom 10% |", "|---|---|---|---|"]
         for f in fa[:15]:
             L.append(f"| {f['label']} | {f['correlation']:+.3f} | {_p(f.get('headliner_rate_top_decile'))} | {_p(f.get('headliner_rate_bottom_decile'))} |")
+    L += ["", SAME_DAY_RESULTS_MD]
     L += ["", "These are historical, out-of-sample estimates of a statistical model, not guarantees about future bookings.", ""]
     return "\n".join(L)
+
+
+# Live-only adjustments (predict.py) cannot be scored by the per-event backtest above: they need every card predicted
+# on the same day. They were measured once with a same-day harness on the same folds (2026-11-17); kept here so a
+# regenerated RESULTS.md does not lose them.
+SAME_DAY_RESULTS_MD = """## Same-day predictions of neighbouring cards (live-only adjustments)
+
+Measured 2026-11-17 with the backtest's fold models (all model families, ensemble) on the 540 test events 2014-2026.
+Each event is predicted 60 days out **together with every other card within 6 weeks of it, from the same cutoff**,
+with a realistic booking proxy: another card's main event only counts as a booking if it was already public at the
+cutoff (article or rankings listing), as live. Paired bootstrap (2,000 resamples over events), 95% intervals.
+
+How often the same pairing tops several cards predicted on the same day: the top-1 pairing of 68% of events is also
+the top-1 pairing of another unannounced card within 6 weeks (78% within that card's top 3); for events whose main
+event was not yet public, 74% / 82%. Those shared favourites headlined the event 6.0% of the time and the other card
+4.1% (not-yet-public events: 1.0% / 4.4%): they mostly reflect how little a card 60 days out reveals, not a pairing two
+cards are fighting over. Pushing them apart harder than the probability calculus does (discount exponent 2-8 instead
+of 1) gave a worse log loss than exponent 1 and no consistent top-k gain (top-1 -2.2 to +0.4 points).
+
+Joint scheduling (`predict.joint_weights`): a Fight Night's probabilities are multiplied by the chance that neither
+fighter headlines another unannounced card within 42 days (mean-field fixed point), numbered events are left as
+scored. "Before" is the previous live rule (earlier cards only, every event type).
+
+| Subset | Events | Top-1 before / after | Top-3 before / after | Top-5 before / after | Log loss before / after | Log-loss change (95% CI) |
+|---|---|---|---|---|---|---|
+| all events | 540 | 11.3% / 11.5% | 18.5% / 18.7% | 23.1% / 23.1% | 4.430 / 4.417 | -0.013 (-0.022 to -0.003) |
+| numbered | 163 | 22.1% / 22.1% | 31.9% / 31.9% | 38.7% / 38.7% | 4.572 / 4.557 | -0.015 (-0.032 to +0.001) |
+| Fight Night | 366 | 6.6% / 6.8% | 12.8% / 13.1% | 16.7% / 16.7% | 4.420 / 4.409 | -0.011 (-0.024 to +0.001) |
+| not yet public | 359 | 1.7% / 1.7% | 3.1% / 3.1% | 4.7% / 4.7% | 4.786 / 4.770 | -0.016 (-0.026 to -0.007) |
+
+Without any cross-event adjustment the same events score 11.5% / 18.7% / 23.3% / 4.443. With the backtest's own
+(hindsight) booking proxy instead of the realistic one, top-1 is 12.8%: the proxy's knowledge of other cards' main
+events is worth about 1.3 points of top-1 at 60 days.
+
+Unknown venue (`predict.venue_scenarios`): 173 Fight Nights 2021-2026, 60 days out. Scored with the location removed
+(as live for a card whose venue is not announced) the log loss is 4.035 (top-1 15.0%); averaging a UFC Apex scoring
+and a US arena scoring gives 3.839 (16.2%), change -0.196 (-0.405 to -0.026); with the real location, 3.935 (16.2%)."""
 
 
 def write_results_md(rep: dict[str, Any]) -> None:
