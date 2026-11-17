@@ -4,9 +4,9 @@
 #   Bluesky:  BLUESKY_HANDLE, BLUESKY_APP_PASSWORD
 name: Weekly fight-week post
 
+# Manual only (no X / Bluesky accounts for now): run it from the Actions tab to get this week's post text.
+# To post automatically again, add the secrets above and put back:  schedule: - cron: "41 16 * * 4"
 on:
-  schedule:
-    - cron: "41 16 * * 4"        # Thursdays 16:41 UTC (late morning US Eastern)
   workflow_dispatch:
     inputs:
       dry_run:
