@@ -47,7 +47,7 @@ export function TrustPanel() {
       <Card title={<>Can you trust <ModelName kind="fight" strong={false} />'s fight picks?</>} sub="Confidence labels, calibration and simple baselines - misses included">
         <div className="grid grid-2" style={{ gap: 18 }}>
           <div>
-            <h3 className="small strong" style={{ margin: "0 0 6px" }}>Tested on {num(t.tested.n)} past fights{t.tested.years ? ` (${t.tested.years[0]}–${t.tested.years[1]})` : ""}</h3>
+            <h3 className="small strong" style={{ margin: "0 0 6px" }}>Stats-only picks tested on {num(t.tested.n)} past fights{t.tested.years ? ` (${t.tested.years[0]}–${t.tested.years[1]})` : ""}</h3>
             <TierTable rows={t.tested.tiers} caption="Tested accuracy by confidence label" />
             <p className="tiny muted" style={{ margin: "6px 0 0" }}>
               Each year predicted by a model trained only on earlier years. Overall {pct(t.tested.rate ?? 0, 1)} winners
@@ -82,7 +82,8 @@ export function TrustPanel() {
           </>
         )}
         <p className="tiny muted" style={{ margin: "12px 0 0" }}>
-          {t.note} See also the <Link to="/upsets">biggest upsets by the numbers</Link> and the{" "}
+          {t.note} The default picks also use who the betting favourite is when a line exists; tested on the same fights that version picks
+          the winner about as often as the favourite (see the accuracy tiles above each card's picks). See also the <Link to="/upsets">biggest upsets by the numbers</Link> and the{" "}
           <Link to="/predictable-fighters">most and least predictable fighters</Link>.
           {" "}Picks by <ModelName kind="fight" strong={false} />{t.model.trained_at ? `, trained ${t.model.trained_at.slice(0, 10)}${t.model.n_bouts ? ` on ${num(t.model.n_bouts)} UFC fights` : ""}` : ""}.
         </p>

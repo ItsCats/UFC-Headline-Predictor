@@ -994,6 +994,8 @@ export interface FightPicksResponse {
   disclaimer?: string;
   method?: string;
   variants?: { default: "market" | "stats"; market_name: string; stats_name: string; with_line: number };
+  /** Backtest of the with-betting-odds variant (``evaluation`` is the stats-only one). */
+  evaluation_market?: FightPicksEvaluation | null;
 }
 
 // ------------------------------------------------------------------------------------------------ live record

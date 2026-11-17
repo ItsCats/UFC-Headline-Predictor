@@ -220,7 +220,9 @@ export function FightPicks({ eventId, autoScroll = false, fightLinks }: {
         </div>
       </div>
       <VariantToggle show={!!d.bouts?.some((x) => x.stats_only)} />
-      {d.evaluation && <Accuracy ev={d.evaluation} />}
+      {(variant === "market" && d.evaluation_market ? d.evaluation_market : d.evaluation) && (
+        <Accuracy ev={(variant === "market" && d.evaluation_market ? d.evaluation_market : d.evaluation)!} />
+      )}
       <div className="pick-list">
         {d.bouts.map((b) => {
           const slug = fightLinks?.[pairKey(b.fighter1.fighter_id, b.fighter2.fighter_id)];
