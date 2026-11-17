@@ -19,6 +19,7 @@ import { IconAlert, IconChevron, IconInfo, IconTarget } from "../components/Icon
 import { ImpactBar, ProbBar } from "../components/ProbBar";
 import { EmptyState, SkeletonCard, Warnings } from "../components/States";
 import { date, dateTime, daysUntil, num, pct, prob, probRange, rankLabel } from "../lib/format";
+import { ModelName } from "../components/ModelName";
 
 const EVENT_TYPES = [
   { value: "", label: "Auto-detect" },
@@ -263,7 +264,7 @@ function EventHeader({ r }: { r: PredictionResult }) {
           <dd>{r.days_ahead} days ahead</dd>
           <dt>Model</dt>
           <dd>
-            {r.model.name} <span className="muted mono">{r.model.version}</span>
+            <ModelName kind="headliner" /> <span className="muted small">({r.model.name} · <span className="mono">{r.model.version}</span>)</span>
           </dd>
           <dt>Backtest</dt>
           <dd>

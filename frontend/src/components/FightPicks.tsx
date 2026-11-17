@@ -10,6 +10,7 @@ import { Card, FighterLink } from "./Common";
 import { ImpactBar } from "./ProbBar";
 import { IconAlert } from "./Icons";
 import { SkeletonCard } from "./States";
+import { ModelName } from "./ModelName";
 
 function Accuracy({ ev }: { ev: NonNullable<FightPicksResponse["evaluation"]> }) {
   if (!ev.available) return null;
@@ -198,7 +199,7 @@ export function FightPicks({ eventId, autoScroll = false, fightLinks }: {
         })}
       </div>
       <p className="tiny muted" style={{ margin: "10px 0 0" }}>
-        {d.method} Model trained {d.model ? date(d.model.trained_at) : "—"} on {num(d.model?.n_bouts)} UFC bouts; updated every day.
+        Picks by <ModelName kind="fight" />. {d.method} Trained {d.model ? date(d.model.trained_at) : "—"} on {num(d.model?.n_bouts)} UFC bouts; updated every day.
       </p>
     </Card>
     </div>

@@ -1,0 +1,41 @@
+"""Public names and versions of the site's models.
+
+Each model keeps its internal version (bumped when what it uses changes); the public version starts at 1.0 and goes
+up 0.5 per internal version, so the numbers stay modest:  public = 1.0 + 0.5 x (internal - 1).
+"""
+from __future__ import annotations
+
+from typing import Any
+
+NAMES = {
+    "fight": ("KnockoutCast", "Fight picks: winner, method and round of every fight"),
+    "headliner": ("CardCast", "Who will headline each UFC event"),
+    "champions": ("CrownCast", "Each fighter's chance of winning a UFC title"),
+    "simulator": ("FightSim", "Any two fighters, as they were in any year"),
+}
+# Future Champions: 1 hazard model, 2 nested Wilson cap, 3 soft cap + booked title fights blended with fight picks
+CHAMPIONS_VERSION = 3
+
+
+def public_version(internal: int) -> str:
+    return f"{1 + 0.5 * (max(int(internal), 1) - 1):.1f}"
+
+
+def internal_versions() -> dict[str, int]:
+    from . import fight_picks, simulator
+    from .features.dataset import FEATURE_VERSION
+
+    return {"fight": int(fight_picks.feature_signature().split(":")[0].lstrip("v")),
+            "headliner": int(FEATURE_VERSION.lstrip("f")),
+            "champions": CHAMPIONS_VERSION,
+            "simulator": int(simulator.MODEL_VERSION)}
+
+
+def label(kind: str) -> str:
+    return f"{NAMES[kind][0]} {public_version(internal_versions()[kind])}"
+
+
+def all_models() -> dict[str, Any]:
+    iv = internal_versions()
+    return {k: {"name": n, "version": public_version(iv[k]), "label": f"{n} {public_version(iv[k])}", "what": what,
+                "internal_version": iv[k]} for k, (n, what) in NAMES.items()}

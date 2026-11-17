@@ -9,6 +9,7 @@ import { useApi } from "../api/hooks";
 import type { TierStat } from "../api/types";
 import { num, pct } from "../lib/format";
 import { Card } from "./Common";
+import { ModelName } from "./ModelName";
 
 function TierTable({ rows, caption }: { rows: TierStat[]; caption: string }) {
   return (
@@ -43,7 +44,7 @@ export function TrustPanel() {
   const live = t.live;
   return (
     <div id="confidence" style={{ scrollMarginTop: 80 }}>
-      <Card title="Can you trust the fight picks?" sub="Confidence labels, calibration and simple baselines - misses included">
+      <Card title={<>Can you trust <ModelName kind="fight" strong={false} />'s fight picks?</>} sub="Confidence labels, calibration and simple baselines - misses included">
         <div className="grid grid-2" style={{ gap: 18 }}>
           <div>
             <h3 className="small strong" style={{ margin: "0 0 6px" }}>Tested on {num(t.tested.n)} past fights{t.tested.years ? ` (${t.tested.years[0]}–${t.tested.years[1]})` : ""}</h3>
@@ -83,7 +84,7 @@ export function TrustPanel() {
         <p className="tiny muted" style={{ margin: "12px 0 0" }}>
           {t.note} See also the <Link to="/upsets">biggest upsets by the numbers</Link> and the{" "}
           <Link to="/predictable-fighters">most and least predictable fighters</Link>.
-          {t.model.trained_at ? ` Current model trained ${t.model.trained_at.slice(0, 10)}${t.model.n_bouts ? ` on ${num(t.model.n_bouts)} UFC fights` : ""}.` : ""}
+          {" "}Picks by <ModelName kind="fight" strong={false} />{t.model.trained_at ? `, trained ${t.model.trained_at.slice(0, 10)}${t.model.n_bouts ? ` on ${num(t.model.n_bouts)} UFC fights` : ""}` : ""}.
         </p>
       </Card>
     </div>

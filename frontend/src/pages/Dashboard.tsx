@@ -11,6 +11,7 @@ import { IconBelt, IconRefresh, IconTarget } from "../components/Icons";
 import { ErrorPanel } from "../components/ErrorPanel";
 import { EmptyState, SkeletonCard, Warnings } from "../components/States";
 import { date, dateTime, daysUntil, fixed, pct, prob, relative } from "../lib/format";
+import { ModelName } from "../components/ModelName";
 
 // loads after the dashboard itself (the Future Champions module brings the chart library)
 const FutureChampionsTeaser = lazy(() => import("./FutureChampions").then((m) => ({ default: m.FutureChampionsTeaser })));
@@ -172,7 +173,7 @@ function ModelCard({ m }: { m: DashboardResponse["model"] }) {
     <div className="stack" style={{ gap: 12 }}>
       <dl className="kv" style={{ marginTop: 0 }}>
         <dt>Model</dt>
-        <dd className="strong">{m.model_name ?? "—"}</dd>
+        <dd><ModelName kind="headliner" /> <span className="muted small">{m.model_name ?? ""}</span></dd>
         <dt>Version</dt>
         <dd className="mono">{m.version ?? "—"}</dd>
         <dt>Trained</dt>
@@ -273,7 +274,7 @@ export function Dashboard() {
             <StatTile
               label="Backtest top-3"
               value={d.model.backtest ? pct(d.model.backtest.top3) : "—"}
-              note={d.model.model_name ?? "Model not trained"}
+              note={d.model.model_name ? <ModelName kind="headliner" strong={false} /> : "Model not trained"}
             />
             <StatTile
               label="Latest data update"

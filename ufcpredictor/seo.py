@@ -177,6 +177,15 @@ def faq_html(faq: list[dict]) -> str:
 
 
 # --------------------------------------------------------------------------- accuracy facts used in the text
+def fight_model() -> str:
+    try:
+        from .model_names import label
+
+        return label("fight")
+    except Exception:
+        return "the model"
+
+
 def accuracy_facts(data: Path) -> dict[str, Any]:
     perf = _load(data / "model_performance.json") or {}
     acc = _load(data / "accuracy.json") or {}
@@ -326,7 +335,7 @@ def _event_pages(ev: dict, events: list[dict], f: dict) -> tuple[list[Page], dic
     elif main and vs:
         title = f"{sev} Predictions & Picks: {vs} + Every Fight | {SITE}"
         h1 = f"{name} predictions & picks"
-        intro = (f"{name} takes place on {when}{where}. In the main event the model picks {bout_line(main)}. "
+        intro = (f"{name} takes place on {when}{where}. In the main event {fight_model()} picks {bout_line(main)}. "
                  f"Below: winner, method and round predictions for all {len(bouts)} announced fights.")
     elif vs:
         title = f"{sev} Predictions: {vs} | {SITE}"
@@ -872,6 +881,19 @@ def fighter_page(fid: str, prof: dict, nf: dict | None) -> Page | None:
                  breadcrumbs(("Fighters", "/fighters"), (name, path))], index=index)
 
 
+def _models_html() -> str:
+    try:
+        from .model_names import all_models
+
+        ms = all_models()
+    except Exception:
+        return ""
+    return ("<h2>The models</h2><ul>" + "".join(f"<li><strong>{e(m['label'])}</strong> - {e(m['what'])}</li>" for m in ms.values())
+            + "</ul><p>Version numbers go up by 0.5 each time a model gets a real upgrade.</p>")
+
+
+MODELS_HTML = _models_html()
+
 STATIC_PAGES = {
     "/simulator": ("UFC Fight Simulator: Any Two Fighters, Any Year | " + SITE,
                    "Who would win? Simulate a fight between any two UFC fighters as they were in any year - prime vs prime, "
@@ -901,7 +923,7 @@ STATIC_PAGES = {
                "blended with a logistic regression, trained on every UFC fight with point-in-time data only (career "
                "stats, Elo ratings, age, reach, activity, pre-UFC record, home crowd and more) and tested on thousands "
                "of past fights it never saw. Headliner forecasts rank every plausible pairing for an event using "
-               "rankings, recent results, booking patterns and media coverage.</p><h2>Honest track record</h2><p>Every "
+               "rankings, recent results, booking patterns and media coverage.</p>" + MODELS_HTML + "<h2>Honest track record</h2><p>Every "
                "pick is logged before fight night and scored automatically afterwards; misses stay on the record. See "
                "<a href=\"/model\">model accuracy</a>.</p><h2>Data</h2><p>UFCStats, ESPN, Wikipedia and the World Bank - "
                "see <a href=\"/sources\">data sources</a>.</p>"),
@@ -941,7 +963,7 @@ def model_page(f: dict, data: Path | None = None) -> Page:
         hl = (f" For headliners, predictions made {f.get('hl_horizon') or 60} days before an event ranked the real main event "
               f"#1 {pct(f['hl_top1'])} of the time and in the top 5 {pct(f['hl_top5'])} of the time "
               f"({pct(f.get('hl_num_top1'))} #1 for numbered events) - most hits come from bookings already reported in the media.")
-    body = (f"<h1>How accurate are MMA Predictor's UFC predictions?</h1><p>{e(accuracy_sentence(f))}"
+    body = (f"<h1>How accurate are MMA Predictor's UFC predictions?</h1>{MODELS_HTML}<p>{e(accuracy_sentence(f))}"
             f"{' When the method was right, the round of a finish was right ' + pct(f['round']) + ' of the time.' if f.get('round') else ''}"
             f"{e(hl)}</p><p>Every pick is also logged before fight night and scored afterwards in the live track record.</p>"
             + (trust_html(data) if data else "")

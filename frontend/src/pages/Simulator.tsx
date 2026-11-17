@@ -14,6 +14,7 @@ import { IconAlert } from "../components/Icons";
 import { SkeletonCard } from "../components/States";
 import { num, pct } from "../lib/format";
 import { outcomeProba, pairRow, roundProba, type Row, type SimModel } from "../lib/simModel";
+import { ModelName } from "../components/ModelName";
 
 const DIVISIONS = ["Flyweight", "Bantamweight", "Featherweight", "Lightweight", "Welterweight", "Middleweight", "Light Heavyweight",
   "Heavyweight", "Women's Strawweight", "Women's Flyweight", "Women's Bantamweight", "Women's Featherweight"];
@@ -278,8 +279,8 @@ export function Simulator() {
                 Each fighter is used exactly as the record stood at the end of the chosen year (for the current year: today): record, Elo
                 rating, striking and grappling rates, age, reach, form and layoff. The venue sets the home-crowd and altitude effects; the
                 weight class sets weight-class moves. Elo ratings from different eras are not perfectly comparable, and the model has never
-                seen fighters from different years meet - treat this as a well-informed what-if, not a forecast, and not betting advice. Uses the same model as the
-                fight picks{model.data?.n_bouts ? ` (trained on ${num(model.data.n_bouts)} UFC fights)` : ""}.
+                seen fighters from different years meet - treat this as a well-informed what-if, not a forecast, and not betting advice. Simulated with <ModelName kind="simulator" />, built on the
+                fight-pick model <ModelName kind="fight" strong={false} />{model.data?.n_bouts ? ` (trained on ${num(model.data.n_bouts)} UFC fights)` : ""}.
               </p>
             </>
           )}

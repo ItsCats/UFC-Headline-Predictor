@@ -18,6 +18,7 @@ import { IconGauge } from "../components/Icons";
 import { EmptyState, SkeletonCard } from "../components/States";
 import { dateTime, fixed, num, pct, signed } from "../lib/format";
 import { useChartColors } from "../lib/theme";
+import { ModelName } from "../components/ModelName";
 
 type Metric = "top1" | "top3" | "log_loss";
 const METRICS: { key: Metric; label: string }[] = [
@@ -251,7 +252,7 @@ export function ModelPerformance() {
       {d && d.available && (
         <div className="stack">
           <div className="small secondary">
-            Selected model <strong>{d.selected_model ?? "—"}</strong> · generated {dateTime(d.generated_at)}
+            Headliner model <ModelName kind="headliner" /> <span className="muted">({d.selected_model ?? "—"})</span> · generated {dateTime(d.generated_at)}
             {d.baselines_note && <div className="muted mt-8">{d.baselines_note}</div>}
           </div>
 

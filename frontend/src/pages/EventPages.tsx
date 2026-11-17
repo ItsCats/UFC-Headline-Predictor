@@ -16,6 +16,7 @@ import { SkeletonCard } from "../components/States";
 import { date, pct } from "../lib/format";
 import { setPageMeta } from "../lib/pageMeta";
 import { Countdown } from "../components/Countdown";
+import { ModelName } from "../components/ModelName";
 import { DreamFightList } from "../components/DreamFightList";
 import { PickGame } from "../components/PickGame";
 import { NotFound } from "./NotFound";
@@ -270,6 +271,16 @@ export function About() {
               forecasts rank every plausible pairing for an event using rankings, recent results, booking patterns and media coverage.
               The full details are on the <Link to="/model">Model Performance</Link> page.
             </p>
+          </section>
+          <section className="legal-section">
+            <h2>The models</h2>
+            <ul>
+              <li><ModelName kind="fight" /> - fight picks: winner, method and round of every fight</li>
+              <li><ModelName kind="headliner" /> - who will headline each UFC event</li>
+              <li><ModelName kind="champions" /> - each fighter's chance of winning a UFC title</li>
+              <li><ModelName kind="simulator" /> - any two fighters, as they were in any year</li>
+            </ul>
+            <p>Version numbers go up by 0.5 each time a model gets a real upgrade.</p>
           </section>
           <section className="legal-section">
             <h2>An honest track record</h2>
