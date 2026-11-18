@@ -563,11 +563,21 @@ export interface EventPage {
   start?: { first_bout_utc: string | null; main_card_utc: string | null; main_event_utc: string | null } | null;
   disagreements?: { fight: string; model_pick: string; p_win: number; favourite: string }[];
   favourites_known?: number;
+  bonuses?: BonusSection;
   vs_favourites?: { n: number; model: number; favourites: number; model_right_when_disagree: number;
     disagreements: { fight: string; model_pick: string; model_right: boolean; favourite_right: boolean }[] };
 }
+/** BonusCast picks of an upcoming card (seo.py bonus_section): lines shown verbatim after the model name. */
+export interface BonusSection {
+  model: string; intro: string;
+  fotn: { fight: string; p: number; line: string }[];
+  potn: { fight: string; p: number; line: string }[];
+}
+/** One fight's BonusCast chances (seo.py bonus_bout). */
+export interface BonusBout { model: string; p_fotn: number; p_potn: number; line: string; reasons: string[] }
 export interface FightPage {
   slug: string; title: string; h1: string; intro: string; faq: FaqItem[]; description: string;
+  bonus?: BonusBout;
   event: { slug: string; name: string; short_name: string; date: string | null; location?: string | null; path: string };
   bout: BoutPick;
   /** /compare/<slug> stats comparison (seo_extra.py). */

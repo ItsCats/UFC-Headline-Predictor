@@ -283,6 +283,58 @@ def bout_table(bouts: list[dict], slugs: dict[int, str]) -> str:
             f"<tbody>{''.join(rows)}</tbody></table>")
 
 
+# --------------------------------------------------------------------------- bonus picks (BonusCast)
+def bonus_section(bp: dict | None) -> dict | None:
+    """The event page's "Bonus picks" text from data/bonuses/<event>.json. The React page shows these strings
+    verbatim (after the model name), so the prerendered page and the app read the same."""
+    if not bp or not bp.get("bouts"):
+        return None
+    ex = bp.get("expected") or {}
+    rest = ("estimates each fight's chance of earning a fight-night bonus. Expected on a card like this: about "
+            f"{max(1, round(ex.get('fotn') or 1))} Fight of the Night and {max(1, round(ex.get('potn') or 2))} "
+            "Performance of the Night awards. Predictions only, not betting advice.")
+    fotn = [{"fight": x["fight"], "p": x["p"], "line": tidy(f"{x['fight']} - {pct(x['p'])}: {x.get('reason') or ''}").rstrip(": ")}
+            for x in bp.get("top_fotn") or []]
+    potn = [{"fight": x["fight"], "p": x["p"],
+             "line": tidy(f"{x['fight']} - {pct(x['p'])}, most likely for {x.get('lean')}: {x.get('reason') or ''}").rstrip(": ")}
+            for x in bp.get("top_potn") or []]
+    return {"model": (bp.get("model") or {}).get("label") or "BonusCast", "intro": rest, "fotn": fotn, "potn": potn}
+
+
+def bonus_html(sec: dict | None) -> str:
+    if not sec:
+        return ""
+    return (f"<h2>Bonus picks</h2><p>{e(sec['model'])} {e(sec['intro'])}</p>"
+            + "<h3>Fight of the Night</h3><ul>" + "".join(f"<li>{e(x['line'])}</li>" for x in sec["fotn"]) + "</ul>"
+            + "<h3>Performance of the Night</h3><ul>" + "".join(f"<li>{e(x['line'])}</li>" for x in sec["potn"]) + "</ul>")
+
+
+def bonus_bout(bp: dict | None, a: dict, c: dict) -> dict | None:
+    """One fight's bonus chances (fight page): matched by the two fighter ids, else by the two names."""
+    if not bp:
+        return None
+    want = {x for x in (a.get("fighter_id"), c.get("fighter_id")) if x}
+    names = {a.get("name"), c.get("name")}
+    n = len(bp.get("bouts") or [])
+    for b in bp.get("bouts") or []:
+        ids = {x for x in (b["fighter1"].get("fighter_id"), b["fighter2"].get("fighter_id")) if x}
+        if (len(want) == 2 and ids == want) or {b["fighter1"]["name"], b["fighter2"]["name"]} == names:
+            line = (f"Fight of the Night: {pct(b['p_fotn'])} (#{b['rank_fotn']} of {n} fights on the card). "
+                    f"Performance of the Night: {pct(b['p_potn'])} (#{b['rank_potn']} of {n}), most likely for "
+                    f"{b['potn_lean']['name']}.")
+            return {"model": (bp.get("model") or {}).get("label") or "BonusCast", "p_fotn": b["p_fotn"],
+                    "p_potn": b["p_potn"], "line": tidy(line),
+                    "reasons": [tidy(r) for r in (b.get("fotn_reason"), b.get("potn_reason")) if r]}
+    return None
+
+
+def bonus_bout_html(bb: dict | None) -> str:
+    if not bb:
+        return ""
+    return (f"<h2>Bonus chances</h2><p>{e(bb['model'])} - {e(bb['line'])}</p>"
+            + ("<ul>" + "".join(f"<li>{e(r)}</li>" for r in bb["reasons"]) + "</ul>" if bb["reasons"] else ""))
+
+
 # --------------------------------------------------------------------------- events
 def upcoming_event_pages(data: Path, f: dict) -> tuple[list[Page], list[dict], dict[str, dict]]:
     """Pages for every upcoming/hypothetical event and every announced bout. Returns (pages, events, next_fight)."""
@@ -305,6 +357,7 @@ def upcoming_event_pages(data: Path, f: dict) -> tuple[list[Page], list[dict], d
         events.append({"slug": slug, "key": p["key"], "name": p["name"], "date": p.get("date"),
                        "hypothetical": bool(p.get("hypothetical")), "location": ev.get("location"),
                        "event_type": ev.get("event_type"), "res": res, "picks": pk})
+        events[-1]["bonus"] = _load(data / "bonuses" / f"{safe_name(eid)}.json") if eid else None   # BonusCast
     pages: list[Page] = []
     next_fight: dict[str, dict] = {}
     for ev in events:
@@ -375,6 +428,8 @@ def _event_pages(ev: dict, events: list[dict], f: dict) -> tuple[list[Page], dic
             w = (b.get("why") or {}).get("summary")
             if w:
                 parts.append(f'<p><a href="/fights/{fight_slugs[i]}">{e(b["fighter1"]["name"])} vs. {e(b["fighter2"]["name"])}</a>: {e(w)}</p>')
+    bsec = bonus_section(ev.get("bonus"))
+    parts.append(bonus_html(bsec))
     if matchups and not (main and vs):
         rows = "".join(f"<tr><td>{m['rank']}</td><td>{e(m['fighter1']['name'])} vs. {e(m['fighter2']['name'])}</td>"
                        f"<td>{e(m.get('division') or '')}</td><td>{pct(m['probability'], 1)}</td></tr>" for m in matchups[:10])
@@ -417,6 +472,8 @@ def _event_pages(ev: dict, events: list[dict], f: dict) -> tuple[list[Page], dic
                              "fighter1_id": b["fighter1"]["fighter_id"], "fighter2_id": b["fighter2"]["fighter_id"],
                              "main": bool(b.get("is_main_event"))} for i, b in enumerate(bouts)],
                  "others": [{"slug": x["slug"], "name": x["name"], "date": x["date"]} for x in others], **extras}
+    if bsec:
+        page_data["bonuses"] = bsec
     ev["page_data"] = page_data
     next_fight: dict[str, dict] = {}
     evinfo = {"slug": slug, "name": name, "date": ev["date"], "location": ev.get("location")}
@@ -441,6 +498,8 @@ def _event_pages(ev: dict, events: list[dict], f: dict) -> tuple[list[Page], dic
                         f"change in {e(pkk['winner'])}'s win chance from each factor.</p><ul>" + "".join(
                 f"<li><strong>{e(x['label'])}</strong> ({factor_points(x['impact'], pkk['p_win']):+d} pts): {e(x['detail'])}</li>"
                 for x in (why.get("factors_for") or []) + (why.get("factors_against") or [])) + "</ul>")
+        bb = bonus_bout(ev.get("bonus"), a, c)
+        body.append(bonus_bout_html(bb))
         body.append(faq_html(fd["faq"]))
         body.append(f'<p><a href="{fighter_path(a.get("fighter_id"))}">{e(a["name"])} stats &amp; record</a> · '
                     f'<a href="{fighter_path(c.get("fighter_id"))}">{e(c["name"])} stats &amp; record</a> · '
@@ -454,7 +513,8 @@ def _event_pages(ev: dict, events: list[dict], f: dict) -> tuple[list[Page], dic
                        **({"location": {"@type": "Place", "name": ev["location"], "address": ev["location"]}}
                           if ev.get("location") else {})})
         pages.append(Page(f"/fights/{fs}", fd["title"], fd["description"], wrap("".join(body)), jl))
-        ev.setdefault("fight_data", []).append({**fd, "slug": fs, "event": {**evinfo, "short_name": sev, "path": path}, "bout": b})
+        ev.setdefault("fight_data", []).append({**fd, "slug": fs, "event": {**evinfo, "short_name": sev, "path": path}, "bout": b,
+                                                **({"bonus": bb} if bb else {})})
         for side, opp in ((a, c), (c, a)):
             if side.get("fighter_id"):
                 next_fight[side["fighter_id"]] = {"opponent": opp["name"], "opponent_id": opp.get("fighter_id"),

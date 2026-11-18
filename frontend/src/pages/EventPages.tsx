@@ -8,7 +8,7 @@ import { useEffect, useMemo } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api/client";
 import { useApi } from "../api/hooks";
-import type { EventPage as EventPageData, FaqItem } from "../api/types";
+import type { BonusBout, BonusSection, EventPage as EventPageData, FaqItem } from "../api/types";
 import { Card, PageHeader } from "../components/Common";
 import { ErrorPanel } from "../components/ErrorPanel";
 import { BoutRow, VariantToggle, pairKey } from "../components/FightPicks";
@@ -82,6 +82,35 @@ function Results({ p }: { p: EventPageData }) {
           </tbody>
         </table>
       </div>
+    </Card>
+  );
+}
+
+/** BonusCast: the fights most likely to earn Fight of the Night / Performance of the Night (same text as the
+ * prerendered page, seo.py bonus_section). */
+function BonusPicks({ b }: { b: BonusSection }) {
+  return (
+    <Card title="Bonus picks" sub="Fight of the Night and Performance of the Night chances - predictions, not betting advice">
+      <p className="small" style={{ marginTop: 0 }}><ModelName kind="bonus" strong={false} /> {b.intro}</p>
+      <div className="bonus-picks">
+        <div>
+          <h3>Fight of the Night</h3>
+          <ul className="link-list small">{b.fotn.map((x) => <li key={x.fight}>{x.line}</li>)}</ul>
+        </div>
+        <div>
+          <h3>Performance of the Night</h3>
+          <ul className="link-list small">{b.potn.map((x) => <li key={x.fight}>{x.line}</li>)}</ul>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+function BonusChances({ b }: { b: BonusBout }) {
+  return (
+    <Card title="Bonus chances" sub="Fight of the Night and Performance of the Night - predictions, not betting advice">
+      <p style={{ marginTop: 0 }}><ModelName kind="bonus" /> - {b.line}</p>
+      {b.reasons.length > 0 && <ul className="link-list small">{b.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
     </Card>
   );
 }
@@ -191,6 +220,7 @@ export function EventPage() {
         focus={window.location.hash === "#fight-picks"} />
       <div className="stack" style={{ marginTop: 16 }}>
         <PickGame page={p} eventId={p.event_id} />
+        {p.bonuses && <BonusPicks b={p.bonuses} />}
         <EventExtras p={p} />
         <Faq items={p.faq} />
         <OtherEvents items={p.others ?? []} />
@@ -226,6 +256,7 @@ export function FightPage() {
             <BoutRow b={b} defaultOpen />
           </div>
         </Card>
+        {p.bonus && <BonusChances b={p.bonus} />}
         <Faq items={p.faq} />
         <Card title="More">
           <ul className="link-list">
@@ -281,6 +312,7 @@ export function About() {
               <li><ModelName kind="headliner" /> - who will headline each UFC event</li>
               <li><ModelName kind="champions" /> - each fighter's chance of winning a UFC title</li>
               <li><ModelName kind="simulator" /> - any two fighters, as they were in any year</li>
+              <li><ModelName kind="bonus" /> - Fight of the Night and Performance of the Night chances for every fight</li>
             </ul>
             <p>Version numbers go up by 0.5 each time a model gets a real upgrade.</p>
           </section>

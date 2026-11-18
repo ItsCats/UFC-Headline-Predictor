@@ -663,3 +663,91 @@ changed). When a bout first appears in `scheduled_bouts`, a "called it" (`nextfi
 `first_seen_at` (and after that fighter's previous bout). The static export writes `data/nextfight/` (see
 `docs/CONTRACTS.md` §8); factors are the model's per-feature contributions (TreeSHAP) grouped into plain-language
 reasons.
+
+## 13. Fight-night bonuses (BonusCast, `ufcpredictor/bonuscast.py`)
+
+**Question.** For every bout of an upcoming card: the chance it is named **Fight of the Night** (FOTN), and the chance
+one of its fighters wins a **Performance of the Night** (POTN; until February 2014 the UFC gave Knockout of the Night
+and Submission of the Night instead - both count as POTN).
+
+**Data** (`ufcpredictor/bonuses.py`). The "Bonus awards" section of every Wikipedia event article, read with the
+fight-week machinery (`fight_week._match_events` / `_fetch` / `_event_cards` / `Card`, the cached, rate-limited
+Wikipedia client, 20 articles per request). Only lines of the form "Fight of the Night: A vs. B" / "Performance of
+the Night: A, B and C" are read (notes such as "X was disqualified for the Fight of the Night bonus ..." are not).
+Names are matched to the fighters of that card only: full name, a surname unique on the card, the linked article
+(`wiki_titles`), the same letters ("Su Mudaerji" / "Sumudaerji"), all words of the text inside one card name
+("Michelle Waterson" / "Michelle Waterson-Gomez"), or a close spelling. A name nobody on the card has is skipped and
+counted - never guessed. An article whose names match nobody on the event it was paired with is tried against the
+other cards of the same weekend. Tables `bonus_awards` (one row per FOTN bout and per POTN fighter) and `bonus_state`
+(per article: revision, parser version, counts, unmatched names); completed events are re-read for 21 days, the rest
+only when the parser changes. Coverage on 2026-11-18: 770 of 796 completed events matched to an article, 703 with a
+bonus section (the 67 without are the events before 2006 and four 2006 cards), **701 cards with awards (2006-2026),
+590 FOTN bouts, 1,696 POTN awards; 22 names unmatched** (renamed fighters such as "Jon Koppenhaver", "Cris Cyborg",
+"Veronica Macedo", and two articles whose bonus section lists another card's fighters). 128 cards had no FOTN (the
+UFC often gives four POTN instead), 13 had two or three.
+
+**Rows and features** (one row per completed bout of a card with bonus data, 8,130 rows; all point-in-time). Both
+fighters' UFC records strictly before the event (`FighterHistory.state_at`, the side features of the fight-pick model
+`fight_picks._side`), combined symmetrically (sum / max / min, so the corner order never matters): KO / submission /
+decision win rates, rate of being finished, knockdowns, submission attempts, significant strikes landed / absorbed per
+minute (career and last three fights), accuracy / defence, takedowns, average fight time, share of fights that went
+the distance, Elo mean / gap / closeness (|P(win) - 0.5|), UFC experience, debuts, age, main events and title fights,
+streaks, layoff. Career rates are shrunk toward typical UFC values by 3 pseudo-fights (one spectacular debut is weak
+evidence; a debutant gets the typical value) - FOTN log loss 0.2239 -> 0.2229, POTN unchanged. Bonus history: FOTN /
+POTN at EARLIER events, bonuses per UFC fight, bonuses in the last three fights. The bout and the card: main / co-main
+event, card position (from the top and from the bottom, relative), card size, 3 or 5 rounds, title fight, division
+weight, women's bout, numbered event. Live, the card order is the announced card's (`scheduled_bouts`) and the title /
+five-round flags come from `fight_picks.bout_format`.
+
+**Within-card normalisation.** A scorer gives each bout a log-odds score s; the probabilities are
+
+    p_i = sigmoid(s_i + c),   c chosen (bisection) so that  sum_i p_i = K
+
+with K the expected number of awarded bouts on the card: the mean over the 30 previous cards with bonus data (strictly
+earlier; FOTN about 0.8-1, POTN about 2-3.5 depending on the era). The scores only decide how the card's expected
+bonuses are shared out - the multi-winner version of MatchCast's / CardCast's conditional logit. Scorers compared: an
+L2 logistic regression (standardised, median-imputed; C = 0.01, tested 0.01-1) and LightGBM (250 shallow trees); the
+one with the lower backtest log loss is used - the logistic regression, for both awards. KnockoutCast's out-of-sample
+finish probability was tested as an extra feature (2015-2026: POTN log loss 0.5006 -> 0.5003, FOTN 0.2147 -> 0.2149)
+and left out. One-line reasons come from the logistic regression's contributions grouped into card slot, finishers,
+power, durability, pace, earlier bonuses, closeness, experience and division.
+
+**Backtest** (rolling origin by year: every card of year Y predicted by scorers fitted on all cards before 1 January
+Y; 578 cards, 6,876 bouts, 2012-2026). Baselines go through the same normalisation: equal shares; "main event" (a
+logistic fit on the main-event flag, the main event ranked first); card position (main / co-main, relative position,
+five rounds); highest combined finish rate. Top-1 / top-2 are over the cards that had that award (FOTN 454 cards, POTN
+575); log loss / Brier are per bout (binary).
+
+| Fight of the Night | Top-1 (the #1 pick won FOTN) | Top-2 precision | Top-2 hit | Log loss | Brier |
+|---|---|---|---|---|---|
+| **BonusCast (logistic, selected)** | **28.4%** | **21.6%** | **43.0%** | **0.2229** | **0.0588** |
+| LightGBM | 26.0% | 21.0% | 41.9% | 0.2267 | 0.0597 |
+| Main event always FOTN | 25.6% | 17.3% | 34.6% | 0.2360 | 0.0607 |
+| Card position | 25.6% | 20.3% | 40.3% | 0.2291 | 0.0599 |
+| Highest combined finish rate | 19.4% | 15.6% | 31.3% | 0.2391 | 0.0615 |
+| Equal shares | 8.6% | 9.0% | 18.1% | 0.2445 | 0.0622 |
+
+| Performance of the Night | Top-1 (the #1 bout produced a POTN) | Top-2 precision | Top-2 hit | Top-3 precision | Log loss |
+|---|---|---|---|---|---|
+| **BonusCast (logistic, selected)** | 43.1% | **38.9%** | **64.2%** | **34.6%** | **0.4917** |
+| LightGBM | 42.1% | 36.3% | 61.6% | 33.2% | 0.4966 |
+| Main event first | **44.2%** | 33.0% | 57.9% | 28.0% | 0.5049 |
+| Card position | 44.2% | 36.1% | 59.1% | 33.0% | 0.4959 |
+| Highest combined finish rate | 38.3% | 35.9% | 61.2% | 32.3% | 0.5037 |
+| Equal shares | 21.5% | 21.8% | 39.3% | 22.6% | 0.5157 |
+
+Honest reading: the card slot carries most of the signal. BonusCast beats "main event always FOTN" by under 3 points
+of top-1 (28.4% vs 25.6%) and the card-position baseline by 0.006 in log loss; for POTN its #1 pick is no better than
+simply naming the main event (43.1% vs 44.2%), and its gain is in ranking the rest of the card (top-2 precision 38.9%
+vs 33.0-36.1%). By year FOTN top-1 ranges from 17% (2012, 2018) to 38% (2022); POTN top-2 precision from 29% (2013,
+2020) to 45% (2023, 2026). Calibration is good below 45%; the few POTN chances above 45% (mostly main events) came in
+45% of the time against 53% predicted. Report: `data/artifacts/bonuscast_backtest.json` (+ a per-bout CSV), rewritten
+only by a full run.
+
+**Live.** `python -m ufcpredictor bonuscast` (`--no-backtest` daily in the pipeline, the full backtest weekly, a few
+minutes; `--fetch` reads the articles first - normally the update step's Wikipedia stage does that). The "track" step
+(`live_record.run`) logs the latest prediction of every bout before its card starts (`bonus_log`, frozen once the
+card begins) and scores it once the event's bonuses are stored; `live_record.json` gains `bonus` (per scored card: did
+the #1 FOTN pick win FOTN, how many of the top-2 POTN picks produced one). The export writes `data/bonuses/` (see
+`docs/CONTRACTS.md` §9) and the event / fight pages show the top picks with a reason each; "most likely for X" names
+the fighter KnockoutCast gives the higher finish chance (else the higher career finish rate).

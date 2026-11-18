@@ -262,6 +262,20 @@ def export_site(out: Path, progress: Callable[[float, str], None] | None = None,
     except Exception as exc:
         log.exception("MatchCast export failed")
         warnings.append(f"Next-opponent predictions unavailable: {exc}")
+    # BonusCast: Fight of the Night / Performance of the Night chances per bout (contract: docs/CONTRACTS.md, "bonuses")
+    try:
+        from . import bonuscast
+
+        if bonuscast.load() is not None:
+            idx_b, files_b = bonuscast.export_payloads(bonuscast.live_predictions())
+            for eid, payload in files_b.items():
+                _write(d / "bonuses" / f"{safe_name(eid)}.json", payload)
+            _write(d / "bonuses" / "index.json", idx_b)
+        else:
+            warnings.append("BonusCast is not trained yet: no bonus predictions in this snapshot.")
+    except Exception as exc:
+        log.exception("BonusCast export failed")
+        warnings.append(f"Bonus predictions unavailable: {exc}")
     # predictions: every upcoming event + the next two not-yet-scheduled numbered events
     progress(0.15, "Predictions")
     preds_index = []

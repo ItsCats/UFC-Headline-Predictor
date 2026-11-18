@@ -440,3 +440,46 @@ roster fighter (`roster_status.on_roster = 1`), named with `export.safe_name(fig
 
 `data/live_record.json` gains `nextfight_calls` (`{ fighter; fighter_id; opponent; opponent_id; predicted_at;
 announced_at; days_early; rank; p; event; event_date }[]`, newest announcement first) and `nextfight_calls_count`.
+
+## 9. Static export: `data/bonuses/` (BonusCast, `ufcpredictor/bonuscast.py`)
+
+Written by `export.export_site` from `bonuscast.export_payloads(bonuscast.live_predictions())`; one file per upcoming
+event with at least two announced bouts, named with `export.safe_name(event_id)` (the same key as `data/picks/`).
+Probabilities are 0..1; on a card the `p_fotn` add up to the expected number of Fight of the Night bouts and the
+`p_potn` to the expected number of bouts with a Performance of the Night (`expected`).
+
+```ts
+// data/bonuses/index.json
+{
+  model: { name: "BonusCast"; label: string };            // label e.g. "BonusCast 1.0"
+  as_of: string;                                          // YYYY-MM-DD
+  evaluation: Evaluation | null;                          // null before the first backtest
+  events: { event_id: string; name: string; date: string; bouts: number; top_fotn: string | null }[];
+}
+// data/bonuses/<safe_name(event_id)>.json
+{
+  event: { event_id: string; name: string; date: string; path: string | null };   // path: /predictions/<slug>
+  as_of: string;
+  model: { name: "BonusCast"; label: string };
+  expected: { fotn: number; potn: number };               // expected awarded bouts (mean of the last 30 cards)
+  bouts: { fighter1: { fighter_id: string | null; name: string }; fighter2: { fighter_id: string | null; name: string };
+           is_main_event: boolean; card_position: number;  // 0 = main event
+           title_fight: boolean; weight_class: string | null;
+           p_fotn: number; p_potn: number; rank_fotn: number; rank_potn: number;   // rank 1 = most likely on the card
+           fotn_reason: string; potn_reason: string;      // one line each
+           potn_lean: { fighter_id: string | null; name: string } }[];   // the fighter more likely to earn the POTN
+  top_fotn: { fight: string; p: number; reason: string }[];              // top 3
+  top_potn: { fight: string; p: number; lean: string; reason: string }[]; // top 4
+  evaluation: Evaluation | null;
+  disclaimer: string;
+}
+type Evaluation = { years: [number, number]; n_cards: number;
+  fotn: { top1; precision_top2; hit_top2; log_loss; baselines: { uniform; main_event; card_position; finish_rate } };
+  potn: { /* same keys */ } };
+```
+
+`data/pages/event/<slug>.json` (upcoming events) gains `bonuses: { model; intro; fotn: { fight; p; line }[]; potn:
+{ fight; p; line }[] }` and `data/pages/fight/<slug>.json` gains `bonus: { model; p_fotn; p_potn; line; reasons: string[] }`
+(`seo.bonus_section` / `seo.bonus_bout`; the React pages show `model` and the lines verbatim - the same text as the
+prerendered HTML). `data/live_record.json` gains `bonus: { n_events; fotn_top1_hits; potn_top2_hits; potn_top2_picks;
+recent_events: { event_name; event_date; fotn_pick; fotn_p; fotn_hit; fotn_winner; potn_top2_hits }[] } | null`.

@@ -881,6 +881,14 @@ def step_wikipedia_events(progress: Progress = _noop, full: bool = False) -> dic
     except Exception as exc:     # optional enrichment: never fails the step
         log.warning("fight-week notes failed: %s", exc)
         fight_week = {"error": str(exc)}
+    bonus: dict[str, Any] = {}
+    try:   # fight-night bonuses (Fight / Performance of the Night) of completed events, for BonusCast
+        from .. import bonuses as BA
+
+        bonus = BA.build(client, progress=lambda p, m: progress(0.88 + 0.02 * p, m))
+    except Exception as exc:     # optional enrichment: never fails the step
+        log.warning("bonus awards failed: %s", exc)
+        bonus = {"error": str(exc)}
     try:   # point-in-time article states (rumour/report signal) for numbered events: new history + current articles
         from ..sources import wiki_event_history as H
 
@@ -892,7 +900,7 @@ def step_wikipedia_events(progress: Progress = _noop, full: bool = False) -> dic
         log.warning("event article history failed: %s", exc)
     S.record_status(W.INFO.name, S.OK if failures == 0 else S.DEGRADED, records=n, data_as_of=date.today().isoformat(),
                     notes=f"{n} scheduled events from 'List of UFC events'; {failures} event pages without a parsable card")
-    return {"scheduled": n, "card_failures": failures, "fight_week": fight_week}
+    return {"scheduled": n, "card_failures": failures, "fight_week": fight_week, "bonus_awards": bonus}
 
 
 def rankings_grid(start: date = date(2017, 9, 1), until: date | None = None) -> list[str]:

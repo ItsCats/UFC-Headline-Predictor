@@ -306,6 +306,34 @@ CREATE TABLE IF NOT EXISTS fight_week_state (
     event_id TEXT, event_date TEXT, revid INTEGER, parser_version TEXT, checked_at TEXT,
     misses INTEGER, changes INTEGER
 );
+-- Fight-night bonuses of the Wikipedia event articles (ufcpredictor/bonuses.py). award: fotn (fighter_id NULL, the
+-- bout) | potn (Performance of the Night; Knockout / Submission of the Night before 2014, label keeps the wording).
+CREATE TABLE IF NOT EXISTS bonus_awards (
+    event_id TEXT NOT NULL,
+    bout_id TEXT NOT NULL,
+    fighter_id TEXT,
+    award TEXT NOT NULL,
+    label TEXT,
+    event_date TEXT,
+    source TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_bonus_awards_event ON bonus_awards(event_id);
+CREATE TABLE IF NOT EXISTS bonus_state (
+    title TEXT PRIMARY KEY,          -- Wikipedia article
+    event_id TEXT, event_date TEXT, revid INTEGER, parser_version TEXT, checked_at TEXT,
+    has_section INTEGER, fotn INTEGER, potn INTEGER, unmatched INTEGER, unmatched_names TEXT
+);
+-- BonusCast predictions logged before each card (one row per bout, the latest before the event) and their scores.
+CREATE TABLE IF NOT EXISTS bonus_log (
+    event_id TEXT NOT NULL,
+    pair TEXT NOT NULL,              -- the two fighter ids, sorted, joined by '|'
+    event_name TEXT, event_date TEXT, made_at TEXT,
+    fighter1_id TEXT, fighter2_id TEXT, fighter1_name TEXT, fighter2_name TEXT,
+    p_fotn REAL, p_potn REAL, rank_fotn INTEGER, rank_potn INTEGER, model_version TEXT,
+    status TEXT,                     -- NULL (pending) | scored | not_fought
+    fotn INTEGER, potn INTEGER, scored_at TEXT,
+    PRIMARY KEY (event_id, pair)
+);
 CREATE TABLE IF NOT EXISTS pre_ufc_records (
     fighter_id TEXT PRIMARY KEY,
     wiki_title TEXT,

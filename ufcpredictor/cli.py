@@ -1,7 +1,7 @@
 """Command-line interface: ``python -m ufcpredictor <command>``.
 
-Commands: init, update, backtest, train, refresh, predict, picks, forecast, matchcast, track, export, serve, status,
-diagnose.
+Commands: init, update, backtest, train, refresh, predict, picks, forecast, matchcast, bonuscast, track, export, serve,
+status, diagnose.
 Add ``--debug`` to any command for DEBUG logging and full tracebacks.
 """
 from __future__ import annotations
@@ -105,6 +105,9 @@ def main(argv: list[str] | None = None) -> int:
     mc = sub.add_parser("matchcast", help="train MatchCast (each fighter's most likely next opponent) and show examples")
     mc.add_argument("--no-backtest", action="store_true", help="skip the year-by-year evaluation (reuse the last one)")
     mc.add_argument("--show", nargs="*", default=[], help="fighter names to print predictions for")
+    bc = sub.add_parser("bonuscast", help="train BonusCast (Fight / Performance of the Night chances of every bout)")
+    bc.add_argument("--no-backtest", action="store_true", help="skip the year-by-year evaluation (reuse the last one)")
+    bc.add_argument("--fetch", action="store_true", help="first read the bonus awards from the Wikipedia event articles")
     ex = sub.add_parser("export", help="write a static snapshot of the site (for Netlify) to a folder")
     ex.add_argument("--out", default="site")
     sub.add_parser("status", help="data sources + model status")
@@ -241,6 +244,29 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"  {c['p']:6.1%}  {c['name']:<24} {c['summary']}")
                     if rec["p_other"] is not None:
                         print(f"  {rec['p_other']:6.1%}  (someone else)")
+        elif args.cmd == "bonuscast":
+            from . import bonuscast, bonuses
+
+            if args.fetch:
+                print(json.dumps(bonuses.build(progress=_progress), default=str))
+            res = bonuscast.train(_progress, with_backtest=not args.no_backtest)
+            bt = res.get("backtest") or {}
+            cov = bonuses.coverage()
+            print(f"bonus data: {cov.get('events_with_awards')} events, {cov.get('fotn')} Fight of the Night bouts, "
+                  f"{cov.get('potn')} Performance of the Night awards ({cov.get('unmatched_names')} names unmatched)")
+            if bt.get("available"):
+                print(f"BonusCast backtest {bt['years'][0]}-{bt['years'][1]} ({bt['n_cards']} cards, {bt['n_bouts']} bouts)")
+                for a, lab in (("fotn", "Fight of the Night"), ("potn", "Performance of the Night")):
+                    print(f"  {lab} (selected: {bt[a]['selected_model']})")
+                    for c in bt[a]["comparison"]:
+                        print(f"    {c['model']:<14} top-1 {c['top1'] or 0:6.1%}  top-2 precision {c['precision_top2'] or 0:6.1%}  "
+                              f"log loss {c['log_loss']:.4f}  Brier {c['brier']:.4f}")
+            for ev in bonuscast.live_predictions()["events"][:2]:
+                print(f"\n{ev['event']['name']} ({ev['event']['date']})")
+                for b in sorted(ev["bouts"], key=lambda b: b["rank_fotn"])[:3]:
+                    print(f"  FOTN {b['p_fotn']:5.1%}  {b['fighter1']['name']} vs {b['fighter2']['name']}: {b['fotn_reason']}")
+                for b in sorted(ev["bouts"], key=lambda b: b["rank_potn"])[:3]:
+                    print(f"  POTN {b['p_potn']:5.1%}  {b['fighter1']['name']} vs {b['fighter2']['name']}: {b['potn_reason']}")
         elif args.cmd == "track":
             from .tracking import live_accuracy, run_tracking
 
