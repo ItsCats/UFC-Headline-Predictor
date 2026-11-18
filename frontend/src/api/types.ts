@@ -336,6 +336,16 @@ export interface ForecastFighter {
   most_likely_year: number | null;
   /** A scheduled title fight already booked for this fighter (null when none). */
   title_fight?: BookedTitleFight | null;
+  /** How often fighters of this rank in this division got a title shot / won a title (ranked fighters only). */
+  title_shot_rate?: TitleShotRate | null;
+}
+
+export interface TitleShotRate {
+  /** Rank group, e.g. "#1" or "#6-10". */
+  ranks: string;
+  p_shot_6m: number;
+  p_shot_12m: number;
+  p_win_12m: number;
 }
 
 export interface BookedTitleFight {

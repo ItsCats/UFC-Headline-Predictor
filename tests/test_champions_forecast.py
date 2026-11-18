@@ -208,3 +208,73 @@ def test_cap_divisions_keeps_fixed():
     fixed = np.array([True, False, False, False])
     out = CF._cap_divisions(pk, divs, {"A": 0.7, "B": 1.0}, fixed)
     assert out[0] == 0.5 and abs(out[:3].sum() - 0.7) < 1e-12 and out[3] == 0.3
+
+
+# ------------------------------------------------------------------------------------------ title picture
+def test_rank_buckets():
+    assert [CF._rank_bucket(r) for r in (1, 2, 3, 4, 5, 6, 10, 11, 15, 16, 20)] == [0, 1, 2, 3, 3, 4, 4, 5, 5, 6, 6]
+    assert CF._rank_bucket(float("nan")) == CF._rank_bucket(None) == len(CF.RANK_BUCKETS) - 1
+
+
+def test_title_shot_rates_point_in_time_and_shrunk():
+    rows = []
+    for m in range(1, 13):
+        c = f"2015-{m:02d}-01"
+        k = f"2016-{m:02d}-01"
+        rows += [(c, k, "Lightweight", 0, 1, 1, 1), (c, k, "Lightweight", 0, 0, 1, 0), (c, k, "Flyweight", 0, 0, 0, 0),
+                 (c, k, "Lightweight", 6, 0, 0, 0)]
+    # a later row whose outcome is not known yet at 2016-07-01 (and would change the rates if it leaked)
+    rows.append(("2016-03-01", "2017-03-01", "Flyweight", 0, 1, 1, 1))
+    df = pd.DataFrame(rows, columns=["cutoff", "known", "division", "bucket", "shot6", "shot12", "win12"])
+    assert CF.title_shot_rates(df, "2015-12-31") == {}                    # nothing known before the first outcome
+    r = CF.title_shot_rates(df, "2016-07-01")                            # outcomes of Jan-Jun 2015 known
+    pooled = r[(None, 0)]
+    assert abs(pooled[1] - 2 / 3) < 0.15 and pooled[1] < 2 / 3          # #1s: 2 of 3 got a shot, shrunk to the mean
+    # division rates are shrunk toward the pooled bucket rate: Lightweight above it, Flyweight below it
+    assert r[("Lightweight", 0)][1] > pooled[1] > r[("Flyweight", 0)][1]
+    assert r[("Lightweight", 6)][1] < pooled[1]
+    r_all = CF.title_shot_rates(df, "2018-01-01")
+    assert r_all[("Flyweight", 0)][2] > r[("Flyweight", 0)][2]           # the later win only counts once known
+
+
+def test_title_picture_ignores_later_data(tmp_db, monkeypatch):
+    """Base rates and title-picture features at a cutoff are the same whether or not later bouts exist."""
+    from helpers import make_world, truncate_after
+    from ufcpredictor.features.builder import FeatureContext
+
+    make_world(n_events=60)                       # 2015-01 .. 2017-04, a title fight on every numbered event
+    monkeypatch.setattr(CF, "RATE_FIRST_CUTOFF", "2015-02-01")
+    cut = "2016-09-01"
+    cols = CF.BASE_RATE_FEATURES + CF.CHAMPION_STATE_FEATURES + CF.QUEUE_FEATURES + CF.MOVE_FEATURES
+
+    def at_cut(until):
+        ctx = FeatureContext()
+        rates = CF.title_shot_rates(CF.title_shot_rows(ctx, until=until), cut)
+        return rates, CF._title_picture(ctx, cut, CF._snapshot(ctx, cut, {}), rates)[cols]
+
+    rates_full, ff_full = at_cut("2017-06-01")
+    truncate_after(cut)
+    rates_cut, ff_cut = at_cut(cut)
+    assert rates_full and set(rates_full) == set(rates_cut)
+    assert all(np.allclose(rates_full[k], rates_cut[k]) for k in rates_full)
+    pd.testing.assert_frame_equal(ff_full.sort_index(), ff_cut.sort_index())
+    assert ff_full["br_shot12"].notna().all()
+
+
+def test_base_rates_are_model_inputs_and_version():
+    from ufcpredictor import model_names
+
+    assert all(c in CF.FEATURES and c in CF.HORIZON_INTERACT for c in CF.BASE_RATE_FEATURES)
+    # measured and rejected (docs/METHODOLOGY.md section 10): not model inputs
+    assert not set(CF.CHAMPION_STATE_FEATURES + CF.QUEUE_FEATURES + CF.MOVE_FEATURES) & set(CF.FEATURES)
+    assert model_names.public_version(model_names.CHAMPIONS_VERSION) == "2.5"
+
+
+def test_title_shot_reason():
+    rates = {(None, 0): (0.3, 0.45, 0.15), ("Lightweight", 4): (0.03, 0.06, 0.02), (None, 4): (0.04, 0.08, 0.03)}
+    assert CF.title_shot_reason(rates, "Lightweight", 1.0) == {"ranks": "#1", "p_shot_6m": 0.3, "p_shot_12m": 0.45,
+                                                               "p_win_12m": 0.15}
+    assert CF.title_shot_reason(rates, "Lightweight", 7)["ranks"] == "#6-10"
+    assert CF.title_shot_reason(rates, "Flyweight", 7)["p_shot_12m"] == 0.08          # pooled when no division rate
+    assert CF.title_shot_reason(rates, "Lightweight", float("nan")) is None            # unranked
+    assert CF.title_shot_reason(rates, None, 1) is None and CF.title_shot_reason({}, "Lightweight", 1) is None

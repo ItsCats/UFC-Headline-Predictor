@@ -348,6 +348,12 @@ function YearChart({ f, years, horizons, asOf }: { f: ForecastFighter; years: nu
             </div>
           ))}
         </dl>
+        {f.title_shot_rate && f.division ? (
+          <div className="tiny secondary mt-8" title="In-house base rate from the rankings and title-fight history (recent years count more)">
+            Title-shot history: fighters ranked {f.title_shot_rate.ranks} at {f.division} got a title shot within a year{" "}
+            {prob(f.title_shot_rate.p_shot_12m)} of the time and won a belt within a year {prob(f.title_shot_rate.p_win_12m)}.
+          </div>
+        ) : null}
         <div className="tiny muted mt-8">
           {[f.nationality, f.elo !== null ? `Elo ${num(f.elo)}` : null, f.win_streak > 0 ? `${f.win_streak}-fight win streak` : null, `${num(f.ufc_fights)} UFC fights`]
             .filter(Boolean)

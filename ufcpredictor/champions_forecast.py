@@ -51,9 +51,13 @@ FEATURES = [
     "former_champion", "finish_rate", "ko_rate", "sub_rate", "str_diff", "td_avg", "sig_acc", "sig_def", "td_def",
     "last_won", "undefeated", "division_size", "division_age", "is_womens", "origin_dwcs", "origin_tuf_winner",
     "origin_tuf",
+    # CrownCast 2.5: in-house title-shot base rates of the fighter's rank bucket and division (see BASE_RATE_FEATURES)
+    "br_shot6", "br_shot12", "br_win12",
 ]
-# interactions with log(horizon) let one shared model bend with the horizon (young prospects rise over time)
-HORIZON_INTERACT = ["age", "n_fights", "tenure_years", "elo_rank_div", "rank_eff", "elo_gap_top", "division_age"]
+# interactions with log(horizon) let one shared model bend with the horizon (young prospects rise over time; the
+# base rates describe the next 6-12 months, so their weight can fade with the horizon)
+HORIZON_INTERACT = ["age", "n_fights", "tenure_years", "elo_rank_div", "rank_eff", "elo_gap_top", "division_age",
+                    "br_shot6", "br_shot12", "br_win12"]
 
 
 # ------------------------------------------------------------------------------------------ origins
@@ -155,19 +159,228 @@ def _title_wins(ctx) -> dict[str, list[str]]:
     return {k: sorted(v) for k, v in out.items()}
 
 
-def build_panel(ctx=None, progress=None) -> pd.DataFrame:
+# ------------------------------------------------------------------------------------------ title picture
+# Rank buckets of the title-shot base rates (rank_eff: official rank when a rankings snapshot exists, else the
+# divisional Elo rank; 16+ = unranked).
+RANK_BUCKETS = ((1, 1), (2, 2), (3, 3), (4, 5), (6, 10), (11, 15), (16, 99))
+RATE_FIRST_CUTOFF = "1998-01-01"
+RATE_HALF_LIFE_YEARS = 6.0     # older title-shot history counts less (matchmaking eras change)
+RATE_PRIOR_ROWS = 36.0         # shrinkage of a (division, rank bucket) rate toward the all-division rate (monthly rows)
+
+
+def _rank_bucket(rank) -> int:
+    r = 99 if rank is None or (isinstance(rank, float) and math.isnan(rank)) else max(int(rank), 1)
+    return next(i for i, (lo, hi) in enumerate(RANK_BUCKETS) if lo <= r <= hi)
+
+
+def _title_bout_dates(ctx) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """fighter -> sorted dates of UFC title bouts fought (any result) and won."""
+    tb = ctx.champs.title_bouts
+    fought: dict[str, list[str]] = {}
+    for col in ("fighter1_id", "fighter2_id"):
+        for f, d in zip(tb[col], tb["date"]):
+            if isinstance(f, str):
+                fought.setdefault(f, []).append(d)
+    won: dict[str, list[str]] = {}
+    for f, d, res in zip(tb["winner_id"], tb["date"], tb["result"]):
+        if isinstance(f, str) and res == "win":
+            won.setdefault(f, []).append(d)
+    return {k: sorted(v) for k, v in fought.items()}, {k: sorted(v) for k, v in won.items()}
+
+
+def _within(dates: list[str], start: str, end: str) -> bool:
+    i = np.searchsorted(dates, start, side="left")
+    return bool(i < len(dates) and dates[i] < end)
+
+
+def title_shot_rows(ctx, until: str | None = None) -> pd.DataFrame:
+    """Rows for the in-house title-shot base rates: on the 1st of every month since RATE_FIRST_CUTOFF, every active
+    fighter who was not champion, with division, rank bucket (rank_eff of that day) and whether a UFC title bout
+    followed within 6 / 12 months and a title win within 12 months. ``known`` is the date the 12-month outcome
+    became known - a rate used at date S only uses rows with known <= S."""
+    from .features.builder import EventSpec
+
+    until = until or date.today().isoformat()
+    fought, won = _title_bout_dates(ctx)
+    out = []
+    for c in pd.date_range(RATE_FIRST_CUTOFF, until, freq="MS"):
+        cut = c.strftime("%Y-%m-%d")
+        ff = ctx.fighter_frame(EventSpec(None, "rates", cut, "numbered", None), cut, bookings={})
+        ff = ff[(ff["days_since_last"] <= 730) & (ff["is_champion"] == 0) & (ff["is_interim"] == 0)
+                & ff["division"].isin(N.DIVISIONS)]
+        if ff.empty:
+            continue
+        e6 = (c + pd.DateOffset(months=6)).strftime("%Y-%m-%d")
+        e12 = (c + pd.DateOffset(months=12)).strftime("%Y-%m-%d")
+        for fid, div, rk in zip(ff.index, ff["division"], ff["rank_eff"]):
+            fd, wd = fought.get(fid, []), won.get(fid, [])
+            out.append((cut, e12, div, _rank_bucket(rk), int(_within(fd, cut, e6)), int(_within(fd, cut, e12)),
+                        int(_within(wd, cut, e12))))
+    return pd.DataFrame(out, columns=["cutoff", "known", "division", "bucket", "shot6", "shot12", "win12"])
+
+
+def title_shot_rates(rows: pd.DataFrame, at: str) -> dict[tuple[str | None, int], tuple[float, float, float]]:
+    """{(division, bucket): (P(shot in 6 m), P(shot in 12 m), P(title win in 12 m))} from rows whose 12-month
+    outcome was known before ``at``; recency-weighted (half-life RATE_HALF_LIFE_YEARS) and shrunk toward the
+    all-division rate of the bucket (key (None, bucket)), which itself is shrunk toward the overall rate."""
+    r = rows[rows["known"] <= at]
+    if r.empty:
+        return {}
+    age = (pd.Timestamp(at) - pd.to_datetime(r["cutoff"])).dt.days.to_numpy() / 365.25
+    w = 0.5 ** (age / RATE_HALF_LIFE_YEARS)
+    cols = ("shot6", "shot12", "win12")
+    W = r.assign(w=w, **{f"w_{c}": w * r[c].to_numpy() for c in cols})
+    tot = W[[f"w_{c}" for c in cols]].sum().to_numpy() / W["w"].sum()
+    out: dict[tuple[str | None, int], tuple[float, float, float]] = {}
+    pooled = W.groupby("bucket")[["w"] + [f"w_{c}" for c in cols]].sum()
+    for b, g in pooled.iterrows():
+        out[(None, int(b))] = tuple((g[f"w_{c}"] + RATE_PRIOR_ROWS * tot[i]) / (g["w"] + RATE_PRIOR_ROWS)
+                                    for i, c in enumerate(cols))
+    for (d, b), g in W.groupby(["division", "bucket"])[["w"] + [f"w_{c}" for c in cols]].sum().iterrows():
+        base = out[(None, int(b))]
+        out[(d, int(b))] = tuple((g[f"w_{c}"] + RATE_PRIOR_ROWS * base[i]) / (g["w"] + RATE_PRIOR_ROWS)
+                                 for i, c in enumerate(cols))
+    return out
+
+
+def title_shot_reason(rates: dict, division, rank) -> dict[str, Any] | None:
+    """Readable "why" for a ranked fighter: how often fighters of that rank in that division got a UFC title shot
+    within 6 / 12 months and won a title within 12 months (the #27 base rates; None for unranked fighters)."""
+    if not isinstance(division, str) or rank is None or pd.isna(rank) or not 1 <= rank <= 15:
+        return None
+    b = _rank_bucket(rank)
+    v = rates.get((division, b)) or rates.get((None, b))
+    if not v:
+        return None
+    lo, hi = RANK_BUCKETS[b]
+    return {"ranks": f"#{lo}" if lo == hi else f"#{lo}-{hi}", "p_shot_6m": round(float(v[0]), 4),
+            "p_shot_12m": round(float(v[1]), 4), "p_win_12m": round(float(v[2]), 4)}
+
+
+def _logit(p) -> float:
+    p = min(max(float(p), 1e-3), 1 - 1e-3)
+    return math.log(p / (1 - p))
+
+
+# Feature groups of the title picture (research items #27-#31, docs/METHODOLOGY.md section 10). Only the base
+# rates are model inputs (they lowered the out-of-sample log loss); the champion-state, queue and weight-move
+# features are still computed so evaluate() can re-measure them, but they did not help and are not in FEATURES.
+BASE_RATE_FEATURES = ["br_shot6", "br_shot12", "br_win12"]
+CHAMPION_STATE_FEATURES = ["div_vacant", "div_interim", "champ_age", "champ_days_inactive", "champ_days_since_title",
+                           "champ_reign_defenses", "champ_elo_edge", "champ_away", "champ_unavailable",
+                           "belt_open", "belt_open_x_top5"]
+BELT_OPEN_INACTIVE_DAYS = 365   # a champion without a UFC bout for this long counts as "belt open"
+QUEUE_FEATURES = ["div_former_champs", "booked_vs_champ", "champ_booked_other", "lost_to_champ", "beat_champ"]
+MOVE_FEATURES = ["n_divisions", "moved_division", "former_champ_other_div"]
+
+
+def _title_picture(ctx, snap: str, ff: pd.DataFrame, rates: dict | None) -> pd.DataFrame:
+    """Adds the title-picture features to a snapshot frame (all from data published before ``snap``):
+    title-shot base rates of the fighter's division and rank bucket (#27), the state of the division's belt and
+    champion (#28), the contender queue (#29) and weight-class moves (#31)."""
+    ff = ff.copy()
+    # #27 base rates
+    rates = rates or {}
+    for i, c in enumerate(BASE_RATE_FEATURES):
+        vals = []
+        for d, rk in zip(ff["division"], ff["rank_eff"]):
+            b = _rank_bucket(rk)
+            v = rates.get((d, b)) or rates.get((None, b))
+            vals.append(_logit(v[i]) if v else math.nan)
+        ff[c] = vals
+    # #28 champion state per division
+    rs = ctx.ranks.at(snap)
+    st = ctx.champs.state_at(snap, rs)
+    champs = {d: s["undisputed"] for d, s in st.items() if s["undisputed"]}
+    holders = [x for s in st.values() for x in s.values() if x]
+    hs = ctx.history.state_at(snap, list(set(champs.values())))
+    last_title = ctx.champs.last_title_fight_date(snap)
+    belts: dict[str, int] = {}
+    for x in holders:
+        belts[x] = belts.get(x, 0) + 1
+    tday = pd.Timestamp(snap)
+    dstate: dict[str, dict] = {}
+    for d in N.DIVISIONS:
+        c = champs.get(d)
+        row = {"div_vacant": 0.0 if c else 1.0, "div_interim": 1.0 if st[d]["interim"] else 0.0,
+               "champ_age": math.nan, "champ_days_inactive": math.nan, "champ_reign_defenses": math.nan,
+               "champ_elo": math.nan, "champ_away": math.nan, "champ_unavailable": math.nan,
+               "champ_days_since_title": (tday - pd.Timestamp(last_title[d])).days if d in last_title else math.nan}
+        if c and c in hs.index:
+            h = hs.loc[c]
+            row.update({"champ_age": (tday - pd.Timestamp(ctx.dob[c])).days / 365.25 if c in ctx.dob else math.nan,
+                        "champ_days_inactive": float((tday - h["date_ts"]).days),
+                        "champ_reign_defenses": float(ctx.champs.reign_defenses(snap, c, d)),
+                        "champ_elo": float(h["post_elo"]),
+                        # champion fighting elsewhere: holds a second belt or last fought in another division
+                        "champ_away": 1.0 if belts.get(c, 0) > 1 or (isinstance(h["weight_class"], str)
+                                                                       and h["weight_class"] in N.DIVISIONS
+                                                                       and h["weight_class"] != d) else 0.0,
+                        "champ_unavailable": (1.0 if ctx.ranks.unavailable_note(rs.note.get(c)) else 0.0)
+                        if rs is not None else math.nan})
+        dstate[d] = row
+    for c in ("div_vacant", "div_interim", "champ_age", "champ_days_inactive", "champ_days_since_title",
+              "champ_reign_defenses", "champ_away", "champ_unavailable"):
+        ff[c] = [dstate[d][c] if d in dstate else math.nan for d in ff["division"]]
+    ff["champ_elo_edge"] = [dstate[d]["champ_elo"] - e if d in dstate else math.nan
+                            for d, e in zip(ff["division"], ff["elo"])]
+    # composite: the belt is (or may soon be) up for grabs - vacant, interim belt, champion inactive for a year or
+    # fighting in another division; and the same for the division's top 5 (who would fight for it)
+    open_ = ((ff["div_vacant"] > 0) | (ff["div_interim"] > 0) | (ff["champ_days_inactive"] > BELT_OPEN_INACTIVE_DAYS)
+             | (ff["champ_away"] > 0)).astype(float)
+    ff["belt_open"] = open_
+    ff["belt_open_x_top5"] = open_ * (ff["rank_eff"] <= 5).astype(float)
+    # #29 queue: active former champions in the division, title fights listed in the rankings' next-fight column,
+    # previous results against the current champion
+    nc = ff[(ff["is_champion"] == 0) & (ff["is_interim"] == 0)]
+    n_former = nc[nc["former_champion"] > 0].groupby("division").size().to_dict()
+    ff["div_former_champs"] = [float(n_former.get(d, 0)) - (1.0 if fc > 0 else 0.0)
+                               for d, fc in zip(ff["division"], ff["former_champion"])]
+    opp = rs.next_fight_opponent if rs is not None else {}
+    holder_opp: dict[str, set] = {}
+    for d, s in st.items():
+        for x in s.values():
+            if x:
+                o = opp.get(x) or next((f for f, oo in opp.items() if oo == x), None)
+                if o:
+                    holder_opp.setdefault(d, set()).add(o)
+    nan = math.nan if rs is None else 0.0
+    ff["booked_vs_champ"] = [1.0 if fid in holder_opp.get(d, ()) else nan for fid, d in zip(ff.index, ff["division"])]
+    ff["champ_booked_other"] = [1.0 if holder_opp.get(d) and fid not in holder_opp[d] else nan
+                                for fid, d in zip(ff.index, ff["division"])]
+    fb = ctx.history.fb
+    past = fb[(fb["date"] < snap) & fb["res"].isin(["W", "L"])]
+    vs = {(f, o): r for f, o, r in zip(past["fighter_id"], past["opp_id"], past["res"])}   # latest result per pair
+    ff["lost_to_champ"] = [1.0 if vs.get((fid, champs.get(d))) == "L" else 0.0 for fid, d in zip(ff.index, ff["division"])]
+    ff["beat_champ"] = [1.0 if vs.get((fid, champs.get(d))) == "W" else 0.0 for fid, d in zip(ff.index, ff["division"])]
+    # #31 weight-class moves
+    pf = fb[(fb["date"] < snap) & fb["weight_class"].isin(N.DIVISIONS) & fb["fighter_id"].isin(ff.index)]
+    ndiv = pf.groupby("fighter_id")["weight_class"].nunique()
+    last2 = pf.groupby("fighter_id")["weight_class"].agg(lambda s: s.iloc[-1] != s.iloc[-2] if len(s) > 1 else False)
+    tw = pf[(pf["res"] == "W") & (pf["is_title_bout"] == 1)].groupby("fighter_id")["weight_class"].agg(set)
+    ff["n_divisions"] = ndiv.reindex(ff.index).fillna(1).astype(float).to_numpy()
+    ff["moved_division"] = last2.reindex(ff.index).fillna(False).astype(float).to_numpy()
+    ff["former_champ_other_div"] = [1.0 if fid in tw.index and any(w != d for w in tw[fid]) else 0.0
+                                    for fid, d in zip(ff.index, ff["division"])]
+    return ff
+
+
+def build_panel(ctx=None, progress=None, rate_rows: pd.DataFrame | None = None) -> pd.DataFrame:
     from .features.builder import FeatureContext
 
     progress = progress or (lambda p, m: log.info("[%3.0f%%] %s", 100 * p, m))
     ctx = ctx or FeatureContext()
     origins = _origins()
     wins = _title_wins(ctx)
+    if rate_rows is None:
+        progress(0.0, "Title-shot base rates")
+        rate_rows = title_shot_rows(ctx)
     parts = []
     years = list(range(FIRST_SNAPSHOT_YEAR, date.today().year + 1))
     for i, y in enumerate(years):
         progress(0.8 * i / len(years), f"Champion-forecast snapshot {y}")
         snap = f"{y}-01-01"
-        ff = _snapshot(ctx, snap, origins)
+        ff = _title_picture(ctx, snap, _snapshot(ctx, snap, origins), title_shot_rates(rate_rows, snap))
         ff = ff[(ff["is_champion"] == 0) & (ff["is_interim"] == 0)]
         first = []
         for fid in ff.index:
@@ -632,7 +845,9 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
 
     progress = progress or (lambda p, m: log.info("[%3.0f%%] %s", 100 * p, m))
     ctx = FeatureContext()
-    panel = build_panel(ctx, lambda p, m: progress(0.6 * p, m))
+    progress(0.0, "Title-shot base rates")
+    rate_rows = title_shot_rows(ctx)
+    panel = build_panel(ctx, lambda p, m: progress(0.05 + 0.55 * p, m), rate_rows=rate_rows)
     if len(panel) < 2000:
         raise InsufficientDataError("Not enough history for the champion forecast.")
     progress(0.62, "Evaluating historical forecasts")
@@ -645,7 +860,8 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
     model = _Forecaster("hazard").fit(panel, today)
     if model.model is None:
         raise InsufficientDataError("Not enough title outcomes for the champion forecast.")
-    cur = _snapshot(ctx, today, _origins())
+    rates_now = title_shot_rates(rate_rows, today)
+    cur = _title_picture(ctx, today, _snapshot(ctx, today, _origins()), rates_now)
     # retired / released fighters (not on the current UFC roster) cannot win a UFC title: they are removed before
     # the division caps, so the rest of their division absorbs the probability they would have taken
     from .sources import roster
@@ -721,6 +937,7 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
             "p_by_year": {str(this_year + 1 + t): float(inc[i, t]) for t in range(10)},
             "most_likely_year": likely,
             "title_fight": ({k: v for k, v in booked[fid].items() if k != "years_until"} if fid in booked else None),
+            "title_shot_rate": title_shot_reason(rates_now, r["division"], r["rank_official"]),
         })
     # record = W-L from state (precise)
     st = ctx.history.state_at(today, [f["fighter_id"] for f in fighters])
@@ -764,7 +981,9 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
                    f"{FIRST_SNAPSHOT_YEAR} who was not champion at the time. P(title within k years) = "
                    "1 - product of (1 - yearly hazard). Features are point-in-time (record, Elo, rank, age, "
                    "activity, finishing/striking/grappling, headlining and title history, division size, Contender "
-                   "Series / TUF origin). Evaluation: forecasts made in past years scored only with models, caps and "
+                   "Series / TUF origin, how often fighters of the same rank and division got a title shot and won a "
+                   "title within a year - computed in-house from earlier rankings and title fights, recent years "
+                   "weighted more). Evaluation: forecasts made in past years scored only with models, caps and "
                    "calibration fitted on outcomes known at that time."),
         "caveat": ("Long-range forecasts are uncertain: injuries, weight changes, retirements and matchmaking are not "
                    "predictable from public data. Use the ranking and the measured reliability, not single numbers."),

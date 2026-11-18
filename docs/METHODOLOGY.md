@@ -250,7 +250,8 @@ custom/hypothetical predictions and the job controls.
   (undisputed or interim) within 1, 2, 3, 5, 7 and 10 years, and the most likely year.
 * **Training data**: yearly snapshots (1 January, 2002 onwards) of every fighter active in the previous two years,
   with point-in-time features (record, Elo and divisional Elo rank, official rank, age, activity, finishing /
-  striking / grappling rates, headlining and title history, division size and age) and their origin:
+  striking / grappling rates, headlining and title history, division size and age, title-shot base rates of
+  their rank and division - see below) and their origin:
   **Dana White's Contender Series** contract (ESPN DWCS cards) and **The Ultimate Fighter** winners / finalists
   (TUF finale tournament bouts).
 * **Model: discrete-time hazard.** One person-year row per (snapshot, fighter, year *j* = 1-10 after the snapshot)
@@ -262,6 +263,18 @@ custom/hypothetical predictions and the job controls.
   follow-up in the training data reuse that year's hazard (matters only for rolling fits early in the history).
   Each division's total is then capped at its historical average number of new champions over that horizon
   (fully elapsed windows only; only one belt per division), and the probabilities are made monotone in the horizon.
+* **Title-shot base rates (CrownCast 2.5).** Computed in-house (`title_shot_rows` / `title_shot_rates`): on the
+  1st of every month since 1998, every active non-champion with their division and rank bucket (#1, #2, #3,
+  #4-5, #6-10, #11-15, unranked; the official / Wikipedia rank when a rankings snapshot exists - September 2017
+  on - else the divisional Elo rank, as in `rank_eff`), and whether a UFC title bout followed within 6 / 12
+  months and a title win within 12 months (150,193 fighter-months). A forecast made at date *S* only uses rows
+  whose 12-month outcome was known before *S*; rows are weighted by recency (half-life 6 years, the "era") and
+  each (division, bucket) rate is shrunk toward the all-division rate of the bucket (prior weight 36
+  fighter-months). The model gets logit P(shot in 6 m), logit P(shot in 12 m) and logit P(title in 12 m), each
+  with a log-horizon interaction. On 2026-01-01 the all-division rates of a title shot within a year were 46%
+  (#1), 33% (#2), 20% (#3), 16% (#4-5), 6% (#6-10), 2% (#11-15) and 0.2% (unranked); title won within a year
+  17% / 13% / 8% / 5% / 2% / 0.6% / 0.1%. The page shows the division's rate for a ranked fighter's bucket as
+  a one-line "why" in the year-by-year panel.
 * **Tail rule.** No forecast may exceed the upper 90% Wilson bound of how often past forecasts above 35% came
   true at that horizon (out-of-sample, division-capped forecasts with a known outcome; at least 10 of them). The
   caps never decrease with the horizon (a horizon borrows the largest cap of a shorter one), and after capping
@@ -290,6 +303,41 @@ custom/hypothetical predictions and the job controls.
   are wide): for forecasts made from 2010 on, those above 35% averaged 40% / 43% / 46% / 54% and came true
   22% / 30% / 22% / 19% at 3 / 5 / 7 / 10 years (without the rule: 46% / 49% / 50% / 55% vs 29% / 37% / 32% / 21%).
   The live caps, fitted on all known outcomes, bind much harder. Forecasts of 20-35% are about right.
+* **CrownCast 2.5 inputs** (measured 2026-11-18 with the same `evaluate()`, published stage, same test rows;
+  each new input added to the 2.0 features on its own; Δ log loss with a 90% interval from a bootstrap over
+  forecast years; "2012+" = forecasts made from 2012 on):
+
+  | Horizon | 2.0 AUC / Brier / log loss | **2.5 (+ base rates)** | Δ log loss, all years | Δ log loss, 2012+ | Top-10 hit rate 2.0 → 2.5 |
+  |---|---|---|---|---|---|
+  | 1 year | 0.908 / 0.00882 / 0.0398 | **0.909 / 0.00879 / 0.0397** | −0.0001 [−0.0004, +0.0003] | −0.0002 [−0.0005, 0.0000] | 13.7% → 14.7% |
+  | 2 years | 0.880 / 0.01554 / 0.0676 | **0.881 / 0.01551 / 0.0674** | −0.0002 [−0.0005, +0.0001] | −0.0004 [−0.0006, −0.0002] | 19.4% → 20.0% |
+  | 3 years | 0.845 / 0.02109 / 0.0926 | **0.846 / 0.02108 / 0.0925** | −0.0001 [−0.0005, +0.0003] | −0.0004 [−0.0007, −0.0002] | 22.4% → 22.9% |
+  | 5 years | 0.819 / 0.02896 / 0.1236 | **0.821 / 0.02898 / 0.1234** | −0.0002 [−0.0007, +0.0004] | −0.0006 [−0.0010, −0.0002] | 23.3% → 23.3% |
+  | 7 years | 0.786 / 0.04337 / 0.1822 | **0.787 / 0.04338 / 0.1813** | −0.0009 (not bootstrapped) | — | 21.5% → 22.3% |
+  | 10 years | 0.743 / 0.05986 / 0.2620 | **0.744 / 0.06025 / 0.2620** | 0.0000 [−0.008, +0.009] | −0.0003 [−0.0009, +0.0004] | 22.0% → 21.0% |
+
+  The gain is small but consistent (AUC up at every horizon; log loss lower or equal everywhere; Brier lower at
+  1-3 years and slightly higher at 5-10; clearer on the forecasts made since 2012, when the rankings exist); calibration tables are unchanged within noise and the top-5 /
+  top-20 hit rates are flat. It holds for half-lives of 3 and 12 years; without the recency weighting
+  (no "era") the 2012+ gains shrink (−0.0002 / −0.0003 / −0.0002 / −0.0005), and with strong shrinkage to the
+  all-division rate (prior 360) they vanish, so the division-specific part carries the signal. Rejected:
+
+  * **Champion state / belt availability (#28)** - champion age, days since the champion's last bout and since
+    the division's last title fight, current-reign defences, champion's Elo edge, vacant belt, interim belt,
+    champion holding a second belt or last fighting in another division (`champ_unavailable` from the rankings
+    notes is never set on 1 January snapshots). All together: log loss +0.0009 / +0.0017 / +0.0019 / +0.0025 at
+    1 / 2 / 3 / 5 years (intervals above zero), AUC 0.908 → 0.898 at 1 year, though 10 years improved (0.2620 →
+    0.2492). Subsets (vacant / interim × top 5, champion age ≥ 35, champion Elo edge × top 5) were also worse at
+    1-5 years. A single "belt open" flag (vacant, interim, champion inactive > 365 days or away) and its top-5
+    interaction helped a little alone (−0.0001 to −0.0002) but added nothing on top of the base rates, so it is
+    not used.
+  * **Queue congestion (#29)** - active former champions in the division, previous win / loss against the
+    current champion, title fight listed in the rankings' next-fight column (champion vs this fighter / vs
+    someone else; 2017 on): neutral to worse (+0.0001 to +0.0011 at 1-5 years, +0.0121 at 10).
+  * **Weight-class moves (#31)** - divisions fought in, last bout in a new division, former champion of another
+    division: neutral at 1-2 years, worse at 3 (Brier +0.00012, interval above zero), better at 10 (0.2457).
+
+  These features are still computed in the panel (`_title_picture`) so they can be re-measured.
 * **Calibration**: the per-horizon Platt step, fitted the nested way (only on earlier snapshots' forecasts whose
   outcome was known), made the hazard model worse at every horizon where it could be fitted (with caps: Brier
   0.0088 → 0.0089 at 1 year, 0.0290 → 0.0301 at 5, 0.0433 → 0.0447 at 7; AUC lower), and so did a

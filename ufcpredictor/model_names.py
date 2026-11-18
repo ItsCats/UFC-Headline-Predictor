@@ -17,8 +17,9 @@ NAMES = {
     "matchcast": ("MatchCast", "Each fighter's most likely next opponent"),
     "bonus": ("BonusCast", "Fight of the Night and Performance of the Night chances for every fight"),
 }
-# Future Champions: 1 hazard model, 2 nested Wilson cap, 3 soft cap + booked title fights blended with fight picks
-CHAMPIONS_VERSION = 3
+# Future Champions: 1 hazard model, 2 nested Wilson cap, 3 soft cap + booked title fights blended with fight picks,
+# 4 title-shot base rates by rank / division / era (CrownCast 2.5)
+CHAMPIONS_VERSION = 4
 
 
 def public_version(internal: int) -> str:
