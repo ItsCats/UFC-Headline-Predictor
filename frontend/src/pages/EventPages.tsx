@@ -16,6 +16,7 @@ import { SkeletonCard } from "../components/States";
 import { date, pct } from "../lib/format";
 import { setPageMeta } from "../lib/pageMeta";
 import { Countdown } from "../components/Countdown";
+import { AddEventToCalendar } from "../components/AddToCalendar";
 import { ModelName } from "../components/ModelName";
 import { DreamFightList } from "../components/DreamFightList";
 import { PickGame } from "../components/PickGame";
@@ -187,7 +188,7 @@ export function EventPage() {
   return (
     <>
       {crumbs}
-      <Predictor key={slug} eventName={p.name} slug={slug} header={<>{header}{p.start && <div style={{ marginBottom: 16 }}><Countdown start={p.start} /></div>}</>} fightLinks={links}
+      <Predictor key={slug} eventName={p.name} slug={slug} header={<>{header}{p.start && <div style={{ marginBottom: 16 }}><Countdown start={p.start} /></div>}<AddEventToCalendar cal={p.calendar} /></>} fightLinks={links}
         focus={window.location.hash === "#fight-picks"} />
       <div className="stack" style={{ marginTop: 16 }}>
         <PickGame page={p} eventId={p.event_id} />

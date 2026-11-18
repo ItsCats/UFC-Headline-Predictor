@@ -1139,6 +1139,12 @@ def build(out: Path, profiled: list[tuple[str, str, dict]] | None = None) -> dic
         log.info("past event pages unavailable: %s", exc)
         past_pages, past = [], []
     pages += past_pages
+    from . import calendar_ics   # add-to-calendar files (adds a calendar link to each event's page data)
+
+    try:
+        calendar_ics.write(out, events)
+    except Exception as exc:
+        log.warning("calendar files not written: %s", exc)
     # page data for the React routes
     pd_dir = data / "pages"
     for ev in events:

@@ -9,6 +9,7 @@ import { api } from "../api/client";
 import { useApi } from "../api/hooks";
 import { Card, FighterLink, PageHeader } from "../components/Common";
 import { ErrorPanel } from "../components/ErrorPanel";
+import { SubscribeCalendar } from "../components/AddToCalendar";
 import { SkeletonCard } from "../components/States";
 import { date, pct } from "../lib/format";
 import { setPageMeta } from "../lib/pageMeta";
@@ -31,7 +32,7 @@ export function SchedulePage() {
     <>
       <PageHeader title={`UFC schedule ${yr}`}>Every upcoming UFC event - dates, locations, main events and start times in your time zone, with picks for every fight.</PageHeader>
       {st.error ? <ErrorPanel error={st.error} onRetry={st.reload} /> : !st.data ? <SkeletonCard height={400} /> : (
-        <Card flush>
+        <><Card flush>
           <div className="table-scroll">
             <table className="table">
               <thead><tr><th>Date</th><th>Event</th><th>Main event</th><th>Location</th><th>Main card (your time)</th><th /></tr></thead>
@@ -50,6 +51,7 @@ export function SchedulePage() {
             </table>
           </div>
         </Card>
+        <div style={{ marginTop: 16 }}><SubscribeCalendar cal={st.data.calendar} /></div></>
       )}
     </>
   );

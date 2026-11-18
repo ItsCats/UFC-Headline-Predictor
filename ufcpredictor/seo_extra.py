@@ -43,7 +43,9 @@ def schedule(events: list[dict], data: Path) -> list[Page]:
                     f"<td>{e(_utc(st.get('main_card_utc'))) if st.get('main_card_utc') else 'TBA'}</td></tr>")
     if not items:
         return []
-    _write(data / "pages" / "schedule.json", {"events": items})
+    from .calendar_ics import feed_links
+
+    _write(data / "pages" / "schedule.json", {"events": items, "calendar": feed_links()})
     yrs = sorted({i["date"][:4] for i in items if i.get("date")})
     yr = f"{yrs[0]}-{yrs[-1][2:]}" if len(yrs) > 1 else (yrs[0] if yrs else "")
     nxt = items[0]
@@ -52,7 +54,10 @@ def schedule(events: list[dict], data: Path) -> list[Page]:
              "predictions for every fight. Start times are listed in UTC here; the event pages show them in your time zone.")
     body = (f"<h1>UFC schedule {e(yr)}: upcoming events, dates &amp; start times</h1><p>{e(intro)}</p><table><thead><tr>"
             "<th>Date</th><th>Event</th><th>Main event</th><th>Location</th><th>Main card (UTC)</th></tr></thead>"
-            f"<tbody>{''.join(rows)}</tbody></table><p><a href=\"/predictions\">All UFC predictions</a></p>")
+            f"<tbody>{''.join(rows)}</tbody></table><h2>Add the UFC schedule to your calendar</h2><p>Subscribe once and every "
+            "upcoming UFC event, with start times and the model's main-event pick, appears in your calendar and updates "
+            "on its own: <a href=\"/calendar/ufc-schedule.ics\">UFC schedule calendar (.ics)</a>.</p>"
+            "<p><a href=\"/predictions\">All UFC predictions</a></p>")
     return [Page("/ufc-schedule", f"UFC Schedule {yr}: Upcoming Events, Dates & Start Times | {SITE}",
                  f"UFC schedule {yr}: every upcoming UFC event with date, location, main event and start time, plus "
                  "predictions for every fight.", wrap(body), [breadcrumbs(("UFC schedule", "/ufc-schedule"))])]

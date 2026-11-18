@@ -3060,3 +3060,30 @@ tr.clickable {
   background: #1f1f1f;
   color: #fff;
 }
+
+/* add to calendar (components/AddToCalendar.tsx) */
+.cal-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 16px;
+  font-size: 13px;
+}
+.cal-links svg {
+  color: var(--text-secondary);
+}
+.cal-label {
+  font-weight: 700;
+}
+.cal-subscribe {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  padding: 16px 20px;
+}
+.cal-subscribe .cal-links {
+  margin-bottom: 0;
+}

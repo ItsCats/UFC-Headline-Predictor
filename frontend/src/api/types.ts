@@ -563,6 +563,7 @@ export interface EventPage {
   start?: { first_bout_utc: string | null; main_card_utc: string | null; main_event_utc: string | null } | null;
   disagreements?: { fight: string; model_pick: string; p_win: number; favourite: string }[];
   favourites_known?: number;
+  calendar?: { ics: string; google: string | null; timed: boolean } | null;
   vs_favourites?: { n: number; model: number; favourites: number; model_right_when_disagree: number;
     disagreements: { fight: string; model_pick: string; model_right: boolean; favourite_right: boolean }[] };
 }
