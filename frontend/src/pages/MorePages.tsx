@@ -198,7 +198,9 @@ export function NextFightHub() {
       <PageHeader title="Who will they fight next?">
         Pick a fighter to see {label}'s most likely next opponent, how likely each matchup is and why. Forecasts, not news - booked fights show as booked.
       </PageHeader>
-      {st.error ? <ErrorPanel error={st.error} onRetry={st.reload} /> : !st.data ? <SkeletonCard height={400} /> : (
+      {st.error?.type === "NotInSnapshot" ? (
+        <Card><p style={{ margin: 0 }}>Next-fight predictions are being added - check back after the next daily update.</p></Card>
+      ) : st.error ? <ErrorPanel error={st.error} onRetry={st.reload} /> : !st.data ? <SkeletonCard height={400} /> : (
         <Card>
           <input className="input" type="search" placeholder="Search a fighter…" value={q} onChange={(e) => setQ(e.target.value)}
             aria-label="Search a fighter" style={{ width: "100%", marginBottom: 12 }} />
