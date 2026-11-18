@@ -1,0 +1,293 @@
+/**
+ * UFC schedule, head-to-head stat comparisons, rankings by Elo vs the official ones, and next-fight predictions
+ * (MatchCast). Text and tables come from data/pages/... and data/nextfight/... written by ufcpredictor/seo_extra.py
+ * and the MatchCast export; the same text is prerendered into each page's HTML for search engines.
+ */
+import { useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { api } from "../api/client";
+import { useApi } from "../api/hooks";
+import { Card, FighterLink, PageHeader } from "../components/Common";
+import { ErrorPanel } from "../components/ErrorPanel";
+import { SkeletonCard } from "../components/States";
+import { date, pct } from "../lib/format";
+import { setPageMeta } from "../lib/pageMeta";
+import { NotFound } from "./NotFound";
+
+const localTime = (s: string | null | undefined) =>
+  s ? new Date(s).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit", timeZoneName: "short" }) : "TBA";
+
+// --------------------------------------------------------------------------- schedule
+export function SchedulePage() {
+  const st = useApi((s) => api.schedule(s), []);
+  const evs = st.data?.events ?? [];
+  const years = [...new Set(evs.map((e) => e.date.slice(0, 4)))];
+  const yr = years.length > 1 ? `${years[0]}-${years[years.length - 1].slice(2)}` : years[0] ?? "";
+  useEffect(() => {
+    if (yr) setPageMeta(`UFC Schedule ${yr}: Upcoming Events, Dates & Start Times | MMA Predictor`,
+      `UFC schedule ${yr}: every upcoming UFC event with date, location, main event and start time, plus predictions for every fight.`);
+  }, [yr]);
+  return (
+    <>
+      <PageHeader title={`UFC schedule ${yr}`}>Every upcoming UFC event - dates, locations, main events and start times in your time zone, with picks for every fight.</PageHeader>
+      {st.error ? <ErrorPanel error={st.error} onRetry={st.reload} /> : !st.data ? <SkeletonCard height={400} /> : (
+        <Card flush>
+          <div className="table-scroll">
+            <table className="table">
+              <thead><tr><th>Date</th><th>Event</th><th>Main event</th><th>Location</th><th>Main card (your time)</th><th /></tr></thead>
+              <tbody>
+                {evs.map((e) => (
+                  <tr key={e.slug}>
+                    <td className="tabular">{date(e.date)}</td>
+                    <td><Link to={`/predictions/${e.slug}`} className="strong">{e.name}</Link></td>
+                    <td>{e.main_event ?? <span className="muted">TBA</span>}</td>
+                    <td className="small secondary">{e.location ?? "TBA"}</td>
+                    <td className="small">{localTime(e.start?.main_card_utc)}</td>
+                    <td className="small"><Link to={`/predictions/${e.slug}#fight-picks`}>{e.n_fights ? `${e.n_fights} picks ›` : "Forecast ›"}</Link></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+    </>
+  );
+}
+
+// --------------------------------------------------------------------------- head-to-head
+export function CompareHub() {
+  const st = useApi((s) => api.compareIndex(s), []);
+  useEffect(() => setPageMeta("UFC Fighter Stats Comparisons: Every Upcoming Fight | MMA Predictor",
+    "Side-by-side stats for every announced UFC fight: records, reach, striking, takedowns and Elo."), []);
+  return (
+    <>
+      <PageHeader title="UFC fighter stats comparisons">Side-by-side statistics for every announced fight.</PageHeader>
+      {st.error ? <ErrorPanel error={st.error} onRetry={st.reload} /> : !st.data ? <SkeletonCard height={300} /> : (
+        <Card>
+          <ul className="link-list">
+            {st.data.comparisons.map((c) => (
+              <li key={c.slug}><Link to={`/compare/${c.slug}`}>{c.label}</Link> <span className="muted small">· {c.event} · {date(c.date)}</span></li>
+            ))}
+          </ul>
+        </Card>
+      )}
+    </>
+  );
+}
+
+export function ComparePageView() {
+  const { slug = "" } = useParams();
+  const st = useApi((s) => api.comparePage(slug, s), [slug]);
+  const p = st.data;
+  useEffect(() => {
+    if (p) setPageMeta(`${p.a.name} vs. ${p.b.name} Stats Comparison: Record, Reach & Striking | MMA Predictor`, p.intro.slice(0, 155));
+  }, [p]);
+  if (st.loading && !p) return <SkeletonCard height={400} />;
+  if (st.error?.type === "NotInSnapshot") return <NotFound />;
+  if (st.error || !p) return st.error ? <ErrorPanel error={st.error} onRetry={st.reload} /> : null;
+  return (
+    <>
+      <nav className="crumbs small"><Link to="/compare">Compare</Link> › <span>{p.a.name} vs. {p.b.name}</span></nav>
+      <PageHeader title={`${p.a.name} vs. ${p.b.name}: stats comparison`}>{p.intro}</PageHeader>
+      <div className="stack">
+        <Card flush>
+          <div className="table-scroll">
+            <table className="table compare-table">
+              <thead><tr><th>Stat</th><th><Link to={p.a.path}>{p.a.name}</Link></th><th><Link to={p.b.path}>{p.b.name}</Link></th></tr></thead>
+              <tbody>
+                {p.rows.map((r) => (
+                  <tr key={r.label}>
+                    <th scope="row" className="small secondary">{r.label}</th>
+                    <td className={r.edge === "a" ? "strong edge" : ""}>{r.a}</td>
+                    <td className={r.edge === "b" ? "strong edge" : ""}>{r.b}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+        <p className="small">
+          <Link className="strong" to={p.fight_path}>{p.a.name} vs. {p.b.name} prediction ›</Link> · <Link to={p.event_path}>{p.event}</Link> ·{" "}
+          <Link to={`/simulator?a=${encodeURIComponent(p.a.id)}&b=${encodeURIComponent(p.b.id)}`}>Simulate it</Link>
+        </p>
+      </div>
+    </>
+  );
+}
+
+// --------------------------------------------------------------------------- rankings
+export function RankingsHub() {
+  const st = useApi((s) => api.rankingsIndex(s), []);
+  useEffect(() => setPageMeta("UFC Rankings by the Numbers: Elo vs Official, Every Division | MMA Predictor",
+    "UFC rankings for every division by Elo rating next to the official rankings - who is over- and underrated by the numbers."), []);
+  return (
+    <>
+      <PageHeader title="UFC rankings by the numbers">Each division's top 15 by Elo rating next to the official UFC rankings. <Link to="/rankings/all-time-elo">All-time Elo ›</Link></PageHeader>
+      {st.error ? <ErrorPanel error={st.error} onRetry={st.reload} /> : !st.data ? <SkeletonCard height={300} /> : (
+        <div className="grid grid-2">
+          {st.data.divisions.map((d) => (
+            <Card key={d.slug} title={<Link to={`/rankings/${d.slug}`}>{d.division}</Link>} sub={d.leader ? `#1 by Elo: ${d.leader}` : undefined}>
+              {d.notes.map((n) => <p key={n} className="small secondary" style={{ margin: "0 0 4px" }}>{n}</p>)}
+              <Link className="small strong" to={`/rankings/${d.slug}`}>Top 15 ›</Link>
+            </Card>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+export function RankingsDivisionPage() {
+  const { division = "" } = useParams();
+  const st = useApi((s) => api.rankings(division, s), [division]);
+  const d = st.data;
+  useEffect(() => {
+    if (d) setPageMeta(`UFC ${d.division} Rankings by Elo vs Official Rankings | MMA Predictor`, d.intro.slice(0, 155));
+  }, [d]);
+  if (st.loading && !d) return <SkeletonCard height={400} />;
+  if (st.error?.type === "NotInSnapshot") return <NotFound />;
+  if (st.error || !d) return st.error ? <ErrorPanel error={st.error} onRetry={st.reload} /> : null;
+  return (
+    <>
+      <nav className="crumbs small"><Link to="/rankings">Rankings</Link> › <span>{d.division}</span></nav>
+      <PageHeader title={`UFC ${d.division.toLowerCase()} rankings by the numbers`}>{d.intro}</PageHeader>
+      <Card flush>
+        <div className="table-scroll">
+          <table className="table">
+            <thead><tr><th>#</th><th>Fighter</th><th className="num">Elo</th><th>Official</th><th>UFC record</th><th>By the numbers</th></tr></thead>
+            <tbody>
+              {d.rows.map((r) => (
+                <tr key={r.fighter_id}>
+                  <td className="tabular">{r.elo_rank}</td>
+                  <td><FighterLink id={r.fighter_id} name={r.name} /></td>
+                  <td className="num strong">{r.elo}</td>
+                  <td>{r.official}</td>
+                  <td className="tabular small">{r.record ?? "—"}</td>
+                  <td className="small">
+                    {r.gap === null ? "" : r.gap > 0 ? <span className="up">underrated by {r.gap}</span> : r.gap < 0 ? <span className="down">overrated by {-r.gap}</span> : "about right"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+    </>
+  );
+}
+
+// --------------------------------------------------------------------------- next fight (MatchCast)
+export function NextFightHub() {
+  const st = useApi((s) => api.nextFightIndex(s), []);
+  const slugs = useApi((s) => api.fighterSlugs(s), []);
+  const navigate = useNavigate();
+  const [q, setQ] = useState("");
+  const label = st.data?.model.label ?? "MatchCast";
+  useEffect(() => setPageMeta("Who Will They Fight Next? UFC Next Fight Predictions | MMA Predictor",
+    `Every UFC fighter's most likely next opponent from ${label}, with the chance of each matchup and why.`), [label]);
+  const byId = useMemo(() => {
+    const m: Record<string, string> = {};
+    for (const [slug, id] of Object.entries(slugs.data ?? {})) m[id] = slug;
+    return m;
+  }, [slugs.data]);
+  const list = (st.data?.fighters ?? []).filter((f) => !q || f.name.toLowerCase().includes(q.toLowerCase())).slice(0, q ? 40 : 60);
+  const go = (id: string) => navigate(`/next-fight/${byId[id] ?? id}`);
+  return (
+    <>
+      <PageHeader title="Who will they fight next?">
+        Pick a fighter to see {label}'s most likely next opponent, how likely each matchup is and why. Forecasts, not news - booked fights show as booked.
+      </PageHeader>
+      {st.error ? <ErrorPanel error={st.error} onRetry={st.reload} /> : !st.data ? <SkeletonCard height={400} /> : (
+        <Card>
+          <input className="input" type="search" placeholder="Search a fighter…" value={q} onChange={(e) => setQ(e.target.value)}
+            aria-label="Search a fighter" style={{ width: "100%", marginBottom: 12 }} />
+          <div className="table-scroll">
+            <table className="table">
+              <thead><tr><th>Fighter</th><th>Division</th><th>Most likely next opponent</th><th className="num">Chance</th></tr></thead>
+              <tbody>
+                {list.map((f) => (
+                  <tr key={f.fighter_id} className="clickable" onClick={() => go(f.fighter_id)}>
+                    <td><Link to={`/next-fight/${byId[f.fighter_id] ?? f.fighter_id}`} className="strong" onClick={(e) => e.stopPropagation()}>{f.name}</Link></td>
+                    <td className="small secondary">{f.division ?? "—"}</td>
+                    <td>{f.booked ? <span className="badge badge-good">booked</span> : f.top?.name ?? "—"}</td>
+                    <td className="num">{!f.booked && f.top ? pct(f.top.p, 1) : ""}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {st.data.evaluation && (
+            <p className="tiny muted" style={{ margin: "10px 0 0" }}>
+              Tested on {st.data.evaluation.n.toLocaleString()} past UFC fights, {st.data.evaluation.horizon_days} days before they were announced:
+              the real opponent was {label}'s #1 pick {pct(st.data.evaluation.top1, 0)} of the time and in its top 5 {pct(st.data.evaluation.top5, 0)}.
+            </p>
+          )}
+        </Card>
+      )}
+    </>
+  );
+}
+
+export function NextFightPageView() {
+  const { slug = "" } = useParams();
+  const slugs = useApi((s) => api.fighterSlugs(s), []);
+  const id = slugs.data ? slugs.data[slug] ?? slug : slugs.error ? slug : "";
+  const st = useApi((s) => api.nextFight(id, s), [id], !!id);
+  const d = st.data;
+  useEffect(() => {
+    if (d) setPageMeta(`${d.fighter.name} Next Fight: Who Will ${d.fighter.name.split(" ").slice(-1)[0]} Fight Next? | MMA Predictor`,
+      d.booked ? `${d.fighter.name}'s next fight: vs. ${d.booked.opponent} at ${d.booked.event}.`
+        : `Who will ${d.fighter.name} fight next? ${d.model.label}'s most likely next opponents, with the chance of each and why.`);
+  }, [d]);
+  if ((st.loading || !id) && !d && !slugs.error) return <SkeletonCard height={400} />;
+  if (st.error?.type === "NotInSnapshot") return <NotFound />;
+  if (st.error || !d) return st.error ? <ErrorPanel error={st.error} onRetry={st.reload} /> : null;
+  const top = d.candidates[0];
+  return (
+    <>
+      <nav className="crumbs small"><Link to="/next-fight">Next fights</Link> › <span>{d.fighter.name}</span></nav>
+      <PageHeader title={`${d.fighter.name}: next fight prediction`}>
+        {d.booked
+          ? <>Booked: vs. <strong>{d.booked.opponent}</strong> at {d.booked.event_path ? <Link to={d.booked.event_path}>{d.booked.event}</Link> : d.booked.event}{d.booked.date ? ` (${date(d.booked.date)})` : ""}.</>
+          : top ? <>{d.model.label} rates <strong>{top.name}</strong> as the most likely next opponent ({pct(top.p, 1)}). A forecast until a bout is announced.</>
+            : "No prediction yet."}
+      </PageHeader>
+      {!d.booked && d.candidates.length > 0 && (
+        <div className="stack">
+          <Card title="Most likely next opponents" sub={`${d.model.label} · updated ${date(d.as_of)} · anyone else: ${pct(d.p_other, 0)}`} flush>
+            <div className="nf-list">
+              {d.candidates.map((c, i) => (
+                <div key={c.opponent_id} className="nf-row">
+                  <div className="nf-head">
+                    <span className="nf-rank tabular">#{i + 1}</span>
+                    <FighterLink id={c.opponent_id} name={c.name} />
+                    <span className="tiny muted">{[c.division, c.rank ? `#${c.rank}` : null, c.ufc_record].filter(Boolean).join(" · ")}</span>
+                    <span className="nf-p strong tabular">{pct(c.p, 1)}</span>
+                  </div>
+                  <div className="nf-bar"><span style={{ width: `${Math.min(100, (c.p / Math.max(d.candidates[0].p, 0.0001)) * 100)}%` }} /></div>
+                  {c.summary && <p className="small" style={{ margin: "6px 0 0" }}>{c.summary}</p>}
+                  {(c.factors_for?.length || c.factors_against?.length) ? (
+                    <ul className="nf-factors small">
+                      {(c.factors_for ?? []).map((f) => <li key={f.label} className="up">▲ <strong>{f.label}</strong>: {f.detail}</li>)}
+                      {(c.factors_against ?? []).map((f) => <li key={f.label} className="down">▼ <strong>{f.label}</strong>: {f.detail}</li>)}
+                    </ul>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </Card>
+          {d.evaluation && (
+            <p className="tiny muted" style={{ margin: 0 }}>
+              Tested on {d.evaluation.n.toLocaleString()} past fights {d.evaluation.horizon_days} days before the announcement: #1 pick right {pct(d.evaluation.top1, 0)},
+              top 3 {pct(d.evaluation.top3, 0)}, top 5 {pct(d.evaluation.top5, 0)}. {d.disclaimer}
+            </p>
+          )}
+        </div>
+      )}
+      <p className="small" style={{ marginTop: 16 }}>
+        <FighterLink id={d.fighter.fighter_id} name={`${d.fighter.name} stats & record`} /> · <Link to="/next-fight">Other fighters</Link>
+      </p>
+    </>
+  );
+}

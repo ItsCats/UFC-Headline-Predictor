@@ -232,6 +232,7 @@ export function FightPage() {
             <li><Link to={p.event.path}>All {p.event.short_name} predictions</Link></li>
             {b.fighter1.fighter_id && <li><Link to={`/fighters/${b.fighter1.fighter_id}`}>{b.fighter1.name} stats & record</Link></li>}
             {b.fighter2.fighter_id && <li><Link to={`/fighters/${b.fighter2.fighter_id}`}>{b.fighter2.name} stats & record</Link></li>}
+            {p.compare_path && <li><Link to={p.compare_path}>{b.fighter1.name} vs. {b.fighter2.name}: stats side by side</Link></li>}
             <li><Link to={sim}>Run this fight in the Fight Simulator</Link></li>
           </ul>
         </Card>

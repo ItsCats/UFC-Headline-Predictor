@@ -2837,3 +2837,55 @@ details.disclosure.card > summary {
   margin: 0 0 12px;
   align-items: center;
 }
+
+/* ---- next fight (MatchCast), comparisons ---- */
+.nf-list .nf-row {
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+}
+.nf-list .nf-row:first-child {
+  border-top: 0;
+}
+.nf-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.nf-rank {
+  color: var(--text-muted);
+  min-width: 26px;
+}
+.nf-p {
+  margin-left: auto;
+}
+.nf-bar {
+  height: 6px;
+  background: var(--surface-3);
+  margin-top: 6px;
+}
+.nf-bar span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.nf-factors {
+  margin: 6px 0 0;
+  padding-left: 0;
+  list-style: none;
+  line-height: 1.6;
+}
+.nf-factors .up,
+.up {
+  color: var(--up, #1b7f3b);
+}
+.nf-factors .down,
+.down {
+  color: var(--down, #b3261e);
+}
+.compare-table td.edge {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+tr.clickable {
+  cursor: pointer;
+}

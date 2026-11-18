@@ -14,6 +14,11 @@
  */
 import type { SimModel } from "../lib/simModel";
 import type {
+  ComparePage,
+  NextFightIndex,
+  NextFightPage,
+  RankingsDivision,
+  ScheduleEvent,
   PredictableFighter,
   TrustPanel,
   UpsetItem,
@@ -636,6 +641,18 @@ export const api = {
   /** Search-friendly event / fight pages (static site only: data/pages/...). */
   /** Fighter page names -> fighter ids (static site: data/fighters/slugs.json). */
   fighterSlugs: (signal?: AbortSignal) => loadStatic<Record<string, string>>("fighters/slugs.json", "The fighter list", signal),
+  schedule: (signal?: AbortSignal) => loadStatic<{ events: ScheduleEvent[] }>("pages/schedule.json", "The schedule", signal),
+  compareIndex: (signal?: AbortSignal) =>
+    loadStatic<{ comparisons: { slug: string; label: string; event: string; date: string }[] }>("pages/compare/index.json", "The comparisons", signal),
+  comparePage: (slug: string, signal?: AbortSignal) =>
+    loadStatic<ComparePage>(`pages/compare/${encodeURIComponent(slug)}.json`, "This comparison", signal),
+  rankingsIndex: (signal?: AbortSignal) =>
+    loadStatic<{ divisions: { division: string; slug: string; leader: string | null; notes: string[] }[] }>("pages/rankings/index.json", "The rankings", signal),
+  rankings: (slug: string, signal?: AbortSignal) =>
+    loadStatic<RankingsDivision>(`pages/rankings/${encodeURIComponent(slug)}.json`, "These rankings", signal),
+  nextFightIndex: (signal?: AbortSignal) => loadStatic<NextFightIndex>("nextfight/index.json", "The next-fight predictions", signal),
+  nextFight: (fighterId: string, signal?: AbortSignal) =>
+    loadStatic<NextFightPage>(`nextfight/${safeName(fighterId)}.json`, "This fighter's next-fight prediction", signal),
   trust: (signal?: AbortSignal) => loadStatic<TrustPanel>("track/trust.json", "The track record", signal),
   upsets: (signal?: AbortSignal) => loadStatic<{ upsets: UpsetItem[] }>("track/upsets.json", "The upsets list", signal),
   predictable: (signal?: AbortSignal) =>

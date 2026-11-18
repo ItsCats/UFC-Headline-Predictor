@@ -151,3 +151,24 @@ def test_dream_fight_pages(tmp_db, tmp_path):
         assert (out / "og" / "dream-fights" / "conor-mcgregor-2016-vs-max-holloway-2025.png").exists()
     sm = seo.dream_summary(fight)
     assert sm["winner_method"] == "KO/TKO" and sm["winner_round"] == 1
+
+
+def test_schedule_compare_rankings(tmp_db, tmp_path):
+    out = _site(tmp_path)
+    d = out / "data"
+    (d / "fighters").mkdir(parents=True, exist_ok=True)
+    roster = [{"fighter_id": f"f{i}", "name": f"Fighter {i}", "division": "Lightweight", "rank": (i if i < 10 else None),
+               "is_champion": i == 0, "elo": 1700 - 10 * i + (60 if i == 8 else 0), "ufc_record": "5-1-0",
+               "days_since_last_fight": 100, "roster_status": {"code": "active"}} for i in range(20)]
+    (d / "fighters" / "all.json").write_text(json.dumps({"fighters": roster}))
+    prof = {"summary": {"name": "X", "ufc_record": "1-0", "elo": 1500}, "bio": {"reach_in": 72}, "stats": {"slpm": 4.0}}
+    seo.build(out, [("oli", "Charles Oliveira", prof), ("lop", "Diego Lopes", {**prof, "bio": {"reach_in": 70}})])
+    assert "UFC 335" in (out / "ufc-schedule.html").read_text()
+    cmp_html = (out / "compare" / "charles-oliveira-vs-diego-lopes.html").read_text()
+    assert "Charles Oliveira vs. Diego Lopes: stats comparison" in cmp_html and "72 in" in cmp_html
+    fight = json.loads((d / "pages" / "fight" / "charles-oliveira-vs-diego-lopes-ufc-335.json").read_text())
+    assert fight["compare_path"] == "/compare/charles-oliveira-vs-diego-lopes"
+    rk = json.loads((d / "pages" / "rankings" / "lightweight.json").read_text())
+    assert rk["rows"][0]["elo_rank"] == 1 and len(rk["rows"]) == 15
+    assert any("underrated" in n for n in rk["notes"])   # Fighter 8: official #8, much higher by Elo
+    assert (out / "rankings.html").exists() and (out / "rankings" / "lightweight.html").exists()

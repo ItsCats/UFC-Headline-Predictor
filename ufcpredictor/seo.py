@@ -158,7 +158,8 @@ def safe_name(s: str) -> str:
 def nav_html() -> str:
     links = [("/", "Dashboard"), ("/predictions", "UFC Predictions"), ("/simulator", "Fight Simulator"), ("/dream-fights", "Dream Fights"),
              ("/champions", "Future Champions"), ("/fighters", "Fighters"), ("/insights", "Insights"),
-             ("/model", "Model Accuracy"), ("/upsets", "Upsets"), ("/about", "About")]
+             ("/ufc-schedule", "Schedule"), ("/rankings", "Rankings"), ("/next-fight", "Next Fights"), ("/model", "Model Accuracy"),
+             ("/upsets", "Upsets"), ("/about", "About")]
     return ('<nav class="pre-nav" aria-label="Site">' + " · ".join(f'<a href="{p}">{e(t)}</a>' for p, t in links) +
             "</nav>")
 
@@ -767,7 +768,10 @@ def home_page(events: list[dict], f: dict) -> Page:
             "each fighter's chances of becoming a UFC champion, and a fight simulator for any two fighters from any year. "
             f"{e(accuracy_sentence(f))}</p><h2>Upcoming UFC events</h2><ul>{items}</ul>"
             + fights_html(events) +
-            '<h2>Explore</h2><ul><li><a href="/simulator">UFC fight simulator - any two fighters, any year</a></li>'
+            '<h2>Explore</h2><ul><li><a href="/ufc-schedule">UFC schedule</a></li>'
+            '<li><a href="/next-fight">Who will they fight next? Next-fight predictions</a></li>'
+            '<li><a href="/rankings">UFC rankings by the numbers</a></li>'
+            '<li><a href="/simulator">UFC fight simulator - any two fighters, any year</a></li>'
             '<li><a href="/champions">Next UFC champions - title chances by division</a></li>'
             '<li><a href="/fighters">UFC fighter stats and records</a></li><li><a href="/insights">UFC statistics and charts</a></li>'
             '<li><a href="/model">How accurate are the predictions?</a></li></ul>')
@@ -1150,6 +1154,9 @@ def build(out: Path, profiled: list[tuple[str, str, dict]] | None = None) -> dic
         "past": [{"slug": p["slug"], "name": p["name"], "date": p["date"], "summary": p["summary"]} for p in past]})
     pages += [hub_page(events, past, f), home_page(events, f), model_page(f, data)]
     pages += track_pages(data)
+    from . import seo_extra   # schedule, head-to-head comparisons, Elo rankings, next-fight predictions
+
+    pages += seo_extra.build(data, events, {fid: prof for fid, _, prof in profiled or []})
     ch = champions_page(data)
     if ch:
         pages.append(ch)

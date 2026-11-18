@@ -15,6 +15,13 @@ const Predictor = page(() => import("./pages/Predictor"), "Predictor");
 const EventPage = page(() => import("./pages/EventPages"), "EventPage");
 const FightPage = page(() => import("./pages/EventPages"), "FightPage");
 const About = page(() => import("./pages/EventPages"), "About");
+const SchedulePage = page(() => import("./pages/MorePages"), "SchedulePage");
+const CompareHub = page(() => import("./pages/MorePages"), "CompareHub");
+const ComparePageView = page(() => import("./pages/MorePages"), "ComparePageView");
+const RankingsHub = page(() => import("./pages/MorePages"), "RankingsHub");
+const RankingsDivisionPage = page(() => import("./pages/MorePages"), "RankingsDivisionPage");
+const NextFightHub = page(() => import("./pages/MorePages"), "NextFightHub");
+const NextFightPageView = page(() => import("./pages/MorePages"), "NextFightPageView");
 const UpsetsPage = page(() => import("./pages/TrackPages"), "UpsetsPage");
 const PredictablePage = page(() => import("./pages/TrackPages"), "PredictablePage");
 const AllTimeEloPage = page(() => import("./pages/TrackPages"), "AllTimeEloPage");
@@ -54,6 +61,13 @@ export function App() {
             <Route path="/upsets" element={<UpsetsPage />} />
             <Route path="/predictable-fighters" element={<PredictablePage />} />
             <Route path="/rankings/all-time-elo" element={<AllTimeEloPage />} />
+            <Route path="/rankings" element={<RankingsHub />} />
+            <Route path="/rankings/:division" element={<RankingsDivisionPage />} />
+            <Route path="/ufc-schedule" element={<SchedulePage />} />
+            <Route path="/compare" element={<CompareHub />} />
+            <Route path="/compare/:slug" element={<ComparePageView />} />
+            <Route path="/next-fight" element={<NextFightHub />} />
+            <Route path="/next-fight/:slug" element={<NextFightPageView />} />
             <Route path="/dream-fights/:slug" element={<DreamFightPage />} />
             <Route path="/simulator" element={<Simulator />} />
             <Route path="/privacy" element={<PrivacyPolicy />} />

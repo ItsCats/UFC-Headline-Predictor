@@ -37,3 +37,6 @@ export const IconEmpty = (p: P) => (<Svg {...p}><rect x="3" y="4" width="18" hei
 export const IconGlobe = (p: P) => (<Svg {...p}><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.6 2.8 3.8 5.8 3.8 9s-1.2 6.2-3.8 9c-2.6-2.8-3.8-5.8-3.8-9S9.4 5.8 12 3z" /></Svg>);
 export const IconSwords = (p: P) => (<Svg {...p}><path d="M4 4l9 9M20 4l-9 9M4 4v4M4 4h4M20 4v4M20 4h-4M8.5 15.5l-3 3M15.5 15.5l3 3M6 20l-2-2M18 20l2-2" /></Svg>);
 export const IconCrown = (p: P) => (<Svg {...p}><path d="M3 8l4.5 4L12 5l4.5 7L21 8l-1.8 10H4.8L3 8z" /><path d="M5 21h14" /></Svg>);
+export const IconCalendar = (p: P) => (<Svg {...p}><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M3 10h18M8 3v4M16 3v4" /></Svg>);
+export const IconRank = (p: P) => (<Svg {...p}><path d="M4 20V14M10 20V9M16 20V4M2 20h20" /><path d="M14 4h4" /></Svg>);
+export const IconNext = (p: P) => (<Svg {...p}><circle cx="12" cy="12" r="9" /><path d="M10 8l4 4-4 4" /></Svg>);

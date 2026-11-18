@@ -570,6 +570,8 @@ export interface FightPage {
   slug: string; title: string; h1: string; intro: string; faq: FaqItem[]; description: string;
   event: { slug: string; name: string; short_name: string; date: string | null; location?: string | null; path: string };
   bout: BoutPick;
+  /** /compare/<slug> stats comparison (seo_extra.py). */
+  compare_path?: string;
 }
 export interface DreamSummary {
   winner: string; winner_year: number; p_win: number; p_a: number; winner_method: string; winner_round: number | null;
@@ -1117,4 +1119,31 @@ export interface SimIndexEntry {
   name: string;
   years: number[];
   division: string | null;
+}
+
+// ------------------------------------------------------------------------------------------------ schedule / compare / rankings / next fight
+export interface ScheduleEvent {
+  slug: string; name: string; date: string; location: string | null; main_event: string | null; n_fights: number;
+  start: { first_bout_utc: string | null; main_card_utc: string | null } | null; event_type?: string | null;
+}
+export interface CompareRow { label: string; a: string; b: string; edge: "a" | "b" | null }
+export interface ComparePage {
+  slug: string; path: string; a: { id: string; name: string; path: string }; b: { id: string; name: string; path: string };
+  rows: CompareRow[]; intro: string; edges: { a: number; b: number }; fight_path: string; event: string; event_path: string; date: string;
+}
+export interface RankingRow { elo_rank: number; fighter_id: string; name: string; path: string; elo: number; official: string; gap: number | null; record: string | null; streak: number }
+export interface RankingsDivision { division: string; slug: string; intro: string; notes: string[]; rows: RankingRow[]; n_fighters: number }
+export interface NextFightCandidate {
+  opponent_id: string; name: string; division?: string | null; rank?: number | null; ufc_record?: string | null; p: number; summary?: string;
+  factors_for?: { label: string; detail: string }[]; factors_against?: { label: string; detail: string }[];
+}
+export interface NextFightPage {
+  fighter: { fighter_id: string; name: string; division?: string | null; rank?: number | null; ufc_record?: string | null };
+  booked: { opponent: string; opponent_id: string | null; event: string; event_path: string | null; date: string | null } | null;
+  as_of: string; model: { name: string; label: string }; candidates: NextFightCandidate[]; p_other: number;
+  evaluation?: { top1: number; top3: number; top5: number; n: number; horizon_days: number } | null; disclaimer?: string;
+}
+export interface NextFightIndex {
+  model: { name: string; label: string }; as_of: string; evaluation?: NextFightPage["evaluation"];
+  fighters: { fighter_id: string; name: string; division: string | null; rank: number | null; booked: boolean; top: { opponent_id: string; name: string; p: number } | null }[];
 }
