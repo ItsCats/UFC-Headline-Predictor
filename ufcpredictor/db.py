@@ -200,6 +200,53 @@ CREATE TABLE IF NOT EXISTS pageviews_fetch (
     fetched_at TEXT,
     status TEXT                     -- ok | missing | error
 );
+-- Wikidata profiles (sources/wikidata.py): item, birthplace, residence, citizenship, other-language articles, and
+-- the monthly pageviews of those articles (English views stay in ``pageviews``; ``fighter_pageviews`` unions both).
+CREATE TABLE IF NOT EXISTS wikidata_fighters (
+    fighter_id TEXT PRIMARY KEY,
+    qid TEXT,                        -- NULL = no item matched (skipped, never guessed)
+    enwiki_title TEXT,
+    matched_via TEXT,                -- enwiki article | exact name | not matched
+    birth_place_qid TEXT,
+    residence_qids TEXT,             -- JSON list
+    citizenship_qids TEXT,           -- JSON list
+    sport_country_qid TEXT,          -- P1532 country for sport
+    n_wikipedias INTEGER,
+    checked_at TEXT
+);
+CREATE TABLE IF NOT EXISTS wiki_sitelinks (
+    fighter_id TEXT NOT NULL,
+    lang TEXT NOT NULL,              -- Wikipedia language code (en, pt, es, ...)
+    title TEXT NOT NULL,
+    qid TEXT,
+    PRIMARY KEY (fighter_id, lang)
+);
+CREATE TABLE IF NOT EXISTS wikidata_places (
+    qid TEXT PRIMARY KEY, label TEXT, country_qid TEXT, country TEXT
+);
+CREATE TABLE IF NOT EXISTS wikidata_countries (
+    qid TEXT PRIMARY KEY, label TEXT, name TEXT          -- name = project spelling (normalize.canonical_country)
+);
+CREATE TABLE IF NOT EXISTS wiki_pageviews (
+    project TEXT NOT NULL,           -- e.g. pt.wikipedia
+    title TEXT NOT NULL,
+    month TEXT NOT NULL,             -- YYYY-MM
+    views INTEGER NOT NULL,
+    PRIMARY KEY (project, title, month)
+);
+CREATE TABLE IF NOT EXISTS wiki_pageviews_fetch (
+    project TEXT NOT NULL, title TEXT NOT NULL,
+    fetched_through TEXT, fetched_at TEXT,
+    status TEXT,                     -- ok | missing | error
+    PRIMARY KEY (project, title)
+);
+-- Monthly views per fighter and language (en from pageviews via wiki_titles, the others via wiki_sitelinks).
+CREATE VIEW IF NOT EXISTS fighter_pageviews AS
+    SELECT w.fighter_id, 'en' AS lang, p.month, p.views FROM wiki_titles w JOIN pageviews p ON p.wiki_title = w.wiki_title
+    UNION ALL
+    SELECT s.fighter_id, s.lang, v.month, v.views FROM wiki_sitelinks s
+      JOIN wiki_pageviews v ON v.project = s.lang || '.wikipedia' AND v.title = s.title
+     WHERE s.lang != 'en';
 
 -- Nationality evidence from several sources (resolved into fighters.nationality).
 CREATE TABLE IF NOT EXISTS nationality_evidence (
@@ -300,6 +347,25 @@ CREATE TABLE IF NOT EXISTS bout_changes (
     source TEXT,
     sentence TEXT,
     PRIMARY KEY (event_id, fighter_id)
+);
+-- Booking notes of the eve-of-event article revision (ufcpredictor/booking_notes.py): pairings booked for the event
+-- that fell through, and bouts billed as title eliminators. visible_from = date of the latest cited report (<= event).
+CREATE TABLE IF NOT EXISTS bout_cancellations (
+    event_id TEXT NOT NULL, event_date TEXT,
+    fighter1_id TEXT NOT NULL, fighter2_id TEXT NOT NULL,     -- sorted
+    visible_from TEXT, report_date TEXT, was_main INTEGER, sentence TEXT,
+    PRIMARY KEY (event_id, fighter1_id, fighter2_id)
+);
+CREATE TABLE IF NOT EXISTS bout_billing (
+    event_id TEXT NOT NULL, event_date TEXT, bout_id TEXT,
+    fighter1_id TEXT NOT NULL, fighter2_id TEXT NOT NULL,
+    kind TEXT NOT NULL,              -- eliminator
+    sentence TEXT,
+    PRIMARY KEY (event_id, fighter1_id, fighter2_id, kind)
+);
+CREATE TABLE IF NOT EXISTS event_eve_state (
+    event_id TEXT PRIMARY KEY, title TEXT, revid INTEGER, rev_timestamp TEXT, parser_version TEXT, checked_at TEXT,
+    n_cancelled INTEGER, n_billing INTEGER
 );
 CREATE TABLE IF NOT EXISTS fight_week_state (
     title TEXT PRIMARY KEY,          -- Wikipedia article

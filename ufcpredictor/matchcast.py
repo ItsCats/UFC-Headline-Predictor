@@ -96,6 +96,12 @@ FEATURES = [
     "same_nationality", "same_region", "home_event_both", "x_home_event",
     # popularity
     "f_pv", "x_pv", "pv_gap",
+    # MatchCast 1.5 candidates (see NEW_FEATURE_GROUPS): all-language pageviews, cancelled pairings, title
+    # eliminators, Wikidata regional ties to upcoming cards
+    "f_pv_all", "x_pv_all", "pv_all_gap",
+    "cancel_before", "cancel_days_since", "cancel_main",
+    "f_won_elim", "x_won_elim", "elim_title_pair",
+    "x_tie_upcoming", "both_tie_upcoming",
     # common opponents
     "common_recent_opps", "x_beat_f_conqueror", "x_lost_to_f_victim", "x_last_opp_common",
     # prospect vs veteran
@@ -104,6 +110,13 @@ FEATURES = [
     # division
     "same_division", "x_heavier", "x_lighter",
 ]
+
+NEW_FEATURE_GROUPS = {
+    "intl_popularity": ["f_pv_all", "x_pv_all", "pv_all_gap"],
+    "cancelled_pairing": ["cancel_before", "cancel_days_since", "cancel_main"],
+    "title_eliminator": ["f_won_elim", "x_won_elim", "elim_title_pair"],
+    "regional_ties": ["x_tie_upcoming", "both_tie_upcoming"],
+}
 
 DISCLAIMER = ("MatchCast estimates who each fighter is most likely to face next from rankings, ratings, form, "
               "activity, history and news notes. The UFC books fights for many reasons it does not publish "
@@ -366,6 +379,20 @@ class MatchCastData:
         st = self.ratings.state.get(f)
         return float(st["r"]) if st else math.nan
 
+    def upcoming_ties(self, ff: pd.DataFrame, cutoff: str, up: set[str]) -> list[set[str] | None]:
+        """Per frame row: the upcoming event countries (``up``) the fighter has a regional tie to; None = unknown."""
+        ctx = self.ctx
+        geo, ipop = getattr(ctx, "geo", None), getattr(ctx, "ipop", None)
+        if geo is None or ipop is None or not up:
+            return [set() if up else None for _ in range(len(ff))] if geo is not None else [None] * len(ff)
+        nat = ff["nationality"].to_numpy(dtype=object)
+        out: list[set[str] | None] = []
+        for f, na in zip(ff.index, nat):
+            art = ipop.article_existed(f, cutoff)
+            ties = {c for c in up if geo.ties(f, c, na if isinstance(na, str) else None, art)[1] == 1.0}
+            out.append(ties)
+        return out
+
     def upcoming_countries(self, cutoff: str) -> set[str]:
         lo = (date.fromisoformat(cutoff) + timedelta(days=HOME_WINDOW[0])).isoformat()
         hi = (date.fromisoformat(cutoff) + timedelta(days=HOME_WINDOW[1])).isoformat()
@@ -522,6 +549,19 @@ def pair_features(data: MatchCastData, ff: pd.DataFrame, fa: np.ndarray, xa: np.
     pv = _col(ff, "pv_3m")
     P["f_pv"], P["x_pv"] = pv[fa], pv[xa]
     P["pv_gap"] = np.abs(pv[fa] - pv[xa])
+    pva = _col(ff, "pv_all_3m") if "pv_all_3m" in ff.columns else np.full(len(ff), np.nan)
+    P["f_pv_all"], P["x_pv_all"] = pva[fa], pva[xa]
+    P["pv_all_gap"] = np.abs(pva[fa] - pva[xa])
+    we = _col(ff, "won_eliminator") if "won_eliminator" in ff.columns else np.full(len(ff), np.nan)
+    P["f_won_elim"], P["x_won_elim"] = we[fa], we[xa]
+    P["elim_title_pair"] = np.where(np.isnan(we[fa]) & np.isnan(we[xa]), np.nan,
+                                    ((np.nan_to_num(we[fa]) > 0) & champ[xa] & same_div) |
+                                    ((np.nan_to_num(we[xa]) > 0) & champ[fa] & same_div)).astype(float)
+    # regional ties (birthplace / residence / citizenship / nationality affinity) to cards held 0-45 days ahead
+    tie_sets = data.upcoming_ties(ff, cutoff, up)
+    P["x_tie_upcoming"] = np.array([float(bool(tie_sets[j])) if tie_sets[j] is not None else np.nan for j in xa])
+    P["both_tie_upcoming"] = np.array([float(bool(tie_sets[i] & tie_sets[j])) if tie_sets[i] is not None and
+                                       tie_sets[j] is not None else np.nan for i, j in zip(fa, xa)])
     nfi, ten, age = _col(ff, "n_fights"), _col(ff, "tenure_years"), _col(ff, "age")
     P["f_n_fights"], P["x_n_fights"] = nfi[fa], nfi[xa]
     P["n_fights_gap"] = np.abs(nfi[fa] - nfi[xa])
@@ -541,6 +581,11 @@ def pair_features(data: MatchCastData, ff: pd.DataFrame, fa: np.ndarray, xa: np.
         P[c] = np.zeros(n)
     P["days_since_meeting"] = np.full(n, np.nan)
     P["nf_days_since_listed"] = np.full(n, np.nan)
+    notes = getattr(data.ctx, "notes", None)
+    known_notes = notes is not None and notes.known(cutoff)
+    P["cancel_before"] = np.zeros(n) if known_notes else np.full(n, np.nan)
+    P["cancel_main"] = np.zeros(n) if known_notes else np.full(n, np.nan)
+    P["cancel_days_since"] = np.full(n, np.nan)
     ids = ff.index.to_numpy(dtype=object)
     tcut = pd.Timestamp(cutoff)
     # inverted index of the candidates' last-3 opponents: opponent -> [(candidate row, result, recency)]
@@ -579,6 +624,17 @@ def pair_features(data: MatchCastData, ff: pd.DataFrame, fa: np.ndarray, xa: np.
             if first is not None:
                 P["nf_listed_before"][j] = 1.0
                 P["nf_days_since_listed"][j] = (tcut - pd.Timestamp(first)).days
+        if known_notes:
+            for o in notes.by_fighter.get(f, ()):
+                j = row_of.get(_pos_of(ff, o))
+                if j is None:
+                    continue
+                ms = [m[0] for m in data.meetings.get(frozenset((f, o)), []) if m[0] < cutoff]
+                cd, cm = notes.cancelled(f, o, cutoff, since=max(ms) if ms else None)
+                if not math.isnan(cd):
+                    P["cancel_before"][j] = 1.0
+                    P["cancel_days_since"][j] = cd
+                    P["cancel_main"][j] = cm
         for _, o, rf_ in data.recent(f, cutoff, 3):
             for j_row, rx_, k in inv.get(o, ()):
                 j = row_of.get(j_row)

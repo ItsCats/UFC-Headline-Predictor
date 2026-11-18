@@ -113,7 +113,12 @@ def fingerprint(cfg: ModelConfig) -> str:
                 "SELECT COUNT(*) FROM nationality_evidence", "SELECT COUNT(*), SUM(revid IS NOT NULL), SUM(main_f1 IS NOT NULL), SUM(length(card_ids)), "
                 "SUM(length(mentioned_ids)) FROM event_article_state",
                 "SELECT COUNT(*), SUM(ok) FROM roster_snapshots",
-                "SELECT COUNT(*), COUNT(setback_date) FROM roster_history", "SELECT COUNT(*) FROM wiki_titles"):
+                "SELECT COUNT(*), COUNT(setback_date) FROM roster_history", "SELECT COUNT(*) FROM wiki_titles",
+                # multi-language pageviews, Wikidata profiles, booking notes (CardCast 6.0 inputs)
+                "SELECT COUNT(*), SUM(status IN ('ok','missing')) FROM wiki_pageviews_fetch",
+                "SELECT COUNT(*) FROM wiki_pageviews", "SELECT COUNT(*), COUNT(qid) FROM wikidata_fighters",
+                "SELECT COUNT(*), COUNT(country) FROM wikidata_places",
+                "SELECT (SELECT COUNT(*) FROM bout_cancellations), (SELECT COUNT(*) FROM bout_billing)"):
         with db.reader() as conn:
             parts.append(str(tuple(conn.execute(sql).fetchone())))
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:16]

@@ -75,8 +75,9 @@ def test_features_are_point_in_time(world):
     data2 = M.MatchCastData()
     cut = M.build_sets(data2, cutoff, anchors, set())
     assert list(full.anchor) == list(cut.anchor) and list(full.cand) == list(cut.cand)
-    # the home-event features read the schedule of the next 45 days (public at the cutoff; the truncation deletes it)
-    cols = [c for c in M.FEATURES if c not in ("home_event_both", "x_home_event")]
+    # the home-event / regional-tie features read the schedule of the next 45 days (public at the cutoff; the
+    # truncation deletes it)
+    cols = [c for c in M.FEATURES if c not in ("home_event_both", "x_home_event", "x_tie_upcoming", "both_tie_upcoming")]
     a = full.X[cols].to_numpy(dtype=float)
     b = cut.X[cols].to_numpy(dtype=float)
     assert np.allclose(np.nan_to_num(a, nan=-999), np.nan_to_num(b, nan=-999))

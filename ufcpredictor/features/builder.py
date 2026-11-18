@@ -25,6 +25,7 @@ from .. import db
 from ..config import ModelConfig, get_settings
 from ..ingest.normalize import DIVISION_INDEX, DIVISIONS, WOMEN_DIVISIONS, country_region
 from .context import ChampionTimeline, Popularity, RankingsHistory, nationalities
+from .wiki_signals import HOST_LANGS, GeoTies, IntlPopularity
 from .elo import win_probability
 from .history import FighterHistory
 
@@ -48,6 +49,18 @@ FIGHTER_FEATURES = [
     "last_win_vs_ranked", "last_win_vs_top5", "last_main_win", "art_mentioned", "art_on_card",
     "roster_off", "recent_setback", "nf_listed_this", "nf_listed_other",
 ]
+
+# Fighter-frame columns added for CardCast 6.0 candidates (multi-language pageviews, Wikidata regional ties, title-
+# eliminator wins). They are matchup inputs only - not given to the stage-A retrieval model - so an ablation of their
+# matchup columns compares models on identical candidate sets.
+WIKI_FIGHTER_FEATURES = ["pv_all_3m", "pv_intl_3m", "pv_local_3m", "wd_host_tie", "affinity_tie", "won_eliminator"]
+WIKI_PAIR_GROUPS = {
+    "intl_popularity": ["pv_all_3m_max", "pv_all_3m_min", "pv_intl_3m_max", "pv_intl_3m_min", "pv_local_3m_max",
+                        "pv_local_3m_min"],
+    "regional_ties": ["wd_host_tie_count", "affinity_tie_count", "affinity_x_nonus"],
+    "cancelled_pairing": ["pair_cancelled", "pair_cancelled_main", "pair_cancel_days"],
+    "title_eliminator": ["won_eliminator_count", "eliminator_x_title"],
+}
 
 PAIR_SYMMETRIC = [
     "elo", "rank_eff", "main_events", "numbered_mains", "fn_mains", "title_fights", "title_wins", "win_streak",
@@ -113,6 +126,11 @@ class FeatureContext:
         self.champs = ChampionTimeline(self.history.bouts)
         self.ranks = RankingsHistory()
         self.pop = Popularity()
+        self.ipop = IntlPopularity()       # all-language pageviews (sources/wikidata.py)
+        self.geo = GeoTies()               # Wikidata birthplace / residence / citizenship countries
+        from ..booking_notes import BookingNotes
+
+        self.notes = BookingNotes()        # cancelled pairings, title-eliminator billing (eve-of-event articles)
         self.nat = nationalities()
         fr = db.query("SELECT fighter_id, name, dob FROM fighters")
         self.dob = {r["fighter_id"]: r["dob"] for r in fr if r["dob"]}
@@ -324,6 +342,17 @@ class FeatureContext:
         f["pv_3m"] = [p[0] for p in pv]
         f["pv_12m_max"] = [p[1] for p in pv]
         f["pv_trend"] = [p[2] for p in pv]
+        # all-language popularity, Wikidata regional ties, eliminator wins (not stage-A inputs: see WIKI_FIGHTER_FEATURES)
+        langs = HOST_LANGS.get(event.country or "", ())
+        ip = [self.ipop.features(x, cutoff, last_bout_date=d, host_langs=langs) for x, d in zip(pool, st["date"])]
+        f["pv_all_3m"] = [p[0] for p in ip]
+        f["pv_intl_3m"] = [p[1] for p in ip]
+        f["pv_local_3m"] = [p[2] for p in ip]
+        art = [self.ipop.article_existed(x, cutoff) for x in pool]
+        ties = [self.geo.ties(x, event.country, self.nat.get(x), a) for x, a in zip(pool, art)]
+        f["wd_host_tie"] = [t[0] for t in ties]
+        f["affinity_tie"] = [t[1] for t in ties]
+        f["won_eliminator"] = [self.notes.won_eliminator(x, b, cutoff) for x, b in zip(pool, st["bout_id"])]
         # host country. An UNKNOWN nationality counts as "not from the host country" (0), never NaN: which fighters
         # have a stored nationality depends on later data (ESPN athlete flags of later cards, later rankings, Sherdog
         # lookups of currently active fighters), so a missing-value signal would leak future careers into the
@@ -501,11 +530,33 @@ class FeatureContext:
         P["any_next_fight_listed"] = np.fmax(A["rank_next_fight_listed"].to_numpy(dtype=float), B["rank_next_fight_listed"].to_numpy(dtype=float))
         P["any_womens"] = np.fmax(A["is_womens"].to_numpy(dtype=float), B["is_womens"].to_numpy(dtype=float))
         P.update(next_fight_pair_features(ff, A, B))
-        # rematch features
+        # all-language popularity, regional ties, title-eliminator winners (WIKI_PAIR_FEATURES)
+        for c in ("pv_all_3m", "pv_intl_3m", "pv_local_3m"):
+            x, y = A[c].to_numpy(dtype=float), B[c].to_numpy(dtype=float)
+            P[f"{c}_max"] = np.fmax(x, y)
+            P[f"{c}_min"] = np.fmin(x, y)
+        for c in ("wd_host_tie", "affinity_tie", "won_eliminator"):
+            xa, xb = A[c].to_numpy(dtype=float), B[c].to_numpy(dtype=float)
+            P[f"{c}_count"] = np.where(np.isnan(xa) & np.isnan(xb), np.nan, np.nansum(np.vstack([xa, xb]), axis=0))
+        P["eliminator_x_title"] = np.nan_to_num(P["won_eliminator_count"], nan=0.0) * P["is_title_fight"]
+        P["affinity_x_nonus"] = np.nan_to_num(P["affinity_tie_count"], nan=0.0) * float(
+            bool(event.country) and event.country != "United States")
+        # rematch features (+ pairings booked before that fell through: booking_notes)
         n_meet, days_meet, inconcl, meet_title = [], [], [], []
+        canc, canc_main, canc_days = [], [], []
+        known_notes = self.notes.known(cutoff)
         tcut = pd.Timestamp(cutoff)
         for fa, fb_ in zip(P["fighter1_id"], P["fighter2_id"]):
             ms = [m for m in self.meetings.get(frozenset((fa, fb_)), []) if m[0] < cutoff]
+            if known_notes:
+                cd, cm = self.notes.cancelled(fa, fb_, cutoff, since=max(ms)[0] if ms else None)
+                canc.append(0.0 if math.isnan(cd) else 1.0)
+                canc_main.append(cm)
+                canc_days.append(cd)
+            else:
+                canc.append(np.nan)
+                canc_main.append(np.nan)
+                canc_days.append(np.nan)
             n_meet.append(float(len(ms)))
             if ms:
                 last = max(ms)
@@ -516,6 +567,9 @@ class FeatureContext:
                 days_meet.append(np.nan)
                 inconcl.append(0.0)
                 meet_title.append(0.0)
+        P["pair_cancelled"] = np.array(canc, dtype=float)
+        P["pair_cancelled_main"] = np.array(canc_main, dtype=float)
+        P["pair_cancel_days"] = np.array(canc_days, dtype=float)
         P["prior_meetings"] = np.array(n_meet, dtype=float)
         P["days_since_meeting"] = np.array(days_meet, dtype=float)
         P["last_meeting_inconclusive"] = np.array(inconcl, dtype=float)

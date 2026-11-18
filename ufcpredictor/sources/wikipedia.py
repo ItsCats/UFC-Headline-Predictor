@@ -126,7 +126,11 @@ class WikipediaClient:
         self.auth = _auth_headers()
         self.http = http or HttpClient(INFO.name, min_interval=1.0, respect_robots=False)
         # stay under the per-hour limit: ~4,800/h with a token, ~480/h without
-        self.pageviews_http = pageviews_http or HttpClient("wikimedia_pageviews", min_interval=0.75 if self.auth else 7.5)
+        # 429s are handled by the polite fetcher (wait Retry-After, widen the spacing), not by blind retries
+        self.pageviews_http = pageviews_http or HttpClient("wikimedia_pageviews", min_interval=0.75 if self.auth else 7.5,
+                                                           max_retries=0)
+        self.pageviews_deadline: float | None = None     # monotonic time budget of a pageviews backfill
+        self._pv = None
         self.last_index_truncated = False
 
     # ------------------------------------------------------------------ core
@@ -341,24 +345,12 @@ class WikipediaClient:
         if not (title or "").strip():
             log.debug("wikipedia: pageviews requested for an empty title -> None")
             return None
-        if sm < PAGEVIEWS_FIRST_MONTH:
-            sm = PAGEVIEWS_FIRST_MONTH
-        if em < sm:
-            return []
-        enc = quote(title.strip().replace(" ", "_"), safe="")
-        url = PAGEVIEWS_URL.format(title=enc, start=sm.replace("-", "") + "0100", end=em.replace("-", "") + "0100")
-        today = date.today()
-        last_complete = (today.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
-        # complete months older than the last one are final; otherwise re-check daily
-        ttl = FOREVER if em < last_complete else 24 * 3600
-        res = self.pageviews_http.get(url, headers=self.auth or None, cache_ttl=ttl, accept_status=(200, 404))
-        if res.status == 404:
-            return None
-        try:
-            data = res.json()
-        except ValueError as exc:
-            raise ParseError(f"Invalid pageviews JSON for '{title}': {exc}", component=INFO.name) from exc
-        return P.parse_pageviews_json(data)
+        from .wikidata import PoliteFetcher
+
+        if self._pv is None:
+            self._pv = PoliteFetcher(self.pageviews_http, auth=self.auth)
+        self._pv.deadline = self.pageviews_deadline
+        return self._pv.monthly("en.wikipedia", title, sm, em)
 
     def close(self) -> None:
         self.http.close()
