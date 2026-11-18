@@ -57,7 +57,7 @@ def schedule(events: list[dict], data: Path) -> list[Page]:
             f"<tbody>{''.join(rows)}</tbody></table><h2>Add the UFC schedule to your calendar</h2><p>Subscribe once and every "
             "upcoming UFC event, with start times and the model's main-event pick, appears in your calendar and updates "
             "on its own: <a href=\"/calendar/ufc-schedule.ics\">UFC schedule calendar (.ics)</a>.</p>"
-            "<p><a href=\"/predictions\">All UFC predictions</a></p>")
+            "<p><a href=\"/predictions\">All UFC predictions</a> · <a href=\"/ufc-results\">Latest UFC results</a></p>")
     return [Page("/ufc-schedule", f"UFC Schedule {yr}: Upcoming Events, Dates & Start Times | {SITE}",
                  f"UFC schedule {yr}: every upcoming UFC event with date, location, main event and start time, plus "
                  "predictions for every fight.", wrap(body), [breadcrumbs(("UFC schedule", "/ufc-schedule"))])]

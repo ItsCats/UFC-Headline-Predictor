@@ -476,7 +476,7 @@ function MatchupTable({ r }: { r: PredictionResult }) {
     );
   }
   return (
-    <div className="mu-list" role="list" aria-label="Ranked candidate main-event matchups">
+    <div className="mu-list" role="group" aria-label="Ranked candidate main-event matchups">
       <div className="mu-row mu-head" aria-hidden="true">
         <span className="mu-rank">#</span>
         <span className="mu-names">Matchup</span>

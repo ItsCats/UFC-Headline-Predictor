@@ -172,3 +172,23 @@ def test_schedule_compare_rankings(tmp_db, tmp_path):
     assert rk["rows"][0]["elo_rank"] == 1 and len(rk["rows"]) == 15
     assert any("underrated" in n for n in rk["notes"])   # Fighter 8: official #8, much higher by Elo
     assert (out / "rankings.html").exists() and (out / "rankings" / "lightweight.html").exists()
+
+
+def test_finish_phrase_for_recaps():
+    from ufcpredictor.seo import finish_phrase
+
+    assert finish_phrase("KO/TKO", "Punches", 2, 194) == "by KO/TKO (punches) in round 2 (3:14)"
+    assert finish_phrase("SUB", "Rear Naked Choke", 1, 65) == "by submission (rear naked choke) in round 1 (1:05)"
+    assert finish_phrase("DEC_U", "Smith 29-28 x3", 3, 300) == "by unanimous decision"
+    assert finish_phrase("Decision", None, 3, None) == "by decision"
+    assert finish_phrase(None, None, None, None) == ""
+
+
+def test_strike_detail_cleanup():
+    from ufcpredictor.seo import finish_phrase, strike_detail
+
+    assert strike_detail("Kick to Head At DistanceWheel Kick") == "Wheel Kick"
+    assert strike_detail("Punch to Head At Distance") == "punch to the head"
+    assert strike_detail("Elbows to Head On Ground") == "elbow to the head on the ground"
+    assert strike_detail("Rear Naked Choke") == "Rear Naked Choke"
+    assert finish_phrase("KO/TKO", "Kick to Head At DistanceWheel Kick", 3, 174) == "by KO/TKO (wheel kick) in round 3 (2:54)"

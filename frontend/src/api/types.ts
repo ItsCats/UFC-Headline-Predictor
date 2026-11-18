@@ -536,6 +536,11 @@ export interface EventPageResult {
   fight: string; main: boolean; pick: string; p_win: number; method: string; round: number | null;
   actual_winner: string | null; actual_method: string | null; actual_round: number | null; outcome: string;
   method_hit: boolean | null; fighter1_id: string; fighter2_id: string;
+  winner_id?: string | null; loser?: string | null; result_text?: string | null; weight_class?: string | null; title?: boolean;
+}
+export interface ResultsHubEvent {
+  slug: string; path: string; name: string; date: string; location: string | null; headline: string | null;
+  summary: { scored: number; winner_hits: number; method_hits: number };
 }
 export interface PickChange { fight: string; first_pick: string; first_p: number; first_at: string; last_pick: string; last_p: number; last_at: string }
 export interface PicksLock { locked_at: string; sha256: string; n: number }
@@ -559,6 +564,7 @@ export interface EventPage {
   date: string | null; location?: string | null; event_id?: string; title: string; h1: string; intro: string; faq: FaqItem[];
   fights?: EventPageFight[]; others?: { slug: string; name: string; date: string | null }[];
   results?: EventPageResult[]; summary?: { scored: number; winner_hits: number; method_hits: number };
+  headline?: string | null; upsets?: { text: string; fight: string }[]; next?: { name: string; path: string }[];
   pick_changes?: PickChange[]; lock?: PicksLock | null; facts?: string[];
   start?: { first_bout_utc: string | null; main_card_utc: string | null; main_event_utc: string | null } | null;
   disagreements?: { fight: string; model_pick: string; p_win: number; favourite: string }[];

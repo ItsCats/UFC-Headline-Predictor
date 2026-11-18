@@ -16,6 +16,7 @@ const EventPage = page(() => import("./pages/EventPages"), "EventPage");
 const FightPage = page(() => import("./pages/EventPages"), "FightPage");
 const About = page(() => import("./pages/EventPages"), "About");
 const SchedulePage = page(() => import("./pages/MorePages"), "SchedulePage");
+const ResultsHub = page(() => import("./pages/MorePages"), "ResultsHub");
 const CompareHub = page(() => import("./pages/MorePages"), "CompareHub");
 const ComparePageView = page(() => import("./pages/MorePages"), "ComparePageView");
 const RankingsHub = page(() => import("./pages/MorePages"), "RankingsHub");
@@ -64,6 +65,7 @@ export function App() {
             <Route path="/rankings" element={<RankingsHub />} />
             <Route path="/rankings/:division" element={<RankingsDivisionPage />} />
             <Route path="/ufc-schedule" element={<SchedulePage />} />
+            <Route path="/ufc-results" element={<ResultsHub />} />
             <Route path="/compare" element={<CompareHub />} />
             <Route path="/compare/:slug" element={<ComparePageView />} />
             <Route path="/next-fight" element={<NextFightHub />} />

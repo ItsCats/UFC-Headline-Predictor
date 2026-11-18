@@ -22,7 +22,7 @@ import json
 import os
 import re
 import unicodedata
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -467,8 +467,54 @@ METHOD_NAMES = {"DEC_U": "Unanimous decision", "DEC_S": "Split decision", "DEC_M
                 "KO/TKO": "KO/TKO", "Decision": "Decision", "Submission": "Submission"}
 
 
+def _result_bout(r: dict) -> dict | None:
+    """The bouts-table row (with its event's location) behind a logged pick, once UFCStats has the result."""
+    d = date.fromisoformat(r["event_date"])
+    rows = db.query("""SELECT b.*, e.location_raw FROM bouts b JOIN events e USING(event_id) WHERE e.date BETWEEN ? AND ?
+                       AND ((b.fighter1_id=? AND b.fighter2_id=?) OR (b.fighter1_id=? AND b.fighter2_id=?))""",
+                    ((d - timedelta(days=2)).isoformat(), (d + timedelta(days=2)).isoformat(),
+                     r["fighter1_id"], r["fighter2_id"], r["fighter2_id"], r["fighter1_id"]))
+    return rows[0] if rows else None
+
+
+_STRIKE = re.compile(r"^(Punch|Kick|Knee|Elbow)e?s? to (Head|Body|Leg) (?:At|From|On|In) (Distance|Clinch|Ground)\s*(.*)$", re.I)
+
+
+def strike_detail(d: str) -> str:
+    """UFCStats' 'Kick to Head At DistanceWheel Kick' / 'Punch to Head On Ground' -> 'wheel kick' / 'punch to the
+    head on the ground'; other details (submission names) pass through."""
+    m = _STRIKE.match(d)
+    if not m:
+        return d
+    kind, target, pos, tech = m.groups()
+    if tech.strip():
+        return tech.strip()
+    return f"{kind.lower()} to the {target.lower()}" + (" on the ground" if pos.lower() == "ground" else "")
+
+
+def finish_phrase(method: str | None, detail: str | None, rnd: int | None, time_sec: int | None) -> str:
+    """'by KO/TKO (punches) in round 2 (3:14)' / 'by unanimous decision'."""
+    m = METHOD_NAMES.get(method or "", method or "")
+    if not m:
+        return ""
+    det = strike_detail((detail or "").strip().rstrip("."))
+    det = det if det and len(det) <= 40 and not re.search(r"\d", det) and "decision" not in m.lower() else ""
+    out = f"by {m.lower() if m != 'KO/TKO' else m}" + (f" ({det.lower()})" if det else "")
+    if rnd and "decision" not in m.lower():
+        out += f" in round {rnd}" + (f" ({time_sec // 60}:{time_sec % 60:02d})" if time_sec else "")
+    return out
+
+
+def next_fight_link(fid: str | None, data: Path) -> str | None:
+    """The fighter's MatchCast page, when one is exported."""
+    if fid and (data / "nextfight" / f"{safe_name(fid)}.json").exists():
+        return "/next-fight/" + fighter_path(fid).rsplit("/", 1)[-1]
+    return None
+
+
 def past_event_pages(data: Path, f: dict, upcoming_slugs: set[str]) -> tuple[list[Page], list[dict]]:
-    """Predictions-vs-results scorecards for events that have happened (from the pick log)."""
+    """Results recaps for events that have happened: every winner (method, round, time), the main-event result up
+    front, the model's picks against the results (from the pick log), upsets and who the winners may fight next."""
     rows = db.query("""SELECT * FROM pick_log WHERE kind='last' AND event_date < ? ORDER BY event_date DESC, is_main_event DESC""",
                     (date.today().isoformat(),))
     by_ev: dict[str, list[dict]] = {}
@@ -490,14 +536,14 @@ def past_event_pages(data: Path, f: dict, upcoming_slugs: set[str]) -> tuple[lis
         extras = T.event_extras(eid, name, d, past=True)
         vf = extras.get("vs_favourites") or {}
         if scored:
-            intro = (f"{name} took place on {nice_date(d)}. The model's last picks before fight night got {hits} of "
-                     f"{len(scored)} winners right ({pct(hits / len(scored))}) and {mhits} winner-and-method calls"
-                     + (f"; betting favourites won {vf['favourites']} of the {vf['n']} fights that had one (model "
-                        f"{vf['model']} of {vf['n']})" if vf.get("n") else "")
-                     + ". Draws, no contests and cancelled bouts are left out.")
+            record = (f"The model's last picks before fight night got {hits} of {len(scored)} winners right "
+                      f"({pct(hits / len(scored))}) and {mhits} winner-and-method calls"
+                      + (f"; betting favourites won {vf['favourites']} of the {vf['n']} fights that had one (model "
+                         f"{vf['model']} of {vf['n']})" if vf.get("n") else "")
+                      + ". Draws, no contests and cancelled bouts are left out.")
         else:
-            intro = (f"{name} took place on {nice_date(d)}. Results are scored automatically once they are published - "
-                     f"below are the model's final picks made before fight night.")
+            record = ("Results are scored automatically once they are published - below are the model's final picks "
+                      "made before fight night.")
         res_rows, table = [], []
         id_names = {x["fighter_id"]: x["name"] for x in db.query(
             "SELECT fighter_id, name FROM fighters WHERE fighter_id IN (%s)" % ",".join("?" * (2 * len(rs))),
@@ -514,22 +560,66 @@ def past_event_pages(data: Path, f: dict, upcoming_slugs: set[str]) -> tuple[lis
                        if r["status"] == "no_contest_or_cancelled" else
                        "pending" if r["status"] != "scored" else
                        ("correct" if r["winner_hit"] else "wrong"))
+            bt = _result_bout(r) if r["status"] == "scored" or r["actual_method"] else None
+            loser_id = (r["fighter2_id"] if r["actual_winner_id"] == r["fighter1_id"] else r["fighter1_id"]) if actual else None
             item = {"fight": f"{r['fighter1_name']} vs. {r['fighter2_name']}", "main": bool(r["is_main_event"]),
                     "pick": r["winner_name"], "p_win": r["p_win"], "method": r["method"], "round": r["round"],
                     "actual_winner": actual, "actual_method": r["actual_method"], "actual_round": r["actual_round"],
                     "outcome": outcome, "method_hit": bool(r["method_hit"]) if r["status"] == "scored" else None,
-                    "fighter1_id": r["fighter1_id"], "fighter2_id": r["fighter2_id"]}
+                    "fighter1_id": r["fighter1_id"], "fighter2_id": r["fighter2_id"],
+                    "winner_id": r["actual_winner_id"] if actual else None, "loser": names.get(loser_id) if loser_id else None,
+                    "result_text": (f"{actual} def. {names.get(loser_id)} "
+                                    + finish_phrase(bt["method"] if bt else r["actual_method"], bt["details"] if bt else None,
+                                                    r["actual_round"], bt["time_sec"] if bt else None)).strip() if actual else
+                                   (f"{r['fighter1_name']} vs. {r['fighter2_name']} ended in a "
+                                    + {"DEC_M": "majority draw", "DEC_S": "split draw", "DEC_U": "unanimous draw"}.get(
+                                        bt["method"], "no contest" if bt["result"] == "nc" else "draw")
+                                    if bt and bt["result"] in ("draw", "nc") else None),
+                    "weight_class": bt["weight_class"] if bt else None, "title": bool(bt["is_title_bout"]) if bt else False,
+                    "order": bt["bout_order"] if bt else (0 if r["is_main_event"] else 99),
+                    "location": bt["location_raw"] if bt else None}
             res_rows.append(item)
             shown = actual or ("Draw" if item["actual_method"] else "-")
             table.append(f"<tr><td>{e(item['fight'])}{' (main event)' if item['main'] else ''}</td><td>{e(item['pick'])} "
                          f"({pct(item['p_win'])}, {e(item['method'])})</td><td>{e(shown)}"
                          f"{' - ' + e(METHOD_NAMES.get(item['actual_method'] or '', item['actual_method'])) if item['actual_method'] else ''}"
                          f"</td><td>{e(outcome)}</td></tr>")
-        title = f"{sev} Predictions vs Results: How the Model's Picks Did | {SITE}"
-        h1 = f"{name}: predictions vs results"
-        faq = [{"q": f"How did the {sev} predictions do?", "a": intro},
-               {"q": "How accurate is the model over many events?", "a": accuracy_sentence(f)}]
-        body = (f"<h1>{e(h1)}</h1><p>{e(intro)}</p><table><thead><tr><th>Fight</th><th>Model pick</th><th>Result</th>"
+        order = sorted(range(len(res_rows)), key=lambda i: (res_rows[i]["order"], not res_rows[i]["main"]))
+        res_rows = [res_rows[i] for i in order]
+        table = [table[i] for i in order]
+        main_r = next((x for x in res_rows if x["main"] and x["result_text"]), None)
+        loc = next((x["location"] for x in res_rows if x.get("location")), None)
+        headline = main_sentence = None
+        if main_r:
+            ttl = f" in a {main_r['weight_class'].lower()} title fight" if main_r["title"] and main_r.get("weight_class") else ""
+            main_sentence = f"{main_r['result_text'].replace(' def. ', ' beat ', 1)}{ttl}."
+            headline = f"In the main event, {main_sentence}"
+        intro = (f"{name} took place on {nice_date(d)}{' in ' + loc if loc else ''}. " + (headline + " " if headline else "")
+                 + record)
+        upsets = sorted((x for x in res_rows if x["outcome"] == "wrong" and x["p_win"] >= 0.6),
+                        key=lambda x: -x["p_win"])[:3]
+        upset_items = [{"text": f"{x['actual_winner']} beat {x['pick']} - the model gave {x['actual_winner']} "
+                                f"{pct(1 - x['p_win'])}", "fight": x["fight"]} for x in upsets]
+        nexts = []
+        for x in res_rows[:3]:
+            lk = next_fight_link(x.get("winner_id"), data)
+            if lk and x.get("actual_winner"):
+                nexts.append({"name": x["actual_winner"], "path": lk})
+        title = f"{sev} Results: Full Card Winners & How the Predictions Did | {SITE}"
+        h1 = f"{name} results"
+        faq = [{"q": f"Who won the {sev} main event?", "a": main_sentence}] if main_sentence else []
+        faq += [{"q": f"How did the {sev} predictions do?", "a": record},
+                {"q": "How accurate is the model over many events?", "a": accuracy_sentence(f)}]
+        winners = "".join(f"<li>{e(x['result_text'])}{' (main event)' if x['main'] else ''}</li>"
+                          for x in res_rows if x.get("result_text"))
+        body = (f"<h1>{e(h1)}</h1><p>{e(intro)}</p>"
+                + (f"<h2>{e(sev)} results: every winner</h2><ul>{winners}</ul>" if winners else "")
+                + (f"<h2>Biggest upsets of the night (by the model's numbers)</h2><ul>"
+                   + "".join(f"<li>{e(u['text'])}</li>" for u in upset_items) + "</ul>" if upset_items else "")
+                + (f"<h2>What's next for the winners</h2><ul>"
+                   + "".join(f'<li><a href="{n["path"]}">Who will {e(n["name"])} fight next?</a></li>' for n in nexts)
+                   + "</ul>" if nexts else "")
+                + f"<h2>{e(sev)} predictions vs results</h2><table><thead><tr><th>Fight</th><th>Model pick</th><th>Result</th>"
                 f"<th>Pick</th></tr></thead><tbody>{''.join(table)}</tbody></table>"
                 + ("<h2>By the numbers</h2><ul>" + "".join(f"<li>{e(x)}</li>" for x in extras.get("facts") or []) + "</ul>"
                    if extras.get("facts") else "")
@@ -538,13 +628,17 @@ def past_event_pages(data: Path, f: dict, upcoming_slugs: set[str]) -> tuple[lis
                    f"picks: <code>{e(extras['lock']['sha256'])}</code></p>" if extras.get("lock") else "")
                 + f"{faq_html(faq)}"
                 f'<p><a href="/predictions">Upcoming UFC predictions</a> · <a href="/model">Model accuracy &amp; live record</a> · '
-                f'<a href="/upsets">Biggest upsets by the numbers</a></p>')
-        jl = [breadcrumbs(("UFC Predictions", "/predictions"), (sev, path)),
-              {"@type": "SportsEvent", "name": name, "startDate": d, "sport": "Mixed martial arts",
-               "eventStatus": "https://schema.org/EventScheduled", "url": SITE_URL() + path}]
+                f'<a href="/upsets">Biggest upsets by the numbers</a> · <a href="/ufc-results">All UFC results</a></p>')
+        se = {"@type": "SportsEvent", "name": name, "startDate": d, "endDate": d, "sport": "Mixed martial arts",
+              "eventStatus": "https://schema.org/EventScheduled", "url": SITE_URL() + path,
+              "organizer": {"@type": "Organization", "name": "UFC", "url": "https://www.ufc.com"}}
+        if loc:
+            se["location"] = {"@type": "Place", "name": loc, "address": loc}
+        jl = [breadcrumbs(("UFC Predictions", "/predictions"), (sev, path)), se]
         pages.append(Page(path, title, intro[:158], wrap(body), jl))
         out.append({"slug": slug, "path": path, "status": "past", "name": name, "short_name": sev, "date": d,
-                    "title": title, "h1": h1, "intro": intro, "faq": faq, "results": res_rows,
+                    "title": title, "h1": h1, "intro": intro, "faq": faq, "results": res_rows, "location": loc,
+                    "headline": headline, "upsets": upset_items, "next": nexts,
                     "summary": {"scored": len(scored), "winner_hits": hits, "method_hits": mhits}, **extras})
     return pages, out
 
@@ -726,12 +820,34 @@ def hub_page(events: list[dict], past: list[dict], f: dict) -> Page:
             "announced) and the winner, method and round for every announced fight, from a model trained on every UFC "
             f"fight since 1994. {e(accuracy_sentence(f))}</p><h2>Upcoming events</h2><ul>{''.join(items)}</ul>")
     if past:
-        body += "<h2>Past predictions vs results</h2><ul>" + "".join(
+        body += "<h2>Past results &amp; predictions vs results</h2><p><a href=\"/ufc-results\">All UFC results</a></p><ul>" + "".join(
             f'<li><a href="{p["path"]}">{e(p["name"])}</a> - {e(p["intro"])}</li>' for p in past[:20]) + "</ul>"
     return Page("/predictions", f"UFC Predictions & Picks for Every Upcoming Event | {SITE}",
                 "UFC predictions for every upcoming card: who will headline, plus winner, method and round picks for every "
                 "fight, from a statistical model with a public accuracy record.", wrap(body),
                 [breadcrumbs(("UFC Predictions", "/predictions"))])
+
+
+def results_hub(past: list[dict], data: Path) -> Page | None:
+    """/ufc-results: the latest UFC results (main-event result and the model's record per event), newest first."""
+    if not past:
+        return None
+    items = [{"slug": p["slug"], "path": p["path"], "name": p["name"], "date": p["date"], "location": p.get("location"),
+              "headline": p.get("headline"), "summary": p["summary"]} for p in past]
+    _write(data / "pages" / "results.json", {"events": items})
+    yrs = sorted({p["date"][:4] for p in past})
+    yr = yrs[-1] if yrs else ""
+    lis = "".join(f'<li><a href="{p["path"]}">{e(p["name"])} results</a> - {e(nice_date(p["date"], False))}. '
+                  f'{e(p.get("headline") or "")}'
+                  + (f' Model: {p["summary"]["winner_hits"]} of {p["summary"]["scored"]} winners.' if p["summary"]["scored"] else "")
+                  + "</li>" for p in past[:40])
+    intro = (f"The latest UFC results: every winner, method and round from each event, with how the model's pre-fight "
+             f"picks did. Newest first. Upcoming cards are on the UFC schedule.")
+    body = (f"<h1>UFC results {e(yr)}: latest event results</h1><p>{e(intro)}</p><ul>{lis}</ul>"
+            '<p><a href="/ufc-schedule">UFC schedule</a> · <a href="/predictions">Upcoming UFC predictions</a></p>')
+    return Page("/ufc-results", f"UFC Results {yr}: Latest Event Results & Winners | {SITE}",
+                f"UFC results {yr}: winners, methods and rounds from every recent UFC event, plus how the predictions did.",
+                wrap(body), [breadcrumbs(("UFC results", "/ufc-results"))])
 
 
 def fights_html(events: list[dict], max_events: int = 4) -> str:
@@ -1159,6 +1275,9 @@ def build(out: Path, profiled: list[tuple[str, str, dict]] | None = None) -> dic
                       "hypothetical": ev["hypothetical"]} for ev in events],
         "past": [{"slug": p["slug"], "name": p["name"], "date": p["date"], "summary": p["summary"]} for p in past]})
     pages += [hub_page(events, past, f), home_page(events, f), model_page(f, data)]
+    rh = results_hub(past, data)
+    if rh:
+        pages.append(rh)
     pages += track_pages(data)
     from . import seo_extra   # schedule, head-to-head comparisons, Elo rankings, next-fight predictions
 

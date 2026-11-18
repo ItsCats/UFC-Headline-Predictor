@@ -51,8 +51,45 @@ export function SchedulePage() {
             </table>
           </div>
         </Card>
-        <div style={{ marginTop: 16 }}><SubscribeCalendar cal={st.data.calendar} /></div></>
+        <div style={{ marginTop: 16 }}><SubscribeCalendar cal={st.data.calendar} /></div>
+        <p className="small" style={{ marginTop: 16 }}>Looking for past events? <Link to="/ufc-results">Latest UFC results</Link></p></>
       )}
+    </>
+  );
+}
+
+// --------------------------------------------------------------------------- results hub
+export function ResultsHub() {
+  const st = useApi((s) => api.results(s), []);
+  const evs = st.data?.events ?? [];
+  const yr = evs[0]?.date.slice(0, 4) ?? "";
+  useEffect(() => {
+    if (yr) setPageMeta(`UFC Results ${yr}: Latest Event Results & Winners | MMA Predictor`,
+      `UFC results ${yr}: winners, methods and rounds from every recent UFC event, plus how the predictions did.`);
+  }, [yr]);
+  return (
+    <>
+      <PageHeader title={`UFC results ${yr}`}>The latest UFC results: every winner, method and round from each event, with how the model's pre-fight picks did. Newest first.</PageHeader>
+      {st.error ? <ErrorPanel error={st.error} onRetry={st.reload} /> : !st.data ? <SkeletonCard height={400} /> : (
+        <Card flush>
+          <div className="table-scroll">
+            <table className="table">
+              <thead><tr><th>Date</th><th>Event</th><th>Main event result</th><th>Model</th></tr></thead>
+              <tbody>
+                {evs.map((e) => (
+                  <tr key={e.slug}>
+                    <td className="tabular">{date(e.date)}</td>
+                    <td><Link to={e.path} className="strong">{e.name}</Link>{e.location && <div className="tiny muted">{e.location}</div>}</td>
+                    <td className="small">{e.headline?.replace(/^In the main event, /, "") ?? <span className="muted">Results pending</span>}</td>
+                    <td className="small tabular">{e.summary.scored ? `${e.summary.winner_hits}/${e.summary.scored} winners` : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+      <p className="small" style={{ marginTop: 16 }}><Link to="/ufc-schedule">UFC schedule</Link> · <Link to="/predictions">Upcoming UFC predictions</Link></p>
     </>
   );
 }

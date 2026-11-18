@@ -58,10 +58,46 @@ const METHOD_NAMES: Record<string, string> = {
   DEC_U: "Unanimous decision", DEC_S: "Split decision", DEC_M: "Majority decision", SUB: "Submission",
 };
 
+function Recap({ p }: { p: EventPageData }) {
+  const winners = (p.results ?? []).filter((r) => r.result_text);
+  const ups = p.upsets ?? [];
+  const nx = p.next ?? [];
+  if (!winners.length) return null;
+  return (
+    <>
+      <Card title={`${p.short_name} results: every winner`} sub="Main event first">
+        <ul className="recap-list">
+          {winners.map((r) => (
+            <li key={r.fight}>
+              {r.result_text}
+              {r.main && <span className="badge badge-accent" style={{ marginLeft: 8 }}>Main event</span>}
+              {r.title && r.weight_class && <span className="muted small"> · {r.weight_class} title</span>}
+            </li>
+          ))}
+        </ul>
+      </Card>
+      {(ups.length > 0 || nx.length > 0) && (
+        <div className="grid-2">
+          {ups.length > 0 && (
+            <Card title="Biggest upsets of the night" sub="By the model's pre-fight numbers">
+              <ul className="link-list small">{ups.map((u) => <li key={u.fight}>{u.text}</li>)}</ul>
+            </Card>
+          )}
+          {nx.length > 0 && (
+            <Card title="What's next for the winners" sub="MatchCast's next-opponent forecasts">
+              <ul className="link-list small">{nx.map((n) => <li key={n.path}><Link to={n.path}>Who will {n.name} fight next?</Link></li>)}</ul>
+            </Card>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
 function Results({ p }: { p: EventPageData }) {
   const rows = p.results ?? [];
   return (
-    <Card title="Model picks vs results" sub="The last pick made before fight night for every bout" flush>
+    <Card title={`${p.short_name} predictions vs results`} sub="The last pick made before fight night for every bout" flush>
       <div className="table-scroll">
         <table className="table">
           <thead>
@@ -176,11 +212,12 @@ export function EventPage() {
         {crumbs}
         {header}
         <div className="stack">
+          <Recap p={p} />
           <Results p={p} />
           <PickGame page={p} eventId={p.event_id} />
           <EventExtras p={p} />
           <Faq items={p.faq} />
-          <p className="small"><Link to="/predictions">Upcoming UFC predictions</Link> · <Link to="/model">Model accuracy & live record</Link></p>
+          <p className="small"><Link to="/predictions">Upcoming UFC predictions</Link> · <Link to="/ufc-results">All UFC results</Link> · <Link to="/model">Model accuracy & live record</Link></p>
         </div>
       </>
     );

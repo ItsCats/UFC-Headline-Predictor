@@ -12,6 +12,7 @@ import { DataTable } from "../components/DataTable";
 import { ErrorPanel } from "../components/ErrorPanel";
 import { EmptyState, SkeletonCard, Warnings } from "../components/States";
 import { compact, date, inches, month, num, pct, rankLabel } from "../lib/format";
+import { LazyMount } from "../components/LazyMount";
 import { useChartColors } from "../lib/theme";
 import { setJsonLd, usePageMeta } from "../lib/pageMeta";
 
@@ -399,16 +400,16 @@ export function FighterProfile() {
 
         <div className="grid grid-2">
           <Card title="Elo rating history" sub="After each UFC bout">
-            <EloChart data={d.elo_history} />
+            <LazyMount height={240}><EloChart data={d.elo_history} /></LazyMount>
           </Card>
           <Card title="Rank history" sub="Official rankings snapshots (C = champion)">
-            <RankChart data={d.rank_history} />
+            <LazyMount height={250}><RankChart data={d.rank_history} /></LazyMount>
           </Card>
           <Card title="Performance trend" sub="Rolling average over the last 3 fights">
-            <TrendChart data={d.trend} />
+            <LazyMount height={250}><TrendChart data={d.trend} /></LazyMount>
           </Card>
           <Card title="Wikipedia pageviews" sub="Monthly user views (popularity proxy)">
-            <PageviewsChart data={d.pageviews} />
+            <LazyMount height={200}><PageviewsChart data={d.pageviews} /></LazyMount>
           </Card>
         </div>
 
