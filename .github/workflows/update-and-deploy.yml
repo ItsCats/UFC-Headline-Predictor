@@ -125,6 +125,17 @@ jobs:
             python -m ufcpredictor picks --no-backtest || echo "::warning::fight-pick training failed (site still deploys)"
           fi
 
+      - name: MatchCast - retrain the next-opponent model (daily; year-by-year check weekly)
+        if: env.REFRESH != '1'
+        run: |
+          # the backtest report is only rewritten by a full run, so its age says when the last year-by-year check ran
+          if [ ! -f data/artifacts/matchcast_backtest.json ] || [ -n "$(find data/artifacts/matchcast_backtest.json -mtime +6 2>/dev/null)" ] \
+             || [ "${{ inputs.retrain }}" = "true" ]; then
+            python -m ufcpredictor matchcast || echo "::warning::MatchCast training failed (site still deploys)"
+          else
+            python -m ufcpredictor matchcast --no-backtest || echo "::warning::MatchCast training failed (site still deploys)"
+          fi
+
       - name: Future Champions forecast (daily, so retirements / releases drop out quickly)
         if: env.REFRESH != '1'
         run: python -m ufcpredictor forecast
