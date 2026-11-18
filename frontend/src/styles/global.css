@@ -3096,3 +3096,16 @@ tr.clickable {
   display: grid;
   gap: 6px;
 }
+
+/* ---- BonusCast bonus picks (event page) ---- */
+.bonus-picks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+}
+.bonus-picks h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}

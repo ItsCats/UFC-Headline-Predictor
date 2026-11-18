@@ -101,6 +101,12 @@ Full research report: [SEO_RESEARCH.md](SEO_RESEARCH.md).
   - Picks never change once a card starts.
 - **Embeddable pick cards:** an embed snippet on each fight page.
 - **Win-chance points** on every "why this pick" factor.
+- **BonusCast:** Fight of the Night / Performance of the Night chances on event and fight pages.
+- **Add to calendar:** a subscribable schedule feed (`/calendar/ufc-schedule.ics`, Google / Apple / Outlook) and an .ics per event.
+- **Results recaps:** each finished event's page targets "<event> results" (every winner, method, round and time; upsets;
+  what's next for the winners), plus a `/ufc-results` hub.
+- **Speed and accessibility:** below-the-fold charts render on scroll, no footer jump while loading, contrast and
+  text-size fixes (Lighthouse accessibility 100).
 
 ## Later (needs an account or a server)
 

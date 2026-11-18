@@ -199,6 +199,8 @@ def export_site(out: Path, progress: Callable[[float, str], None] | None = None,
         beacon = ("<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' "
                   f"data-cf-beacon='{{\"token\": \"{CF_BEACON_TOKEN}\"}}'></script><!-- End Cloudflare Web Analytics -->")
         if "cloudflareinsights" not in html:
+            # the beacon reports to cloudflareinsights.com: open that connection early (Lighthouse: ~300 ms)
+            html = html.replace("</head>", '    <link rel="preconnect" href="https://cloudflareinsights.com" crossorigin />\n  </head>', 1)
             idx.write_text(html.replace("</body>", f"    {beacon}\n  </body>", 1), encoding="utf-8")
     # single-page-app routing on Netlify (deep links like /fighters/<id> must serve index.html)
     (out / "_redirects").write_text("/data/*  /404.html  404\n/*    /index.html   200\n", encoding="utf-8")
@@ -262,6 +264,20 @@ def export_site(out: Path, progress: Callable[[float, str], None] | None = None,
     except Exception as exc:
         log.exception("MatchCast export failed")
         warnings.append(f"Next-opponent predictions unavailable: {exc}")
+    # BonusCast: Fight of the Night / Performance of the Night chances per bout (contract: docs/CONTRACTS.md, "bonuses")
+    try:
+        from . import bonuscast
+
+        if bonuscast.load() is not None:
+            idx_b, files_b = bonuscast.export_payloads(bonuscast.live_predictions())
+            for eid, payload in files_b.items():
+                _write(d / "bonuses" / f"{safe_name(eid)}.json", payload)
+            _write(d / "bonuses" / "index.json", idx_b)
+        else:
+            warnings.append("BonusCast is not trained yet: no bonus predictions in this snapshot.")
+    except Exception as exc:
+        log.exception("BonusCast export failed")
+        warnings.append(f"Bonus predictions unavailable: {exc}")
     # predictions: every upcoming event + the next two not-yet-scheduled numbered events
     progress(0.15, "Predictions")
     preds_index = []
