@@ -251,7 +251,7 @@ export function NextFightPageView() {
       <nav className="crumbs small"><Link to="/next-fight">Next fights</Link> › <span>{d.fighter.name}</span></nav>
       <PageHeader title={`${d.fighter.name}: next fight prediction`}>
         {d.booked
-          ? <>Booked: vs. <strong>{d.booked.opponent}</strong> at {d.booked.event_path ? <Link to={d.booked.event_path}>{d.booked.event}</Link> : d.booked.event}{d.booked.date ? ` (${date(d.booked.date)})` : ""}.</>
+          ? <>Booked: vs. <strong>{d.booked.opponent}</strong>{d.booked.event ? <> at {d.booked.event_path ? <Link to={d.booked.event_path}>{d.booked.event}</Link> : d.booked.event}</> : " (event to be announced)"}{d.booked.date ? ` (${date(d.booked.date)})` : ""}.</>
           : top ? <>{d.model.label} rates <strong>{top.name}</strong> as the most likely next opponent ({pct(top.p, 1)}). A forecast until a bout is announced.</>
             : "No prediction yet."}
       </PageHeader>

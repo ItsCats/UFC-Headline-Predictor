@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 /** Live track record: headliner calls made before announcements ("Called it") and scored fight picks. */
 import { api } from "../api/client";
 import { useApi } from "../api/hooks";
@@ -96,6 +97,22 @@ export function LiveRecord() {
           </div>
           <div className="called-list">{d.called_it.map((c) => <CalledRow key={`${c.event_name}-${c.event_date}`} c={c} />)}</div>
         </>
+      )}
+      <div className="eyebrow" style={{ margin: "18px 0 8px" }}>Next fights called 60+ days before they were announced (MatchCast)</div>
+      {(d.nextfight_calls ?? []).length === 0 ? (
+        <div className="small muted">
+          MatchCast logs every fighter's most likely next opponent each day. When a bout is announced that it had as the #1 pick at least 60 days
+          earlier, it shows up here. <Link to="/next-fight">See the current predictions ›</Link>
+        </div>
+      ) : (
+        <ul className="link-list small">
+          {(d.nextfight_calls ?? []).map((c) => (
+            <li key={`${c.fighter_id}-${c.opponent_id}-${c.announced_at}`}>
+              <strong>{c.fighter} vs. {c.opponent}</strong> - called {c.days_early} days before it was announced
+              {c.event ? ` (${c.event})` : ""} · predicted {c.predicted_at.slice(0, 10)}, {pct(c.p, 0)} at the time
+            </li>
+          ))}
+        </ul>
       )}
       <div className="eyebrow" style={{ margin: "18px 0 8px" }}>Fight picks - live results</div>
       <SummaryTiles all={fp.all} main={fp.main_events} pending={fp.pending_events} />

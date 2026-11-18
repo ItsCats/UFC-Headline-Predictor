@@ -248,8 +248,9 @@ def next_fight(data: Path) -> list[Page]:
         booked = d.get("booked")
         cands = d.get("candidates") or []
         if booked:
-            intro = (f"{name}'s next fight is booked: vs. {booked['opponent']} at {booked['event']}"
-                     f"{' on ' + nice_date(booked['date'], False) if booked.get('date') else ''}.")
+            intro = (f"{name}'s next fight is booked: vs. {booked['opponent']}"
+                     + (f" at {booked['event']}" if booked.get("event") else " (event to be announced)")
+                     + (f" on {nice_date(booked['date'], False)}" if booked.get("date") else "") + ".")
         elif cands:
             c = cands[0]
             intro = (f"Who will {name} fight next? {label} rates {c['name']} as the most likely next opponent "

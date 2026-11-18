@@ -335,6 +335,9 @@ export function FighterProfile() {
                 {d.model_record.tested.n > 0 && d.model_record.live.n > 0 && " · "}
                 {d.model_record.live.n > 0 && <>{d.model_record.live.hits}-{d.model_record.live.n - d.model_record.live.hits} live</>}
                 {" "}<Link className="tiny" to="/predictable-fighters">Most / least predictable fighters</Link>
+                {isStaticMode() && d.seo?.path && f.roster_status?.code === "active" && (
+                  <>{" · "}<Link className="tiny" to={d.seo.path.replace("/fighters/", "/next-fight/")}>Who will {f.name.split(" ").slice(-1)[0]} fight next?</Link></>
+                )}
               </p>
             )}
             {d.seo?.next_fight && (

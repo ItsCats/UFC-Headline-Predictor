@@ -1056,6 +1056,10 @@ export interface LiveRecordResponse {
   };
   called_it: CalledIt[];
   perfect_calls: number;
+  /** MatchCast: next fights it named as #1 at least 60 days before they were announced. */
+  nextfight_calls?: { fighter: string; fighter_id: string; opponent: string; opponent_id: string; predicted_at: string;
+    announced_at: string; days_early: number; rank: number; p: number; event: string | null; event_date: string | null }[];
+  nextfight_calls_count?: number;
   definitions: Record<string, string>;
   disclaimer: string;
 }
