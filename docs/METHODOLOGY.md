@@ -490,3 +490,86 @@ because only the winner split moves); all bouts - winner +2.5 points (+1.6 to +3
   The trees use a strong single input poorly under the regularisation that suits the weak statistical signals, and
   with the market as an input the model reads "no line" as the pre-2019 era, which hurt the 2026 bouts whose lines
   ESPN did not archive.
+
+## 12. Next opponent (MatchCast, `ufcpredictor/matchcast.py`)
+
+**Question.** For a fighter F who is not booked, who will F's next UFC opponent be? At a prediction date T every
+plausible opponent X gets a score s, and P(X) = exp(s_X/τ) / (exp(c) + Σ_k exp(s_k/τ)), with an explicit "other"
+outcome (a debutant, a fighter outside the candidate rules) of probability exp(c)/(same). It is the discrete-choice
+set-up of the headliner model (§2) with one choice set per (fighter, date).
+
+**Candidates** (identical rules in the backtest and live): fighters of the `FeatureContext` pool (a UFC bout in the
+last 3 years, or ranked / champion) in F's division or an adjacent weight class of the same gender; a bout in the last
+2 years unless ranked; still on the roster at T (point-in-time roster revisions); not booked at T. "Booked" means
+listed with another opponent in the roster article's next-fight notes or the rankings' next-fight column in force at
+T; live also every fighter on an announced card (`scheduled_bouts`); in the backtest also every fighter whose real
+next bout took place within 56 days of T (the headliner model's booking proxy: those cards were announced by then).
+On average 118 candidates per choice set; the real opponent is among them 82% of the time (misses, measured on 2023–24:
+UFC debutants 9%, opponents listed against someone else at T whose bout then fell through 7%, fighters off the roster
+or inactive 3%). Misses are
+scored as "other", never dropped.
+
+**Examples.** Every UFC bout since 2011 gives one example per fighter. T is the earlier of bout date − 60 days and
+the day before the pairing first appeared in a point-in-time listing (roster notes 2017+, rankings column 2020+), so
+the prediction is made before the bout was public wherever the data can tell. Left out (counted): the fighter's UFC
+debut (1,987), a short-notice bout where the fighter fought again between T and the bout (355), the fighter already
+listed against someone else at T (632; live such fighters are shown as booked), outside the pool (82), pairings listed
+more than 240 days ahead (50). 11,808 choice sets, median horizon 60 days (mean 68).
+
+**Features of the pair, all as of T**: both ranks, rank gap and contender-queue position among *available*
+non-champions (title picture: champion vs one of the three best available contenders), Elo gap / Elo-rank gap and
+Glicko gap (fight-pick ratings), win / loss streaks and last results, days since each last fight and the expected
+layoff at the bout, average Elo of each fighter's last five opponents, rematch history (meetings, who won, how long
+ago, inconclusive / title), next-fight notes (booked against each other before and the bout fell through:
+`nf_listed_before`), same nationality / region, a UFC card in the candidate's country within 45 days (cards that
+close are public at T and the window ends before the bout being predicted; this is the only input not taken from a
+dated revision), Wikipedia pageviews (missing in a database without full pageview coverage; the model drops all-empty
+columns), common recent opponents (X beat someone who beat F, X lost to someone F beat, X's last opponent among F's
+last three), prospect vs veteran (UFC fights, tenure, age gaps), same / heavier / lighter division. A leakage test
+(`tests/test_matchcast.py`) deletes everything on/after T and checks the features are unchanged.
+
+**Models.** A conditional logit and a LightGBM row model (binary objective), each trained on the positive plus 40
+uniformly sampled alternatives per choice set (uniform sampling of alternatives keeps the logit consistent), then
+calibrated (temperature + "other" log-odds) on full choice sets of a held-out year with the shared `SoftmaxCalibrator`.
+The model with the lower pooled log loss is used (LightGBM). Production: trained on prediction dates up to a year
+before the newest example, calibrated on the last year.
+
+**Backtest** (rolling origin by year of the prediction date: for test year Y the scorer is trained on prediction
+dates before Y−1 and calibrated on Y−1, using only bouts that took place before 1 January Y; 9,317 predictions
+2015–2026, 60 days before the bout; "other" counts as a miss). Baselines are calibrated the same way:
+
+| Model | Top-1 | Top-3 | Top-5 | Log loss |
+|---|---|---|---|---|
+| **MatchCast (LightGBM, selected)** | **12.2%** | **28.1%** | **38.3%** | **3.210** |
+| Conditional logit | 11.3% | 25.9% | 36.7% | 3.292 |
+| Closest-ranked available opponent (ties: closest Elo) | 2.2% | 7.9% | 13.0% | 4.112 |
+| Highest-Elo available opponent | 1.2% | 3.2% | 5.5% | 4.291 |
+| Random candidate | 0.9% | 2.8% | 4.6% | 4.294 |
+
+| Subset (MatchCast) | n | Top-1 | Top-3 | Top-5 | Log loss | Real opponent among candidates |
+|---|---|---|---|---|---|---|
+| Fighter ranked or champion at T | 2,248 | 22.2% | 48.2% | 60.6% | 2.619 | 87.5% |
+| Unranked at T | 4,917 | 8.4% | 20.2% | 29.5% | 3.364 | 78.0% |
+| (no rankings snapshot: 2015 – Sept 2017) | 2,152 | | | | | |
+| Heavyweight (52 candidates on average) | 686 | 19.0% | 42.1% | 52.2% | 2.508 | 78.1% |
+| Light Heavyweight | 713 | 17.7% | 37.6% | 49.8% | 2.981 | 85.7% |
+| Middleweight | 1,061 | 13.8% | 29.8% | 42.5% | 3.173 | 83.5% |
+| Welterweight (160 candidates) | 1,321 | 8.3% | 21.8% | 31.3% | 3.608 | 84.0% |
+| Lightweight (171 candidates) | 1,379 | 7.8% | 19.5% | 27.7% | 3.625 | 82.5% |
+| Women's divisions (Strawweight / Flyweight / Bantamweight) | 1,369 | 15–17% | 32–39% | 41–51% | 2.57–2.74 | 74–79% |
+
+For ranked fighters the closest-ranked baseline reaches 3.7% / 15.6% / 26.9%, MatchCast 22.2% / 48.2% / 60.6%. By
+year, top-1 ranges from 9% (2015) to 16% (2021–2022) and was 10.7% in 2026; top-5 from 32% to 46%. Honest reading:
+for a ranked fighter the real next opponent is in MatchCast's top 3 about half the time; for the unranked majority of
+the roster, with 120–170 plausible opponents in the big divisions and matchmaking driven by availability that no
+public data records, the #1 pick is right about one time in twelve. The probabilities are calibrated, so a 10% pick
+is a 10% pick.
+
+**Live.** `python -m ufcpredictor matchcast` trains (with the year-by-year backtest weekly in the pipeline, ~15–25
+minutes; `--no-backtest` daily). The "track" step (`live_record.run`) scores announcements and logs today's #1 and top
+5 of every unbooked active roster fighter in `nextfight_log` (one row per fighter per day, only when the prediction
+changed). When a bout first appears in `scheduled_bouts`, a "called it" (`nextfight_calls`, shown in
+`live_record.json`) is recorded if MatchCast's #1 for either fighter named the real opponent at least 60 days before
+`first_seen_at` (and after that fighter's previous bout). The static export writes `data/nextfight/` (see
+`docs/CONTRACTS.md` §8); factors are the model's per-feature contributions (TreeSHAP) grouped into plain-language
+reasons.

@@ -323,6 +323,24 @@ CREATE TABLE IF NOT EXISTS pick_log (
     scored_at TEXT,
     PRIMARY KEY (event_id, pair, kind)
 );
+-- MatchCast (next-opponent model): one row per fighter per day, written only when the prediction changed.
+CREATE TABLE IF NOT EXISTS nextfight_log (
+    fighter_id TEXT NOT NULL,
+    made_at TEXT NOT NULL,           -- YYYY-MM-DD
+    rank1_opponent_id TEXT,
+    top5 TEXT,                       -- JSON [{"opponent_id", "p"}] (best first)
+    p1 REAL,
+    model_version TEXT,
+    PRIMARY KEY (fighter_id, made_at)
+);
+-- MatchCast "called it": the #1 predicted opponent >= 60 days before the bout first appeared in scheduled_bouts.
+CREATE TABLE IF NOT EXISTS nextfight_calls (
+    fighter_id TEXT NOT NULL,
+    opponent_id TEXT NOT NULL,
+    predicted_at TEXT, announced_at TEXT NOT NULL, days_early INTEGER, rank INTEGER, p REAL,
+    event_id TEXT, event_name TEXT, event_date TEXT, scored_at TEXT,
+    PRIMARY KEY (fighter_id, opponent_id, announced_at)
+);
 CREATE TABLE IF NOT EXISTS event_article_state (
     event_id TEXT NOT NULL,
     horizon INTEGER NOT NULL,          -- days before the event (0 = current article, live)

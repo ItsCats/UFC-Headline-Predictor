@@ -8,7 +8,9 @@
   never happened (cancelled, opponent replaced) are marked ``no_contest_or_cancelled`` and left out of the totals.
 * ``live_record`` - the payload of the Model Performance "Called it" section: every event whose real main event
   the headliner model ranked #1 (or top 3) *before* it was announced, how many days early, and what the fight pick
-  said about that main event - a "perfect call" when the headliner, the winner and the method were all right.
+  said about that main event - a "perfect call" when the headliner, the winner and the method were all right -
+  and the MatchCast next-opponent calls (``nextfight_calls``, scored by ``matchcast.score_calls``).
+* ``run`` - the daily "track" step: scores and logs the fight picks and the MatchCast next-opponent predictions.
 """
 from __future__ import annotations
 
@@ -242,6 +244,13 @@ def live_record() -> dict[str, Any]:
         e["summary"] = {"n": len(e["bouts"]), "winner_hits": sum(b["winner_hit"] or 0 for b in e["bouts"]),
                         "method_hits": sum(b["method_hit"] or 0 for b in e["bouts"])}
     calls = called_it()
+    try:   # MatchCast: next opponents named (#1) at least 60 days before the bout was announced
+        from .matchcast import calls as nextfight_calls
+
+        nf_calls = nextfight_calls()
+    except Exception as exc:
+        log.info("MatchCast calls unavailable: %s", exc)
+        nf_calls = []
     main_rows = [r for r in rows if r["is_main_event"]]
     pending = len({r["event_id"] for r in rows if r["status"] is None})
     return {
@@ -250,12 +259,17 @@ def live_record() -> dict[str, Any]:
                         "recent_events": recent},
         "called_it": calls,
         "perfect_calls": sum(c["perfect_call"] for c in calls),
+        "nextfight_calls": nf_calls,
+        "nextfight_calls_count": len(nf_calls),
         "definitions": {
             "Called it": "The real main event was ranked #1 (or top 3) by a headliner prediction made BEFORE the main "
                          "event was announced. 'Days early' counts from that prediction to fight night.",
             "Perfect call": "Headliner ranked #1 before the announcement, and the fight pick (made before fight night) "
                             "got the winner AND the method (KO/TKO, submission or decision) right.",
             "Fight picks": "Scored with the last pick made before the event. Cancelled or changed bouts are left out.",
+            "Next opponent called": "MatchCast's #1 predicted next opponent for a fighter, logged at least 60 days "
+                                    "before the bout first appeared on an announced card. 'Days early' counts from "
+                                    "the first such prediction to that announcement.",
         },
         "disclaimer": "Live results of statistical predictions; past hits do not make future picks reliable.",
     }
@@ -268,4 +282,11 @@ def run() -> dict[str, Any]:
     except Exception as exc:   # no fight-pick model yet
         log.warning("fight-pick logging skipped: %s", exc)
         out["logged"] = {"error": str(exc)}
+    try:   # MatchCast: score announcements against the next-opponent log, then log today's predictions
+        from .matchcast import track as track_nextfight
+
+        out["nextfight"] = track_nextfight()
+    except Exception as exc:
+        log.warning("MatchCast logging skipped: %s", exc)
+        out["nextfight"] = {"error": str(exc)}
     return out

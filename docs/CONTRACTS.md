@@ -404,3 +404,39 @@ GET  /api/jobs -> { jobs: Job[] }
 GET  /api/logs?lines=200 -> { lines: string[] }
 GET  /api/insights/... (see §6) -> exactly the dicts returned by insights.py
 ```
+
+## 8. Static export: `data/nextfight/` (MatchCast, `ufcpredictor/matchcast.py`)
+
+Written by `export.export_site` from `matchcast.export_payloads(matchcast.live_predictions())`; one file per active
+roster fighter (`roster_status.on_roster = 1`), named with `export.safe_name(fighter_id)`. Probabilities are 0..1.
+
+```ts
+// data/nextfight/index.json
+{
+  model: { name: "MatchCast"; label: string };            // label e.g. "MatchCast 1.0"
+  as_of: string;                                          // ISO UTC timestamp
+  evaluation: { top1: number; top3: number; top5: number; n: number; horizon_days: number } ;  // backtest, values null before the first backtest
+  fighters: { fighter_id: string; name: string; division: string|null; rank: number|null;      // rank 0 = champion, null = unranked
+              booked: boolean;
+              top: { opponent_id: string; name: string; p: number } | null }[];                  // null when booked / no candidates
+}
+// data/nextfight/<safe_name(fighter_id)>.json
+{
+  fighter: { fighter_id; name; division: string|null; rank: number|null; ufc_record: string|null;
+             last_fight: { date; event; opponent; opponent_id: string|null; result: "W"|"L"|"D"|"NC"; method: string|null } | null };
+  booked: { opponent: string|null; opponent_id: string|null; event: string|null; event_path: string|null; date: string|null } | null;
+          // event / event_path / date are null when the booking comes from the rankings / roster "next fight" notes only
+  as_of: string;
+  model: { name: "MatchCast"; label: string };
+  candidates: { opponent_id: string; name: string; division: string|null; rank: number|null; ufc_record: string|null;
+                p: number; summary: string;                                   // one sentence
+                factors_for: { label: string; detail: string }[];            // <= 4
+                factors_against: { label: string; detail: string }[] }[];    // <= 3; candidates: top 10, [] when booked
+  p_other: number | null;                                 // null when booked
+  evaluation: { top1; top3; top5; n; horizon_days };      // same as index.json
+  disclaimer: string;
+}
+```
+
+`data/live_record.json` gains `nextfight_calls` (`{ fighter; fighter_id; opponent; opponent_id; predicted_at;
+announced_at; days_early; rank; p; event; event_date }[]`, newest announcement first) and `nextfight_calls_count`.

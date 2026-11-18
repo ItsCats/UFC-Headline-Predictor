@@ -13,6 +13,7 @@ NAMES = {
     "headliner": ("CardCast", "Who will headline each UFC event"),
     "champions": ("CrownCast", "Each fighter's chance of winning a UFC title"),
     "simulator": ("FightSim", "Any two fighters, as they were in any year"),
+    "matchcast": ("MatchCast", "Each fighter's most likely next opponent"),
 }
 # Future Champions: 1 hazard model, 2 nested Wilson cap, 3 soft cap + booked title fights blended with fight picks
 CHAMPIONS_VERSION = 3
@@ -23,13 +24,14 @@ def public_version(internal: int) -> str:
 
 
 def internal_versions() -> dict[str, int]:
-    from . import fight_picks, simulator
+    from . import fight_picks, matchcast, simulator
     from .features.dataset import FEATURE_VERSION
 
     return {"fight": int(fight_picks.feature_signature().split(":")[0].lstrip("v")),
             "headliner": int(FEATURE_VERSION.lstrip("f")),
             "champions": CHAMPIONS_VERSION,
-            "simulator": int(simulator.MODEL_VERSION)}
+            "simulator": int(simulator.MODEL_VERSION),
+            "matchcast": int(matchcast.MODEL_VERSION)}
 
 
 def label(kind: str) -> str:

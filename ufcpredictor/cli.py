@@ -1,6 +1,7 @@
 """Command-line interface: ``python -m ufcpredictor <command>``.
 
-Commands: init, update, backtest, train, refresh, predict, track, export, serve, status, diagnose.
+Commands: init, update, backtest, train, refresh, predict, picks, forecast, matchcast, track, export, serve, status,
+diagnose.
 Add ``--debug`` to any command for DEBUG logging and full tracebacks.
 """
 from __future__ import annotations
@@ -101,6 +102,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("track", help="score announced main events against earlier predictions + predict unannounced events")
     fp = sub.add_parser("picks", help="train the fight-pick model (winner / method / round for every bout) and show picks")
     fp.add_argument("--no-backtest", action="store_true", help="skip the year-by-year evaluation (reuse the last one)")
+    mc = sub.add_parser("matchcast", help="train MatchCast (each fighter's most likely next opponent) and show examples")
+    mc.add_argument("--no-backtest", action="store_true", help="skip the year-by-year evaluation (reuse the last one)")
+    mc.add_argument("--show", nargs="*", default=[], help="fighter names to print predictions for")
     ex = sub.add_parser("export", help="write a static snapshot of the site (for Netlify) to a folder")
     ex.add_argument("--out", default="site")
     sub.add_parser("status", help="data sources + model status")
@@ -213,6 +217,30 @@ def main(argv: list[str] | None = None) -> int:
                     rnd = f" R{pk['round']['round']}" if pk["round"] else ""
                     print(f"  {b['fighter1']['name']} vs {b['fighter2']['name']}: {pk['winner']} by {pk['method']}{rnd} "
                           f"({pk['p_win']:.0%} to win)")
+        elif args.cmd == "matchcast":
+            from . import matchcast
+
+            res = matchcast.train(_progress, with_backtest=not args.no_backtest)
+            bt = res.get("backtest") or {}
+            if bt.get("comparison"):
+                print(f"MatchCast backtest {bt['years'][0]}-{bt['years'][1]} ({bt['comparison'][0]['n']} predictions, "
+                      f"{bt.get('horizon_days_median')} days before the bout; selected: {bt['selected_model']})")
+                for c in bt["comparison"]:
+                    print(f"  {c['model']:<14} top-1 {c['top1']:6.1%}  top-3 {c['top3']:6.1%}  top-5 {c['top5']:6.1%}  "
+                          f"log loss {c['log_loss']:.3f}")
+            if args.show:
+                live = matchcast.live_predictions()
+                want = {n.lower() for n in args.show}
+                for fid, rec in live["fighters"].items():
+                    if rec["fighter"]["name"].lower() not in want:
+                        continue
+                    print(f"\n{rec['fighter']['name']} ({rec['fighter']['division']}, rank {rec['fighter']['rank']})")
+                    if rec["booked"]:
+                        print(f"  booked: vs {rec['booked']['opponent']} at {rec['booked']['event']} ({rec['booked']['date']})")
+                    for c in rec["candidates"][:5]:
+                        print(f"  {c['p']:6.1%}  {c['name']:<24} {c['summary']}")
+                    if rec["p_other"] is not None:
+                        print(f"  {rec['p_other']:6.1%}  (someone else)")
         elif args.cmd == "track":
             from .tracking import live_accuracy, run_tracking
 

@@ -248,6 +248,20 @@ def export_site(out: Path, progress: Callable[[float, str], None] | None = None,
                                                         for pk in picks]})
     except Exception as exc:
         warnings.append(f"Fight picks unavailable: {exc}")
+    # MatchCast: each active roster fighter's most likely next opponent (contract: docs/CONTRACTS.md, "nextfight")
+    try:
+        from . import matchcast
+
+        if matchcast.load() is not None:
+            idx_nf, files_nf = matchcast.export_payloads(matchcast.live_predictions())
+            for fid, payload in files_nf.items():
+                _write(d / "nextfight" / f"{safe_name(fid)}.json", payload)
+            _write(d / "nextfight" / "index.json", idx_nf)
+        else:
+            warnings.append("MatchCast is not trained yet: no next-opponent predictions in this snapshot.")
+    except Exception as exc:
+        log.exception("MatchCast export failed")
+        warnings.append(f"Next-opponent predictions unavailable: {exc}")
     # predictions: every upcoming event + the next two not-yet-scheduled numbered events
     progress(0.15, "Predictions")
     preds_index = []
