@@ -140,6 +140,7 @@ jobs:
         if: env.REFRESH != '1'
         run: |
           # bonus awards are read from the Wikipedia event articles in the update step (with the fight-week notes);
+          # weigh-in misses (BonusCast 1.5 eligibility rule) are read live by the track / export steps, after the update
           # the backtest report is only rewritten by a full run, so its age says when the last year-by-year check ran
           if [ ! -f data/artifacts/bonuscast_backtest.json ] || [ -n "$(find data/artifacts/bonuscast_backtest.json -mtime +6 2>/dev/null)" ] \
              || [ "${{ inputs.retrain }}" = "true" ]; then

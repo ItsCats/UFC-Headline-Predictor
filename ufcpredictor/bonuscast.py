@@ -27,6 +27,13 @@ where ``K`` is the expected number of awarded bouts for the card - the mean over
 (FOTN ~1, POTN ~2-3 depending on the era). This is the conditional-logit idea of MatchCast / CardCast extended to
 several winners per card: the scores only decide how the card's expected awards are shared out.
 
+BonusCast 1.5 (internal version 2) adds the fight week and the 2026 bonus regime: a fighter who missed weight at the
+official weigh-ins is not eligible for bonus money, so the bout's POTN score is cut by that fighter's share
+(``potn_offset``) and the FOTN scorer sees how many of the two missed (``miss_n``); and from UFC 324 (24 January
+2026, $100k bonuses + $25k for every other finish) K is the mean of that regime's own cards once there are
+REGIME_MIN_CARDS of them. Tested and left out (docs/METHODOLOGY.md section 13): closeness from the pre-fight line, a
+card-level K from the expected finishes, and "entertainment history" features.
+
 Evaluation
 ----------
 Rolling origin by year (``backtest``): every card of year Y is predicted by scorers trained on cards before
@@ -40,6 +47,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
 from datetime import date
 from typing import Any, Callable
@@ -53,11 +61,15 @@ from .logging_setup import get_logger
 
 log = get_logger("bonuscast")
 
-MODEL_VERSION = 1            # internal version -> public "BonusCast 1.0" (model_names.py)
+MODEL_VERSION = 2            # internal version -> public "BonusCast 1.5" (model_names.py); 2: weight misses, 2026 K
 TRAIN_START = "2006-01-01"   # bonus sections exist from 2006 (UFC 58 onwards)
 FIRST_TEST_YEAR = 2012
 K_WINDOW = 30                # expected awards per card: mean of the previous 30 cards with bonus data
 DEFAULT_K = {"fotn": 1.0, "potn": 2.5}
+# bonus regimes: from UFC 324 (24 January 2026) FOTN / POTN pay $100k and every other finish $25k; cards since then award
+# a different mix (more finishes, fewer POTN bouts), so K is taken from the regime's own cards once there are enough
+REGIME_STARTS = ("2026-01-24",)
+REGIME_MIN_CARDS = 5
 KINDS = ("logit", "lgbm")
 DEFAULT_KIND = "logit"
 # inverse L2 strength of the logistic regression (standardised features). Tested 2015-2026: C 0.01 / 0.05 / 0.2 / 1 gave
@@ -88,7 +100,14 @@ FEATURES = [
     # the bout and the card
     "main_event", "co_main", "bout_order", "order_from_bottom", "rel_pos", "n_bouts", "five_rounds", "title",
     "weight_lbs", "womens", "numbered",
+    # fight week (v2): fighters of the bout who missed weight at the official weigh-ins (0 / 1 / 2)
+    "miss_n",
 ]
+# features of each award's scorer: POTN handles missed weight with the eligibility rule (potn_offset), not a feature
+AWARD_FEATURES = {"fotn": FEATURES, "potn": [c for c in FEATURES if c != "miss_n"]}
+# a fighter who misses weight is ineligible for bonus money: on the bonus data (2012-2026) such a fighter won a
+# Performance of the Night after a finish win 2.9% of the time against 42.7% normally, i.e. about 7% of the usual chance
+MISS_POTN_FACTOR = 0.07
 BASELINES = {"uniform": [], "main_event": ["main_event"], "card_position": ["main_event", "co_main", "rel_pos", "five_rounds"],
              "finish_rate": ["fin_sum"]}
 FACTOR_GROUPS = {
@@ -201,6 +220,36 @@ class BonusHistory:
         return float(nf), float(npot), float(l3)
 
 
+# a weight miss is used only from a weigh-in report: sentences written after the fight (bonus notes, results, a miss at
+# an earlier event mentioned in the article) are skipped, so the backtest sees only what was known on fight day
+_NOT_WEIGH_IN = re.compile(r"bonus|of the night|won via|achieved|afterwards|his win|her win|originally|previous|earlier|"
+                           r"ineligible for", re.I)
+
+
+def weight_misses() -> set[tuple[str, str]]:
+    """(fighter_id, event date) of every fighter who missed weight at the official weigh-ins (``fight_week``'s
+    ``weight_misses``, weigh-in sentences only). Live, the fight-week step re-reads the upcoming event's article on every
+    update, so the misses are in before the card starts."""
+    try:
+        rows = db.query("SELECT fighter_id, event_date, sentence FROM weight_misses")
+    except Exception:
+        return set()
+    return {(r["fighter_id"], r["event_date"]) for r in rows
+            if r["fighter_id"] and not _NOT_WEIGH_IN.search(r["sentence"] or "")}
+
+
+def potn_offset(miss_a, miss_b, fin_a, fin_b) -> np.ndarray:
+    """Log-multiplier of a bout's POTN odds for the weight-miss eligibility rule: the share of the bout's POTN chance
+    that belongs to a fighter who missed weight (split by the two shrunk finish rates) is cut to MISS_POTN_FACTOR of
+    itself; both missed -> MISS_POTN_FACTOR overall. The card normalisation then hands the freed share to the rest."""
+    ma, mb = np.asarray(miss_a, dtype=float), np.asarray(miss_b, dtype=float)
+    fa, fb = np.asarray(fin_a, dtype=float), np.asarray(fin_b, dtype=float)
+    sa = np.where(fa + fb > 0, fa / np.maximum(fa + fb, 1e-9), 0.5)
+    r = MISS_POTN_FACTOR
+    m = np.where((ma > 0) & (mb > 0), r, 1 - ma * sa * (1 - r) - mb * (1 - sa) * (1 - r))
+    return np.log(np.clip(m, 1e-3, 1.0))
+
+
 def _nanmean(M: np.ndarray) -> np.ndarray:
     """Column means ignoring NaN (NaN where both values are missing, without a warning)."""
     if M.shape[1] == 0:
@@ -282,7 +331,19 @@ def bout_features(A: pd.DataFrame, B: pd.DataFrame, ctx: pd.DataFrame, hist_a: n
     X = pd.DataFrame(out)
     for c in ctx.columns:
         X[c] = ctx[c].to_numpy(dtype=float)
+    if "miss_n" not in X:
+        X["miss_n"] = 0.0
     return X[FEATURES]
+
+
+def side_finish(F: pd.DataFrame) -> np.ndarray:
+    """One fighter's shrunk UFC finish-win rate (KO + submission), as in ``bout_features``."""
+    n = np.nan_to_num(_nz(F["n_fights"]))
+    out = np.zeros(len(F))
+    for c in ("ko_rate", "sub_rate"):
+        v = np.nan_to_num(_nz(F[c]))
+        out += (v * n + SHRINK_PRIOR[c] * SHRINK_FIGHTS) / (n + SHRINK_FIGHTS)
+    return out
 
 
 def _context_rows(bout_order, n_bouts, rounds, title, weight_class, numbered) -> dict[str, float]:
@@ -322,6 +383,7 @@ def training_rows(history=None, start: str = TRAIN_START) -> pd.DataFrame:
     if b.empty:
         return pd.DataFrame(columns=FEATURES + ["fotn", "potn", "card", "date", "bout_id"])
     bh = BonusHistory(history.bouts)
+    wm = weight_misses()
     phys, dob = _phys()
     parts = []
     for eid, g in b.groupby("event_id", sort=False):
@@ -334,41 +396,65 @@ def training_rows(history=None, start: str = TRAIN_START) -> pd.DataFrame:
         n = len(g)
         ctx = pd.DataFrame([_context_rows(o, n, r, t, w, et == "numbered") for o, r, t, w, et in zip(
             g["bout_order"], g["scheduled_rounds"].fillna(3), g["is_title_bout"], g["weight_class"], g["event_type"])])
+        ma = np.array([float((f, d) in wm) for f in f1])
+        mb = np.array([float((f, d) in wm) for f in f2])
+        ctx["miss_n"] = ma + mb
         X = bout_features(A, B, ctx, ha, hb)
+        X["miss_a"], X["miss_b"] = ma, mb
         X["fotn"] = [int(x in fotn) for x in g["bout_id"]]
         X["potn"] = [int(x in potn) for x in g["bout_id"]]
         X["card"] = eid
         X["date"] = d
         X["bout_id"] = g["bout_id"].to_numpy()
+        X["f1"], X["f2"] = f1, f2
+        X["a_fin"], X["b_fin"] = side_finish(A), side_finish(B)
         parts.append(X)
     D = pd.concat(parts, ignore_index=True).sort_values(["date", "card"], kind="stable").reset_index(drop=True)
     return D
 
 
+def _regime_start(when: str) -> str | None:
+    """The latest bonus-regime start on or before ``when`` (None before the first)."""
+    starts = [r for r in REGIME_STARTS if r <= when]
+    return max(starts) if starts else None
+
+
+def _k_from(vals: np.ndarray, dates: np.ndarray, j: int, when: str, window: int, default: float) -> float:
+    """Mean of the ``window`` cards before index ``j``; from a regime start on, only that regime's cards once there are
+    REGIME_MIN_CARDS of them (until then the usual window, so the switch-over is never a jump to a tiny sample)."""
+    reg = _regime_start(when)
+    if reg is not None:
+        r0 = int(np.searchsorted(dates, reg, side="left"))
+        if j - r0 >= REGIME_MIN_CARDS:
+            return float(vals[max(r0, j - window):j].mean())
+    prev = vals[max(0, j - window):j]
+    return float(prev.mean()) if len(prev) >= 5 else default
+
+
 def expected_awards(D: pd.DataFrame, window: int = K_WINDOW) -> pd.DataFrame:
     """Per card (index), the expected number of FOTN / POTN bouts: the mean over the ``window`` previous cards (by
-    date, strictly earlier) - point-in-time, so it can be used in the backtest. The first cards use DEFAULT_K."""
+    date, strictly earlier; from a bonus-regime start only the cards of that regime, see ``_k_from``) - point-in-time,
+    so it can be used in the backtest. The first cards use DEFAULT_K."""
     cards = D.groupby("card").agg(date=("date", "first"), fotn=("fotn", "sum"), potn=("potn", "sum")).sort_values("date")
     out = {}
+    dates = cards["date"].to_numpy().astype(str)
     for a in ("fotn", "potn"):
         vals = cards[a].to_numpy(dtype=float)
-        dates = cards["date"].to_numpy()
-        ks = []
-        for i in range(len(cards)):
-            j = np.searchsorted(dates, dates[i], side="left")       # cards strictly before this date
-            prev = vals[max(0, j - window):j]
-            ks.append(float(prev.mean()) if len(prev) >= 5 else DEFAULT_K[a])
-        out[f"k_{a}"] = ks
+        out[f"k_{a}"] = [_k_from(vals, dates, int(np.searchsorted(dates, dates[i], side="left")), dates[i], window,
+                                 DEFAULT_K[a]) for i in range(len(cards))]
     return pd.DataFrame(out, index=cards.index)
 
 
-def live_k(D: pd.DataFrame | None = None, window: int = K_WINDOW) -> dict[str, float]:
-    """Expected FOTN / POTN bouts of the next card: the mean of the last ``window`` cards with bonus data."""
+def live_k(D: pd.DataFrame | None = None, window: int = K_WINDOW, when: str | None = None) -> dict[str, float]:
+    """Expected FOTN / POTN bouts of the next card: the mean of the last ``window`` cards with bonus data (of the
+    current bonus regime once it has REGIME_MIN_CARDS cards)."""
     if D is None or D.empty:
         return dict(DEFAULT_K)
     cards = D.groupby("card").agg(date=("date", "first"), fotn=("fotn", "sum"), potn=("potn", "sum")).sort_values("date")
-    tail = cards.tail(window)
-    return {"fotn": float(tail["fotn"].mean()), "potn": float(tail["potn"].mean())}
+    dates = cards["date"].to_numpy().astype(str)
+    when = when or date.today().isoformat()
+    return {a: _k_from(cards[a].to_numpy(dtype=float), dates, len(cards), max(when, dates[-1]), window, DEFAULT_K[a])
+            for a in ("fotn", "potn")}
 
 
 # =============================================================================================== scorer
@@ -405,7 +491,8 @@ class Scorer:
 
             self.model = lgb.LGBMClassifier(n_estimators=250, learning_rate=0.03, num_leaves=8, min_child_samples=80,
                                             subsample=0.8, subsample_freq=1, colsample_bytree=0.7, reg_lambda=10.0,
-                                            random_state=7, verbose=-1)
+                                            random_state=7, n_jobs=1, verbose=-1)   # one thread: small data, and
+            # LightGBM's default OpenMP threading can stall on a busy shared machine
             self.model.fit(F, y)
         else:
             from sklearn.linear_model import LogisticRegression
@@ -469,10 +556,21 @@ def card_metrics(p: np.ndarray, y: np.ndarray, card: np.ndarray, award: str, see
     return out
 
 
+def card_scores(model: "Scorer", X: pd.DataFrame, award: str) -> np.ndarray:
+    """A scorer's log-odds for the bouts of ``X``, with the weight-miss eligibility rule for POTN (``potn_offset``;
+    needs the ``miss_a`` / ``miss_b`` / ``a_fin`` / ``b_fin`` columns, else no rule)."""
+    s = model.score(X)
+    if award == "potn" and all(c in X for c in ("miss_a", "miss_b", "a_fin", "b_fin")):
+        s = s + potn_offset(X["miss_a"], X["miss_b"], X["a_fin"], X["b_fin"])
+    return s
+
+
 def _fit_predict(kind: str, feats: list[str] | None, tr: pd.DataFrame, te: pd.DataFrame, award: str,
                  k: pd.DataFrame) -> np.ndarray:
-    m = Scorer(kind, feats).fit(tr, tr[award])
-    return normalise(m.score(te), te["card"].to_numpy(), k[f"k_{award}"])
+    """``feats`` None = the model (the award's features + the eligibility rule); a list = a baseline (no rule)."""
+    m = Scorer(kind, AWARD_FEATURES[award] if feats is None else feats).fit(tr, tr[award])
+    s = card_scores(m, te, award) if feats is None else m.score(te)
+    return normalise(s, te["card"].to_numpy(), k[f"k_{award}"])
 
 
 def backtest(D: pd.DataFrame, first_year: int = FIRST_TEST_YEAR, progress: Callable[[float, str], None] | None = None
@@ -591,8 +689,9 @@ def train(progress: Callable[[float, str], None] | None = None, with_backtest: b
         bt, per_bout = old.get("backtest"), None
         kinds = old.get("kinds") or {"fotn": DEFAULT_KIND, "potn": DEFAULT_KIND}
     progress(0.9, f"Fitting the production BonusCast scorers ({kinds})")
-    models = {a: Scorer(kinds[a]).fit(D, D[a]) for a in ("fotn", "potn")}
-    explain = {a: (models[a] if kinds[a] == "logit" else Scorer("logit").fit(D, D[a])) for a in ("fotn", "potn")}
+    models = {a: Scorer(kinds[a], AWARD_FEATURES[a]).fit(D, D[a]) for a in ("fotn", "potn")}
+    explain = {a: (models[a] if kinds[a] == "logit" else Scorer("logit", AWARD_FEATURES[a]).fit(D, D[a]))
+               for a in ("fotn", "potn")}
     from .bonuses import coverage
 
     bundle = {"models": models, "explain": explain, "kinds": kinds, "version": MODEL_VERSION, "backtest": bt,
@@ -756,9 +855,16 @@ def predict_card(event: dict, bundle: dict | None = None, ctx=None, picks: dict 
         title, rd = bout_format(r["weight_class"], r["fighter1_id"], r["fighter2_id"], bool(r["is_main_event"]), champs)
         titles.append(bool(title))
         rows.append(_context_rows(i, n, rd, title, r["weight_class"], event.get("event_type") == "numbered"))
-    X = bout_features(A, B, pd.DataFrame(rows), ha, hb)
+    # missed weight at the official weigh-ins (the fight-week step re-reads the event article on every update)
+    wm = weight_misses()
+    miss_a = np.array([float(bool(f) and (f, when) in wm) for f in ids_a])
+    miss_b = np.array([float(bool(f) and (f, when) in wm) for f in ids_b])
+    ctx_rows = pd.DataFrame(rows)
+    ctx_rows["miss_n"] = miss_a + miss_b
+    X = bout_features(A, B, ctx_rows, ha, hb)
+    X["miss_a"], X["miss_b"], X["a_fin"], X["b_fin"] = miss_a, miss_b, side_finish(A), side_finish(B)
     k = bundle.get("k") or DEFAULT_K
-    p = {a: normalise_card(bundle["models"][a].score(X), k[a]) for a in ("fotn", "potn")}
+    p = {a: normalise_card(card_scores(bundle["models"][a], X, a), k[a]) for a in ("fotn", "potn")}
     names_a = [ctx.names.get(f, r["fighter1_name"]) if f else r["fighter1_name"] for f, r in zip(ids_a, card)]
     names_b = [ctx.names.get(f, r["fighter2_name"]) if f else r["fighter2_name"] for f, r in zip(ids_b, card)]
 
@@ -776,6 +882,12 @@ def predict_card(event: dict, bundle: dict | None = None, ctx=None, picks: dict 
         except Exception as exc:     # reasons are a bonus: never lose the predictions over them
             log.warning("BonusCast reasons failed: %s", exc)
             reasons[a] = [None] * n
+    for i in range(n):        # the eligibility rule overrides the POTN reason
+        missed = [nm for nm, m in ((names_a[i], miss_a[i]), (names_b[i], miss_b[i])) if m]
+        if len(missed) == 2:
+            reasons["potn"][i] = "Both fighters missed weight - neither is eligible for a bonus"
+        elif missed:
+            reasons["potn"][i] = f"{missed[0]} missed weight - not eligible for a bonus"
     # who would most likely earn the Performance of the Night: KnockoutCast's finish chances when available
     by_pair = {}
     for bp in (picks or {}).get("bouts") or []:
@@ -794,13 +906,16 @@ def predict_card(event: dict, bundle: dict | None = None, ctx=None, picks: dict 
             ra = float(np.nan_to_num(A["ko_rate"].iloc[i] + A["sub_rate"].iloc[i]))
             rb = float(np.nan_to_num(B["ko_rate"].iloc[i] + B["sub_rate"].iloc[i]))
             lean, lean_name = (fa, names_a[i]) if ra >= rb else (fb, names_b[i])
+        if miss_a[i] != miss_b[i]:         # only the fighter who made weight can collect the bonus
+            lean, lean_name = (fb, names_b[i]) if miss_a[i] else (fa, names_a[i])
         bouts.append({"fighter1": {"fighter_id": fa, "name": names_a[i]}, "fighter2": {"fighter_id": fb, "name": names_b[i]},
                       "is_main_event": bool(r["is_main_event"]) or i == 0, "card_position": i, "title_fight": titles[i],
                       "weight_class": r["weight_class"],
                       "p_fotn": float(p["fotn"][i]), "p_potn": float(p["potn"][i]),
                       "rank_fotn": int(rank["fotn"][i]), "rank_potn": int(rank["potn"][i]),
                       "fotn_reason": reasons["fotn"][i], "potn_reason": reasons["potn"][i],
-                      "potn_lean": {"fighter_id": lean, "name": lean_name}})
+                      "potn_lean": {"fighter_id": lean, "name": lean_name},
+                      "missed_weight": [nm for nm, m in ((names_a[i], miss_a[i]), (names_b[i], miss_b[i])) if m]})
     return {"available": True, "event": {"event_id": event.get("event_id"), "name": event["name"], "date": event["date"],
                                           "path": _event_path(event["name"], event["date"])},
             "expected": {"fotn": round(float(k["fotn"]), 2), "potn": round(float(k["potn"]), 2)},

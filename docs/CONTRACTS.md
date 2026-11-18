@@ -451,7 +451,7 @@ Probabilities are 0..1; on a card the `p_fotn` add up to the expected number of 
 ```ts
 // data/bonuses/index.json
 {
-  model: { name: "BonusCast"; label: string };            // label e.g. "BonusCast 1.0"
+  model: { name: "BonusCast"; label: string };            // label e.g. "BonusCast 1.5"
   as_of: string;                                          // YYYY-MM-DD
   evaluation: Evaluation | null;                          // null before the first backtest
   events: { event_id: string; name: string; date: string; bouts: number; top_fotn: string | null }[];
@@ -461,13 +461,14 @@ Probabilities are 0..1; on a card the `p_fotn` add up to the expected number of 
   event: { event_id: string; name: string; date: string; path: string | null };   // path: /predictions/<slug>
   as_of: string;
   model: { name: "BonusCast"; label: string };
-  expected: { fotn: number; potn: number };               // expected awarded bouts (mean of the last 30 cards)
+  expected: { fotn: number; potn: number };               // expected awarded bouts (mean of the last 30 cards of the bonus regime)
   bouts: { fighter1: { fighter_id: string | null; name: string }; fighter2: { fighter_id: string | null; name: string };
            is_main_event: boolean; card_position: number;  // 0 = main event
            title_fight: boolean; weight_class: string | null;
            p_fotn: number; p_potn: number; rank_fotn: number; rank_potn: number;   // rank 1 = most likely on the card
            fotn_reason: string; potn_reason: string;      // one line each
-           potn_lean: { fighter_id: string | null; name: string } }[];   // the fighter more likely to earn the POTN
+           potn_lean: { fighter_id: string | null; name: string };      // the fighter more likely to earn the POTN
+           missed_weight: string[] }[];                   // fighters who missed weight at the weigh-ins (not eligible)
   top_fotn: { fight: string; p: number; reason: string }[];              // top 3
   top_potn: { fight: string; p: number; lean: string; reason: string }[]; // top 4
   evaluation: Evaluation | null;
