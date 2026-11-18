@@ -123,6 +123,21 @@ def test_expected_awards_use_earlier_cards_only():
     assert abs(K.loc["c8", "k_potn"] - (1 + 1 + 1 + 3 + 3) / 5) < 1e-9   # c3-c7, never c8 itself
 
 
+def test_expected_awards_restart_at_the_2026_bonus_regime(monkeypatch):
+    monkeypatch.setattr(BC, "REGIME_STARTS", ("2020-02-01",))
+    rows = []
+    for i in range(40):           # 30 cards before the regime with 3 POTN each, then 10 with 1 each
+        d = f"2020-01-{i + 1:02d}" if i < 30 else f"2020-02-{i - 29:02d}"
+        for j in range(4):
+            rows.append({"card": f"c{i}", "date": d, "fotn": int(j == 0), "potn": int(j < (3 if i < 30 else 1))})
+    D = pd.DataFrame(rows)
+    K = BC.expected_awards(D, window=30)
+    assert K.loc["c33", "k_potn"] == (27 * 3 + 3 * 1) / 30      # 3 regime cards: still the plain window
+    assert K.loc["c35", "k_potn"] == 1.0                        # 5 regime cards: only those
+    assert BC.live_k(D, window=30, when="2020-03-01")["potn"] == 1.0
+    assert BC.live_k(D, window=30, when="2020-01-31")["potn"] == 1.0      # the last card's regime counts
+
+
 def test_bonus_history_is_point_in_time(tmp_db):
     with db.session() as conn:
         for row in (("e1", "b1", None, "fotn", "2020-01-01"), ("e1", "b1", "a", "potn", "2020-01-01"),
@@ -145,6 +160,38 @@ def test_card_metrics_baselines():
     m = BC.card_metrics(p, y, np.array(["a"] * 3 + ["b"] * 3), "fotn")
     assert m["n_cards"] == 2 and m["top1"] == 0.5 and m["hit_top2"] == 1.0
     assert 0 < m["log_loss"] < 1
+
+
+def test_weight_misses_from_weigh_in_reports_only(tmp_db):
+    rows = [("e1", "a", "2020-01-01", "At the weigh-ins, A weighed in at 157.5 pounds, 1.5 pounds over the limit."),
+            ("e1", "b", "2020-01-01", "Fight of the Night: A vs. B (B was ineligible due to missing weight at the weigh-ins)"),
+            ("e2", "c", "2020-02-01", "The bout was originally scheduled for an earlier event, but C missed weight at the weigh-ins."),
+            ("e2", "d", "2020-02-01", "D missed weight by two pounds."),
+            ("e3", "e", "2020-03-01", "Afterwards, E stated his win should have an asterisk, since he was overweight.")]
+    with db.session() as conn:
+        for r in rows:
+            conn.execute("INSERT INTO weight_misses(event_id, fighter_id, event_date, sentence) VALUES (?,?,?,?)", r)
+    # post-fight notes (bonus lines, results) and misses at an earlier event are not used
+    assert BC.weight_misses() == {("a", "2020-01-01"), ("d", "2020-02-01")}
+
+
+def test_potn_eligibility_rule():
+    off = BC.potn_offset([0, 1, 0, 1], [0, 0, 1, 1], [0.3, 0.3, 0.3, 0.3], [0.1, 0.1, 0.1, 0.1])
+    m = np.exp(off)
+    assert m[0] == 1.0                                              # nobody missed weight
+    r = BC.MISS_POTN_FACTOR
+    assert abs(m[1] - (1 - 0.75 * (1 - r))) < 1e-9                 # A (3/4 of the finish chances) missed weight
+    assert abs(m[2] - (1 - 0.25 * (1 - r))) < 1e-9
+    assert abs(m[3] - r) < 1e-9                                     # both missed: almost no chance
+    # the rule only moves the card's expected POTN between bouts
+    X = pd.DataFrame({"miss_a": [1.0, 0, 0], "miss_b": [0, 0, 0.0], "a_fin": [0.5] * 3, "b_fin": [0.5] * 3})
+
+    class Flat:
+        def score(self, X):
+            return np.zeros(len(X))
+    p = BC.normalise_card(BC.card_scores(Flat(), X, "potn"), 1.5)
+    assert abs(p.sum() - 1.5) < 1e-6 and p[0] < p[1] and abs(p[1] - p[2]) < 1e-12
+    assert np.allclose(BC.card_scores(Flat(), X, "fotn"), 0.0)     # FOTN: no rule (the bout can still win it)
 
 
 def _live():
@@ -195,7 +242,7 @@ def test_export_shape_and_page_text():
 def test_model_names():
     from ufcpredictor import model_names
 
-    assert model_names.label("bonus") == "BonusCast 1.0"
+    assert model_names.label("bonus") == "BonusCast 1.5"
     assert model_names.all_models()["bonus"]["name"] == "BonusCast"
 
 
@@ -235,7 +282,13 @@ def test_train_live_log_and_score(tmp_db):
     from helpers import truncate_after
 
     w = _bonus_world()
+    b0 = w["bouts"][5]
+    with db.session() as conn:
+        conn.execute("INSERT INTO weight_misses(event_id, fighter_id, event_date, bout_id, sentence) VALUES (?,?,?,?,?)",
+                     (b0["event_id"], b0["fighter1_id"], next(e["date"] for e in w["events"] if e["event_id"] == b0["event_id"]),
+                      b0["bout_id"], "At the weigh-ins, X missed weight."))
     D = BC.training_rows()
+    assert D.loc[D["bout_id"] == b0["bout_id"], "miss_n"].tolist() == [1.0] and D["miss_n"].sum() == 1
     assert D["card"].nunique() == 130 and set(D["fotn"].unique()) == {0, 1}
     assert (D.groupby("card")["fotn"].sum() == 1).all()
     T = w["events"][100]["date"]
@@ -258,9 +311,16 @@ def test_train_live_log_and_score(tmp_db):
                          " fighter1_id, fighter2_id, weight_class, first_seen_at, last_seen_at) VALUES "
                          "('up1','espn',?,?,?,?,?,?,'Lightweight',?,?)",
                          (i, int(i == 0), a.upper(), b.upper(), a, b, db.utcnow_iso(), db.utcnow_iso()))
+        # fighter fs[2] missed weight at the Friday weigh-ins of the upcoming card
+        conn.execute("INSERT INTO weight_misses(event_id, fighter_id, event_date, sentence) VALUES ('up1', ?, ?, ?)",
+                     (fs[2], future, "At the weigh-ins, C weighed in at 158 pounds, two pounds over the limit."))
     live = BC.live_predictions()
     assert len(live["events"]) == 1
     ev = live["events"][0]
+    miss = next(b for b in ev["bouts"] if b["fighter1"]["fighter_id"] == fs[2])
+    assert miss["potn_reason"] == f"{miss['fighter1']['name']} missed weight - not eligible for a bonus"
+    assert miss["potn_lean"]["fighter_id"] == fs[3] and miss["missed_weight"] == [miss["fighter1"]["name"]]
+    assert all(b["missed_weight"] == [] for b in ev["bouts"] if b is not miss)
     k = BC.load()["k"]
     assert abs(sum(b["p_fotn"] for b in ev["bouts"]) - k["fotn"]) < 1e-5
     assert abs(sum(b["p_potn"] for b in ev["bouts"]) - k["potn"]) < 1e-5

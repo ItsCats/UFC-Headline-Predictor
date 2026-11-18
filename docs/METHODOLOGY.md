@@ -696,21 +696,68 @@ streaks, layoff. Career rates are shrunk toward typical UFC values by 3 pseudo-f
 evidence; a debutant gets the typical value) - FOTN log loss 0.2239 -> 0.2229, POTN unchanged. Bonus history: FOTN /
 POTN at EARLIER events, bonuses per UFC fight, bonuses in the last three fights. The bout and the card: main / co-main
 event, card position (from the top and from the bottom, relative), card size, 3 or 5 rounds, title fight, division
-weight, women's bout, numbered event. Live, the card order is the announced card's (`scheduled_bouts`) and the title /
-five-round flags come from `fight_picks.bout_format`.
+weight, women's bout, numbered event. Fight week (BonusCast 1.5): how many of the two fighters missed weight at the
+official weigh-ins (FOTN scorer only; POTN uses the eligibility rule below). Misses come from `weight_misses`
+(`fight_week.py`, the weigh-in notes of the Wikipedia event articles) and only from weigh-in reports: sentences that
+are post-fight notes ("... was ineligible for the bonus", "X won via ...", "Afterwards ...") or about a miss at an
+earlier event are skipped, so the backtest only uses what was public on fight day (333 of the 8,130 rows have a miss,
+10 with both fighters; FOTN rate 3.9% vs 7.4%, POTN 12.6% vs 21.2%). Live, the update step re-reads the upcoming event's article on every run (the daily run and the
+fight-night refreshes, all before the "track" and export steps), so Friday's weigh-ins reach the Saturday predictions
+and the bonus log before the card starts. Live, the card order is the announced card's (`scheduled_bouts`) and the
+title / five-round flags come from `fight_picks.bout_format`.
 
 **Within-card normalisation.** A scorer gives each bout a log-odds score s; the probabilities are
 
     p_i = sigmoid(s_i + c),   c chosen (bisection) so that  sum_i p_i = K
 
 with K the expected number of awarded bouts on the card: the mean over the 30 previous cards with bonus data (strictly
-earlier; FOTN about 0.8-1, POTN about 2-3.5 depending on the era). The scores only decide how the card's expected
+earlier; FOTN about 0.8-1, POTN about 2-3.5 depending on the era). From UFC 324 (24 January 2026: $100k bonuses plus
+$25k for every other finish) K uses only the cards of that regime once there are five of them (BonusCast 1.5; the
+regime's cards so far average 0.74 FOTN and 2.51 POTN bouts and 7.3 finishes, against 0.64 / 2.74 / 6.2 in 2025).
+**Missed weight** (BonusCast 1.5): a fighter who misses weight is not eligible for bonus money (the opponent can still
+collect it), so before the normalisation the POTN score of such a bout gets log(m) added, m = 1 - s x (1 - 0.07), with
+s the misser's share of the bout's finish chances (the two shrunk finish-win rates) and 0.07 the measured ratio (a
+fighter who missed weight won POTN after 2.9% of finish wins, against 42.7% normally); both missed: m = 0.07. The card
+total stays K, so the freed share goes to the other bouts. The scores only decide how the card's expected
 bonuses are shared out - the multi-winner version of MatchCast's / CardCast's conditional logit. Scorers compared: an
 L2 logistic regression (standardised, median-imputed; C = 0.01, tested 0.01-1) and LightGBM (250 shallow trees); the
 one with the lower backtest log loss is used - the logistic regression, for both awards. KnockoutCast's out-of-sample
 finish probability was tested as an extra feature (2015-2026: POTN log loss 0.5006 -> 0.5003, FOTN 0.2147 -> 0.2149)
 and left out. One-line reasons come from the logistic regression's contributions grouped into card slot, finishers,
 power, durability, pace, earlier bonuses, closeness, experience and division.
+
+**BonusCast 1.5: what was tested** (`research_notes` items #32-#35 and the "entertainment history" idea; the logistic
+scorer in the same year-by-year backtest, 2012-2026, 578 cards; each row adds one item to the row it names, log loss per
+bout to 5 decimals, "years" = test years with a lower log loss out of 15). Adopted only when the log loss improves and
+top-1 / top-2 do not get materially worse. The card-level items (#34, #35) only change K, so they cannot change any
+ranking.
+
+| Item | Added to | FOTN top-1 | FOTN top-2 prec. / hit | FOTN log loss (years) | POTN top-2 prec. / hit | POTN log loss (years) | Verdict |
+|---|---|---|---|---|---|---|---|
+| BonusCast 1.0 | - | 28.4% | 21.6% / 43.0% | 0.22285 | 38.9% / 64.2% | 0.49170 | - |
+| #32 missed weight: FOTN feature (0/1/2 fighters) | 1.0 | 28.9% | 21.6% / 43.0% | 0.22281 (9) | 38.9% / 64.2% | 0.49170 | adopted |
+| #32 missed weight: POTN eligibility rule | 1.0 | 28.4% | 21.6% / 43.0% | 0.22285 | 38.8% / 64.2% | **0.49012** (11) | adopted |
+| #32 both | 1.0 | 28.9% | 21.6% / 43.0% | 0.22281 (9) | 38.8% / 64.2% | 0.49012 (11) | **adopted** |
+| #33 closeness from the pre-fight line (fallback KnockoutCast's out-of-sample win chance, then Elo), FOTN | #32 | 27.8% | 22.1% / 44.1% | 0.22290 (11) | - | - | not adopted |
+| #33 the same, POTN | #32 | - | - | - | 38.7% / 63.7% | 0.49029 (6) | not adopted |
+| #33 line only (no fallback), both awards | #32 | 28.0% | 21.9% / 43.6% | 0.22287 (4) | 38.8% / 63.8% | 0.49032 (3) | not adopted |
+| #34 K from the card's expected finishes (KnockoutCast out-of-sample, else an in-house walk-forward finish model) | #32 | 28.9% | 21.6% / 43.0% | 0.22279 (9) | 38.8% / 64.2% | 0.48995 (11) | not adopted (gain 0.0002) |
+| #34 the same, in-house finish model only | #32 | 28.9% | 21.6% / 43.0% | 0.22279 (8) | 38.8% / 64.2% | 0.48999 (10) | not adopted |
+| #34 the same, career finish rates | #32 | 28.9% | 21.6% / 43.0% | 0.22284 (7) | 38.8% / 64.2% | 0.49010 (9) | not adopted |
+| #35 2026 regime: K from the regime's own cards | #32 | 28.9% | 21.6% / 43.0% | **0.22272** | 38.8% / 64.2% | **0.49000** | **adopted** (only 2026 cards change) |
+| #3 entertainment history (pace, knockdowns both ways, split decisions, "wars", strike closeness, two-way rounds; prior fights, shrunk), FOTN | #32 | 28.2% | 22.1% / 44.3% | 0.22273 (9) | - | - | not adopted (top-1 -0.7) |
+| #3 the same, POTN | #32 | - | - | - | 38.5% / 63.5% | 0.49108 (4) | not adopted |
+| #3 past "wars" only, FOTN | #32 | 28.4% | 21.9% / 43.6% | 0.22254 (6) | - | - | not adopted (top-1 -0.5, 6 of 15 years) |
+
+Notes. #33: the line covers 2019-04 onwards (3,411 of 8,130 rows); within-card normalisation removes the "no line" era
+effect, but the closeness adds nothing beyond Elo closeness, the slot and five rounds (an inverted-U term and a
+heavy-favourite term were also worse). The line stays an internal input of the fight-pick model only; BonusCast reads
+no odds. #34: the expected finishes move K by only ~3% per extra expected finish (fitted Poisson coefficient -0.03 FOTN,
++0.05 POTN per finish) - far less than the realised finishes do - and the log-loss gain (0.0002) does not justify a
+second model in the pipeline. #35 cannot be tested as a scorer feature (no 2026 cards are in any 2026 training set) and a
+constant per card cancels in the normalisation anyway, so it is tested as the K restart only; a shorter K window was
+worse (10 cards: FOTN 0.2236, POTN 0.4922). Not part of the items: a longer window (50 cards) lowered the log loss to
+0.22259 / 0.48971 (12 and 10 of 15 years); it was chosen on the test years, so it is left for a later version.
 
 **Backtest** (rolling origin by year: every card of year Y predicted by scorers fitted on all cards before 1 January
 Y; 578 cards, 6,876 bouts, 2012-2026). Baselines go through the same normalisation: equal shares; "main event" (a
@@ -720,28 +767,31 @@ five rounds); highest combined finish rate. Top-1 / top-2 are over the cards tha
 
 | Fight of the Night | Top-1 (the #1 pick won FOTN) | Top-2 precision | Top-2 hit | Log loss | Brier |
 |---|---|---|---|---|---|
-| **BonusCast (logistic, selected)** | **28.4%** | **21.6%** | **43.0%** | **0.2229** | **0.0588** |
-| LightGBM | 26.0% | 21.0% | 41.9% | 0.2267 | 0.0597 |
-| Main event always FOTN | 25.6% | 17.3% | 34.6% | 0.2360 | 0.0607 |
-| Card position | 25.6% | 20.3% | 40.3% | 0.2291 | 0.0599 |
-| Highest combined finish rate | 19.4% | 15.6% | 31.3% | 0.2391 | 0.0615 |
-| Equal shares | 8.6% | 9.0% | 18.1% | 0.2445 | 0.0622 |
+| **BonusCast 1.5 (logistic, selected)** | **28.9%** | **21.6%** | **43.0%** | **0.2227** | **0.0588** |
+| BonusCast 1.0 (logistic) | 28.4% | 21.6% | 43.0% | 0.2229 | 0.0588 |
+| LightGBM | 25.1% | 20.5% | 40.7% | 0.2268 | 0.0597 |
+| Main event always FOTN | 25.6% | 17.3% | 34.6% | 0.2359 | 0.0607 |
+| Card position | 25.6% | 20.3% | 40.3% | 0.2290 | 0.0599 |
+| Highest combined finish rate | 19.4% | 15.6% | 31.3% | 0.2390 | 0.0614 |
+| Equal shares | 8.6% | 9.0% | 18.1% | 0.2444 | 0.0622 |
 
 | Performance of the Night | Top-1 (the #1 bout produced a POTN) | Top-2 precision | Top-2 hit | Top-3 precision | Log loss |
 |---|---|---|---|---|---|
-| **BonusCast (logistic, selected)** | 43.1% | **38.9%** | **64.2%** | **34.6%** | **0.4917** |
-| LightGBM | 42.1% | 36.3% | 61.6% | 33.2% | 0.4966 |
-| Main event first | **44.2%** | 33.0% | 57.9% | 28.0% | 0.5049 |
-| Card position | 44.2% | 36.1% | 59.1% | 33.0% | 0.4959 |
-| Highest combined finish rate | 38.3% | 35.9% | 61.2% | 32.3% | 0.5037 |
-| Equal shares | 21.5% | 21.8% | 39.3% | 22.6% | 0.5157 |
+| **BonusCast 1.5 (logistic, selected)** | 43.1% | **38.8%** | **64.2%** | **34.9%** | **0.4900** |
+| BonusCast 1.0 (logistic) | 43.1% | 38.9% | 64.2% | 34.6% | 0.4917 |
+| LightGBM | 41.2% | 36.7% | 62.1% | 33.6% | 0.4948 |
+| Main event first | **44.2%** | 33.0% | 57.9% | 28.0% | 0.5048 |
+| Card position | 44.2% | 36.1% | 59.1% | 33.0% | 0.4958 |
+| Highest combined finish rate | 38.3% | 35.9% | 61.2% | 32.3% | 0.5036 |
+| Equal shares | 21.5% | 21.8% | 39.3% | 22.6% | 0.5156 |
 
-Honest reading: the card slot carries most of the signal. BonusCast beats "main event always FOTN" by under 3 points
-of top-1 (28.4% vs 25.6%) and the card-position baseline by 0.006 in log loss; for POTN its #1 pick is no better than
-simply naming the main event (43.1% vs 44.2%), and its gain is in ranking the rest of the card (top-2 precision 38.9%
-vs 33.0-36.1%). By year FOTN top-1 ranges from 17% (2012, 2018) to 38% (2022); POTN top-2 precision from 29% (2013,
-2020) to 45% (2023, 2026). Calibration is good below 45%; the few POTN chances above 45% (mostly main events) came in
-45% of the time against 53% predicted. Report: `data/artifacts/bonuscast_backtest.json` (+ a per-bout CSV), rewritten
+Honest reading: the card slot carries most of the signal. BonusCast beats "main event always FOTN" by about 3 points
+of top-1 (28.9% vs 25.6%) and the card-position baseline by 0.006 in log loss; for POTN its #1 pick is no better than
+simply naming the main event (43.1% vs 44.2%), and its gain is in ranking the rest of the card (top-2 precision 38.8%
+vs 33.0-36.1%). Version 1.5 mostly improves the POTN probabilities (log loss 0.4917 -> 0.4900, the weight-miss rule
+and the 2026 K); the rankings barely move (FOTN top-1 +0.5 points = about two cards, POTN top-2 precision -0.1). By
+year FOTN top-1 ranges from 18% (2018) to 38% (2022); POTN top-2 precision from 29% (2013) to 46% (2026). Calibration
+is good below 45%; the few POTN chances above 45% (mostly main events) came in 47% of the time against 53% predicted. Report: `data/artifacts/bonuscast_backtest.json` (+ a per-bout CSV), rewritten
 only by a full run.
 
 **Live.** `python -m ufcpredictor bonuscast` (`--no-backtest` daily in the pipeline, the full backtest weekly, a few
@@ -750,4 +800,6 @@ minutes; `--fetch` reads the articles first - normally the update step's Wikiped
 card begins) and scores it once the event's bonuses are stored; `live_record.json` gains `bonus` (per scored card: did
 the #1 FOTN pick win FOTN, how many of the top-2 POTN picks produced one). The export writes `data/bonuses/` (see
 `docs/CONTRACTS.md` §9) and the event / fight pages show the top picks with a reason each; "most likely for X" names
-the fighter KnockoutCast gives the higher finish chance (else the higher career finish rate).
+the fighter KnockoutCast gives the higher finish chance (else the higher career finish rate), and always the fighter
+who made weight when the other did not; such a bout's POTN reason reads "X missed weight - not eligible for a bonus"
+(both: "Both fighters missed weight - neither is eligible for a bonus") and the bout lists `missed_weight`.
