@@ -1191,6 +1191,7 @@ def build(out: Path, profiled: list[tuple[str, str, dict]] | None = None) -> dic
     _preview_images(out, events, pages, dreams)
     changed = write(out, pages)
     _write(out.parent / f"{out.name}-indexnow.json", {"urls": changed, "generated_at": db.utcnow_iso()})
+    from .seo_i18n import build_localized; build_localized(out, events, f)   # Spanish / Portuguese pages (seo_i18n.py)
     log.info("SEO: %d pages (%d events, %d past, %d fighters), %d changed today", len(pages), len(events), len(past), n_f,
              len(changed))
     return {"pages": len(pages), "changed": len(changed), "next_fight": next_fight}

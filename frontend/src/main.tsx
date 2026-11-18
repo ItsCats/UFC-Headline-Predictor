@@ -11,7 +11,17 @@ import { App } from "./App";
 import { initDataMode } from "./api/client";
 import "./styles/global.css";
 
+/**
+ * The Spanish (/es/...) and Portuguese (/pt/...) event and fight pages are static HTML written by seo_i18n.py:
+ * the prerendered page is the page, so the app does not take it over. An unknown /es/ or /pt/ URL (served the bare
+ * shell with a 404) has no prerendered page, and the app still starts to show its "not found" page.
+ */
+function isStaticLocalizedPage(path: string, root: Element | null): boolean {
+  return /^\/(es|pt)(\/|$)/.test(path) && root?.querySelector("[data-static]") != null;
+}
+
 async function bootstrap(): Promise<void> {
+  if (isStaticLocalizedPage(window.location.pathname, document.getElementById("root"))) return;
   if (import.meta.env.DEV && import.meta.env.VITE_USE_MOCKS === "1") {
     const { installMockApi } = await import("./mocks/install");
     installMockApi();
