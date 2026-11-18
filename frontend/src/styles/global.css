@@ -2621,6 +2621,149 @@ details.disclosure.card > summary {
   color: var(--text-secondary);
 }
 
+/* Spanish / Portuguese pages (seo_i18n.py): static HTML the app never replaces, so they get a finished look */
+.pre-static {
+  max-width: 880px;
+  padding: 0 16px 32px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.pre-static a {
+  color: var(--link);
+}
+.pre-static .pre-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  background: var(--nav-bg);
+  /* full-width black bar from inside the centred column */
+  box-shadow: 0 0 0 100vmax var(--nav-bg);
+  clip-path: inset(0 -100vmax);
+}
+.pre-static .pre-brand {
+  color: var(--nav-text);
+  font-family: var(--font-display);
+  font-stretch: condensed;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.pre-static .pre-brand:hover {
+  text-decoration: none;
+}
+.pre-lang {
+  display: flex;
+  gap: 4px;
+}
+.pre-lang a,
+.pre-lang span {
+  min-width: 36px;
+  padding: 5px 8px;
+  border: 1px solid var(--nav-border);
+  color: var(--nav-muted);
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+  line-height: 1.2;
+}
+.pre-static .pre-lang a {
+  color: var(--nav-text);
+}
+.pre-static .pre-lang a:hover {
+  border-color: var(--nav-text);
+  text-decoration: none;
+}
+.pre-lang [aria-current] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.pre-static .pre-nav {
+  margin: 0 0 18px;
+  padding: 10px 0;
+}
+.pre-static h1 {
+  font-size: 30px;
+  margin: 6px 0 12px;
+}
+.pre-static h2 {
+  font-size: 21px;
+  margin: 28px 0 10px;
+  padding-top: 10px;
+  border-top: 2px solid var(--rule);
+}
+.pre-static h3 {
+  font-size: 16px;
+  text-transform: none;
+  font-family: var(--font-body);
+  margin: 16px 0 4px;
+}
+.pre-static .pre-note {
+  margin: 14px 0;
+  padding: 8px 12px;
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+  font-size: 14px;
+  font-weight: 600;
+}
+.pre-static table {
+  margin: 8px 0 14px;
+  font-variant-numeric: tabular-nums;
+}
+.pre-static thead th {
+  background: var(--surface-2);
+  font-size: 12px;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.pre-static tbody tr:nth-child(even) {
+  background: var(--band);
+}
+.pre-static tbody th {
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.pre-static li {
+  margin: 4px 0;
+}
+.pre-static code {
+  font-size: 12px;
+  word-break: break-all;
+}
+.pre-static .pre-cta a:first-child {
+  display: inline-block;
+  margin: 4px 0;
+  padding: 9px 14px;
+  background: var(--accent);
+  color: #fff;
+}
+.pre-static .pre-cta a:first-child:hover {
+  background: var(--accent-strong);
+  text-decoration: none;
+}
+@media (max-width: 600px) {
+  .pre-static {
+    font-size: 15px;
+  }
+  .pre-static h1 {
+    font-size: 25px;
+  }
+  .pre-static h2 {
+    font-size: 19px;
+  }
+  .prerender table {
+    font-size: 13px;
+  }
+  .prerender th,
+  .prerender td {
+    padding: 6px 5px;
+  }
+}
+
 /* ---- confidence labels, embeds ------------------------------------------------------------------------- */
 .tier-badge {
   text-decoration: none;
