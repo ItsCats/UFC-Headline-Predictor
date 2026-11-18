@@ -344,6 +344,57 @@ def test_live_replacements(tmp_db):
     assert out[0] == ("b", 12.0)          # from the withdrawal note: Alpha One's opponent pulled out
     assert out[1] == ("e", 10.0)          # a late addition to an announced card
     assert out[2][0] is None              # booked two months out
+    # v6: the event article's bout changes come first (read on every data update, so a late change reaches the picks)
+    with db.session() as conn:
+        db.upsert_many(conn, "bout_changes", [{"event_id": "up", "fighter_id": "h", "event_date": ev_day.isoformat(),
+                                               "bout_id": None, "report_date": None, "days_before": 5, "source": "t",
+                                               "sentence": "Hotel stepped in."}], ["event_id", "fighter_id"])
+        db.upsert_many(conn, "fight_week_state", [{"title": "UFC X", "event_id": "up", "event_date": "2001-01-01"}], ["title"])
+    R = F.Replacements(SimpleNamespace(history=SimpleNamespace(bouts=bouts)))
+    out = R.live({"event_id": "up", "date": ev_day.isoformat()}, card)
+    assert out[2] == ("h", 5.0) and out[0] == ("b", 12.0)
+    assert F.short_notice([1.0, 1.0, 1.0, 0.0, float("nan")], [5.0, 30.0, float("nan"), float("nan"), float("nan")])[:4] == \
+        [1.0, 0.0, 0.0, 0.0]
+
+
+def test_fight_week_shift(tmp_db, monkeypatch):
+    """v6: short-notice replacements shift P(win) through a coefficient fitted inside the training data."""
+    make_world(n_events=60)
+    D = F.training_data(_ctx(), start="2000-01-01").reset_index(drop=True)
+    assert {"a_short_notice", "b_short_notice", "d_short_notice"} <= set(D.columns)
+    # the short-notice fighter loses most of the time in this world
+    rng = np.random.default_rng(0)
+    flag = rng.random(len(D)) < 0.3
+    a_won = D["y"].to_numpy() < 3
+    lose_a = flag & (~a_won | (rng.random(len(D)) < 0.15))
+    lose_b = flag & ~lose_a
+    D["a_short_notice"] = lose_a.astype(float)
+    D["b_short_notice"] = lose_b.astype(float)
+    D["d_short_notice"] = D["a_short_notice"] - D["b_short_notice"]
+    monkeypatch.setattr(F, "FIGHT_WEEK_INNER_YEARS", 1)
+    monkeypatch.setattr(F, "FIGHT_WEEK_MIN_FLAGGED", 10)
+    m = F.FightPickModel().fit(D)
+    assert m.fw is not None and m.fw["beta"] < -0.3 and "d_short_notice" not in m.cols   # not a tree / regression input
+    off = F.FightPickModel(fight_week=False).fit(D)
+    assert off.fw is None
+    X = D.head(60).reset_index(drop=True)
+    p, q, p0 = m.outcome_proba(X), m.outcome_proba(F._swap(X)), off.outcome_proba(X)
+    assert np.allclose(p, q[:, F.SWAP], atol=1e-9) and np.allclose(p.sum(axis=1), 1)     # still corner symmetric
+    s = X["d_short_notice"].to_numpy()
+    assert np.allclose(p[s == 0], p0[s == 0])                                             # no replacement: no change
+    pa, pa0 = p[:, :3].sum(axis=1), p0[:, :3].sum(axis=1)
+    assert (pa[s > 0] < pa0[s > 0]).all() and (pa[s < 0] > pa0[s < 0]).all()
+    assert np.allclose(p[:, :3] / pa[:, None], p0[:, :3] / pa0[:, None])                  # method shares kept
+    # the explanation names the replacement when it moved the pick
+    A = X[[c for c in X.columns if c.startswith("a_")]].rename(columns=lambda c: c[2:])
+    B = X[[c for c in X.columns if c.startswith("b_")]].rename(columns=lambda c: c[2:])
+    why = F.explain_picks(m, X, A, B, ["A"] * len(X), ["B"] * len(X), [bool(v >= 0.5) for v in pa])
+    i = int(np.flatnonzero(s > 0)[0])
+    keys = [f["key"] for f in why[i]["factors_for"] + why[i]["factors_against"]]
+    assert "replacement" in keys
+    # an old bundle without the attribute keeps working
+    del m.fw
+    assert np.allclose(m.outcome_proba(X), p0)
 
 
 # --------------------------------------------------------------------------- betting market (v5)
@@ -505,7 +556,7 @@ def test_predict_card_variants_contract(tmp_db, monkeypatch):
     v = card["variants"]
     assert set(v) == {"default", "market_name", "stats_name", "with_line"}
     assert v["default"] == "market" and v["with_line"] == 2
-    assert v["market_name"] == "KnockoutCast 3.0 (with betting odds)" and v["stats_name"] == "KnockoutCast 3.0 (stats only)"
+    assert v["market_name"] == "KnockoutCast 3.5 (with betting odds)" and v["stats_name"] == "KnockoutCast 3.5 (stats only)"
     keys = {"p_fighter1_wins", "pick", "outcomes", "p_decision", "p_ko", "p_sub", "finish_by_round", "why"}
     fav_bout, pickem, no_line = card["bouts"]
     for b in card["bouts"]:

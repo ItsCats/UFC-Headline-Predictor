@@ -873,6 +873,14 @@ def step_wikipedia_events(progress: Progress = _noop, full: bool = False) -> dic
                 log.info("no card for %s: %s", ev["wiki_title"], exc)
         cards.append(rec)
     n = _store_scheduled(cards, "wikipedia", index)
+    fight_week: dict[str, Any] = {}
+    try:   # weigh-ins (missed weight) and late replacements from the event articles; upcoming cards re-read every run
+        from .. import fight_week as FW
+
+        fight_week = FW.build(client, progress=lambda p, m: progress(0.85 + 0.05 * p, m))
+    except Exception as exc:     # optional enrichment: never fails the step
+        log.warning("fight-week notes failed: %s", exc)
+        fight_week = {"error": str(exc)}
     try:   # point-in-time article states (rumour/report signal) for numbered events: new history + current articles
         from ..sources import wiki_event_history as H
 
@@ -884,7 +892,7 @@ def step_wikipedia_events(progress: Progress = _noop, full: bool = False) -> dic
         log.warning("event article history failed: %s", exc)
     S.record_status(W.INFO.name, S.OK if failures == 0 else S.DEGRADED, records=n, data_as_of=date.today().isoformat(),
                     notes=f"{n} scheduled events from 'List of UFC events'; {failures} event pages without a parsable card")
-    return {"scheduled": n, "card_failures": failures}
+    return {"scheduled": n, "card_failures": failures, "fight_week": fight_week}
 
 
 def rankings_grid(start: date = date(2017, 9, 1), until: date | None = None) -> list[str]:

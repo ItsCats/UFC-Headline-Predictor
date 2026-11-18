@@ -131,6 +131,10 @@ def fighter_snapshots(ctx=None) -> dict[str, dict[str, Any]]:
         F._attach_sequential(A, ids, when, ratings, career)
         for c in F.REPL_SIDE:
             A[c] = math.nan
+        # a dream fight is booked in advance: no short-notice replacement (so the stats-only model's fight-week shift,
+        # which the browser model does not implement, is exactly zero)
+        for c in F.FIGHT_WEEK_SIDE:
+            A[c] = 0.0
         A = A.reindex(columns=F.SIDE_COLS)
         vals = A.to_numpy(dtype=float)
         for i, f in enumerate(ids):

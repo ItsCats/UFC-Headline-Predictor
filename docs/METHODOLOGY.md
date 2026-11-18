@@ -12,7 +12,7 @@ shown on the *Model Performance* page).
 | **UFCStats mirror** (`Greco1899/scrape_ufc_stats`, GitHub CSVs refreshed daily) | ✅ works | Primary history: every UFC event, every bout **in card order (first bout = main event)**, result, method, round/time, scheduled rounds, title-bout flags, round-by-round strike/takedown stats, fighter DOB/height/reach. Downloaded with ETags (HTTP 304 when unchanged). |
 | UFCStats.com directly | ❌ serves a JavaScript proof-of-work "Checking your browser" page to automated clients | Health check only. The challenge is detected and reported as *blocked*; it is **not bypassed**. If it ever serves normal pages (e.g. from a home network), its upcoming-events list is parsed. |
 | **ESPN** public JSON API (`site.api.espn.com`) | ✅ works | Event calendars 1993–2027, every event's card (bout order, fighter nationality), upcoming cards (incl. "TBA" placeholders), cross-check of the main-event label. ESPN's *rankings* endpoint is stale (2021) – detected automatically and never used. |
-| **Wikipedia** API | ✅ works (heavily rate-limited from shared IPs; the client honours `Retry-After`) | *UFC rankings* article: current rankings **and its revision history since 2017**, i.e. point-in-time rankings for the backtest, with nationality flags and each ranked fighter's announced *next fight* (2023+) and injury notes. *List of UFC events*: scheduled events, venues. Event articles: announced cards. |
+| **Wikipedia** API | ✅ works (heavily rate-limited from shared IPs; the client honours `Retry-After`) | *UFC rankings* article: current rankings **and its revision history since 2017**, i.e. point-in-time rankings for the backtest, with nationality flags and each ranked fighter's announced *next fight* (2023+) and injury notes. *List of UFC events*: scheduled events, venues. Event articles: announced cards, and (v6, `fight_week.py`) the fight-week notes of every event since 1994: who missed weight at the weigh-ins and by how much, and who stepped in as a replacement with the date of the cited report. |
 | **Wikipedia** *List of current UFC fighters* | ✅ works | Who is still under UFC contract (fighters missing from it are retired or released), recent departures with the reason, and anti-doping suspensions with the date a fighter may fight again. Current state only, so it is used for live predictions and the Future Champions forecast, never as a backtest feature. |
 | **Wikimedia pageviews** REST API | ✅ works (data from July 2015) | Popularity / drawing power: monthly views of each fighter's article. Only full months before the prediction date are used. |
 | UFC.com rankings | ❌ HTTP 403 from cloud/datacenter IPs (CDN block) | Implemented with strict validation; used automatically when reachable (it often is from home networks). |
@@ -328,7 +328,8 @@ custom/hypothetical predictions and the job controls.
 Since v5 (KnockoutCast 3.0) there are two variants, trained on the same bouts: **stats only** (everything below; also
 the Fight Simulator's model) and **with betting odds** (the same model plus the betting market's pre-fight view,
 see "Betting market" at the end of this section). The site shows the with-betting-odds picks by default on bouts
-with a line and the stats-only picks everywhere else, with a toggle.
+with a line and the stats-only picks everywhere else, with a toggle. Since v6 (KnockoutCast 3.5) both variants
+lower the winning chance of a fighter who stepped in on at most two weeks' notice (see "Fight week" at the end).
 
 * **Model**: six outcomes (fighter A / B × KO-TKO / submission / decision). Regularised LightGBM (200 trees, 8
   leaves, 120 bouts per leaf, L2 20) blended 70/30 with a multinomial logistic regression (standardised, imputed)
@@ -420,7 +421,8 @@ model):
   feature improves those bouts (winner 65.6% to 68.3%, the replacement's average win probability 44.2% to 41.8%)
   but not the whole backtest (with 3 seeds averaged either: -0.0003, -0.0010 to +0.0004), so it is left out
   (`EXCLUDED_GROUPS`). Live, the code also flags bouts first seen
-  less than 21 days before an already-announced event.
+  less than 21 days before an already-announced event. Superseded in v6 by the event articles' bout changes (858
+  replacement bouts 2015-2026 instead of 331) and the fight-week shift: see "Fight week" at the end of this section.
 * Earlier v2 tests (opponent-adjusted rates, Glicko, venue) did not help and stay excluded.
 * **Limits**: the method and round are much harder than the winner (exact winner + method about 34%, round about
   49% of finishes). Winner accuracy from UFC statistics alone tops out around 62-63%. Picks are statistical
@@ -490,6 +492,94 @@ because only the winner split moves); all bouts - winner +2.5 points (+1.6 to +3
   The trees use a strong single input poorly under the regularisation that suits the weak statistical signals, and
   with the market as an input the model reads "no line" as the pre-2019 era, which hurt the 2026 bouts whose lines
   ESPN did not archive.
+
+### Fight week (v6, 2026-11-18): missed weight and short-notice replacements
+
+* **Data** (`ufcpredictor/fight_week.py`; tables `weight_misses`, `bout_changes`, `fight_week_state`; run by the
+  `wikipedia_events` update step): the current text of every UFC event article listed in *List of UFC events* (20
+  articles per API request, about 45 requests for the first build). Sentences are read from the prose and the
+  footnotes (tables dropped), with the date of every source each sentence cites. A **weight miss** is a sentence
+  such as "At the weigh-ins, X weighed in at 117.5 pounds, 1.5 pounds over the strawweight non-title fight limit"
+  ("missed weight", "failed to make weight", "N pounds over ..."); the pounds over come from the stated weight minus
+  the bout's limit (+1 lb for non-title bouts), else from the stated excess. A **replacement** is the fighter named
+  after "replaced by" or before "stepped in" / "as a replacement"; the **notice** is the event date minus the latest
+  source cited for that sentence up to the event. Only fighters of the event's own bouts are credited (full name, or
+  the surname when unique on the card and capitalised), so opponents, fighters of cancelled bouts and passing
+  mentions are not; "who missed weight in his previous bout" is skipped. Spot checks of 25 random rows each:
+  replacements all right; weight misses 24 of 25 before the one false positive (a drug test "over the limit") was
+  fixed. Against the `withdrawals`-based replacements (2019+): 292 of 340 found again, notice median difference 1 day.
+* **Live**: the articles of upcoming events and of events in the last 21 days are re-read on every run (daily and the
+  Saturday fight-night refreshes, cached 3 hours), so weigh-in and bout-change notes added during fight week reach the
+  picks until the card starts (`live_record._card_started` freezes them). After the first build a run costs one or
+  two requests.
+* **Coverage** (completed bouts that took place; "v5" = the `withdrawals`-based flag, "short notice" = at most 14
+  days):
+
+| Year | Events (articles read) | Bouts | Weight misses (pounds known) | Replacements (dated) | v5 replacement bouts | Short-notice bouts |
+|---|---|---|---|---|---|---|
+| 2015 | 41 (38) | 473 | 13 (8) | 69 (64) | 0 | 19 |
+| 2016 | 41 (38) | 493 | 14 (7) | 70 (67) | 0 | 24 |
+| 2017 | 39 (37) | 457 | 17 (14) | 61 (59) | 0 | 23 |
+| 2018 | 39 (37) | 474 | 23 (19) | 57 (55) | 0 | 25 |
+| 2019 | 42 (42) | 516 | 29 (26) | 67 (65) | 26 | 30 |
+| 2020 | 41 (41) | 456 | 32 (31) | 80 (76) | 29 | 55 |
+| 2021 | 43 (43) | 509 | 33 (30) | 86 (84) | 41 | 49 |
+| 2022 | 42 (42) | 511 | 26 (23) | 70 (70) | 39 | 35 |
+| 2023 | 43 (43) | 520 | 34 (32) | 80 (78) | 48 | 45 |
+| 2024 | 42 (42) | 517 | 37 (34) | 75 (73) | 55 | 34 |
+| 2025 | 42 (42) | 520 | 26 (25) | 61 (59) | 37 | 30 |
+| 2026 | 39 (39) | 494 | 24 (22) | 71 (70) | 56 | 33 |
+
+  Before 2015 the articles record few weigh-ins (0-9 misses a year 2005-2013), and replacements from 2006 on
+  (13-65 a year). Weight misses: median 2.5 lb over. Notice: median 17 days.
+* **Raw signal** (test bouts 2015-2026, one side flagged): fighters who missed weight won 43.7% of 286 bouts (the
+  stats model gave them 49.9%); replacements won 39.2% of 826 (46.5%); short-notice replacements won 34.4% of 407
+  (46.5%).
+
+Stats-only model, rolling origin 2015-2026 (5,819 bouts; Δ = paired bootstrap against v5 on the same bouts, 2,000
+resamples, 95% interval):
+
+| Variant | Winner | Winner log loss | Outcome log loss | Δ winner log loss | Δ outcome log loss | Adopted |
+|---|---|---|---|---|---|---|
+| v5 (no fight-week data) | 62.0% | 0.6483 | 1.5900 | - | - | - |
+| + missed weight, pounds over (inputs of the trees + regression) | 61.9% | 0.6482 | 1.5896 | -0.0000 (-0.0005 to +0.0005) | -0.0004 (-0.0013 to +0.0004) | no |
+| + weight misses in the last 3 years | 61.9% | 0.6488 | 1.5905 | +0.0005 (+0.0001 to +0.0010) | +0.0004 (-0.0005 to +0.0013) | no (worse) |
+| + v5 replacement flag and notice (inputs) | 62.1% | 0.6484 | 1.5904 | +0.0002 (-0.0004 to +0.0007) | +0.0004 (-0.0005 to +0.0013) | no |
+| + v6 replacement flag and notice (inputs) | 62.1% | 0.6480 | 1.5905 | -0.0003 (-0.0010 to +0.0004) | +0.0004 (-0.0007 to +0.0015) | no |
+| + missed weight, history and v6 replacements (inputs) | 62.3% | 0.6477 | 1.5898 | -0.0005 (-0.0012 to +0.0002) | -0.0002 (-0.0015 to +0.0010) | no |
+| **+ fight-week shift (short notice ≤ 14 days)** | **62.4%** | **0.6460** | **1.5878** | **-0.0022 (-0.0040 to -0.0003)** | **-0.0022 (-0.0040 to -0.0003)** | **yes** |
+
+(The "inputs" rows with replacements were run on the first parse of the articles, 2% fewer replacements; the others
+on the final data.) Winner accuracy of the adopted variant: +0.36 points (-0.02 to +0.72).
+
+* **Why a shift and not a feature**: the regularised trees and the strongly penalised regression leave a rare binary
+  input almost unused, although the bias is large: the stats model gave short-notice replacements 46.5% and they won
+  34.4%. The adopted **fight-week shift** (`FightPickModel._fit_fight_week`) works like the market blend: the outcome
+  model refitted on all but the last 3 training years (one inner fit shared with the market blend) predicts those
+  years, and logit P(A wins) = logit P_model(A wins) + β · (short notice A − short notice B) is fitted on them (both
+  corner orientations, L2 1, at least 30 flagged bouts, else no shift). Method shares of each side are kept, other
+  bouts are untouched (identical probabilities). On the full data β = −0.34 (99 short-notice bouts of 2024-2026): a
+  replacement the statistics rate at 50% gets 41.5%. The "why" list shows it under **Short-notice replacement**.
+* **Short-notice bouts** (410): winner 65.4% → 70.5%, winner log loss 0.6313 → 0.6000 (−0.0314, −0.0569 to −0.0036);
+  the short-notice fighter's average win probability 46.5% → 33.3% (won 34.4%).
+* **Threshold** (a check of the design on the v5 out-of-sample probabilities, β fitted on the earlier test years
+  only): every notice limit from 7 to 45 days improves the winner log loss by 0.0019-0.0023 with intervals below
+  zero (14 days: −0.0020, −0.0037 to −0.0003); the v5 flag (331 bouts) −0.0012 (−0.0026 to +0.0002), so the better
+  coverage is what makes it work. 14 days (the usual meaning of "short notice") was kept. Missed weight the same way:
+  −0.0001 (−0.0006 to +0.0005), pounds over −0.0002 (−0.0007 to +0.0003), and added to the short-notice shift it
+  made it slightly worse (−0.0018 instead of −0.0020), so **missed weight is not used**: the weigh-in data are kept
+  (cheap, kept up to date live in `weight_misses`) but the model does not read them.
+* **With betting odds** (the shift is fitted before the market blend; bouts without a line get the stats-only
+  prediction): all bouts 64.5% → 64.7%, winner log loss 0.6257 → 0.6250 (−0.0008, −0.0019 to +0.0004); bouts with a
+  line −0.0004 (−0.0013 to +0.0007), the 274 short-notice bouts with a line +0.0014 (−0.0088 to +0.0112), bouts
+  without a line −0.0013 (−0.0036 to +0.0009). Nothing significantly worse; the with-betting-odds variant stays the
+  default (with a line: winner log loss −0.0367, −0.0457 to −0.0270, against stats only).
+* **Camp length** (days since the bout was announced) is not derivable with useful coverage: only 18.5% of the bouts
+  of 2015-2026 have a dated sentence naming both fighters (median 71 days), mostly main events and changed bouts;
+  `scheduled_bouts.first_seen_at` exists for live cards only. Not tested beyond the replacement notice.
+* **Simulator**: the fighter snapshots carry `short_notice = 0` (a dream fight is booked in advance), so the shift is
+  exactly zero and the browser model, which does not implement it, still matches the Python model
+  (`tests/test_simulator.py`).
 
 ## 12. Next opponent (MatchCast, `ufcpredictor/matchcast.py`)
 

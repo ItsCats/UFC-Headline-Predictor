@@ -279,6 +279,33 @@ CREATE TABLE IF NOT EXISTS withdrawals (
     note TEXT,
     PRIMARY KEY (event_id, fighter_id, note_date)
 );
+-- Fight-week notes of the Wikipedia event articles (ufcpredictor/fight_week.py): weight misses, late replacements.
+CREATE TABLE IF NOT EXISTS weight_misses (
+    event_id TEXT NOT NULL,
+    fighter_id TEXT NOT NULL,
+    event_date TEXT,
+    bout_id TEXT,                    -- NULL for a bout that has not happened yet
+    pounds_over REAL,                -- NULL when the article gives no weight
+    source TEXT,                     -- 'wikipedia:<article title>'
+    sentence TEXT,
+    PRIMARY KEY (event_id, fighter_id)
+);
+CREATE TABLE IF NOT EXISTS bout_changes (
+    event_id TEXT NOT NULL,
+    fighter_id TEXT NOT NULL,        -- the replacement (the fighter who stepped in)
+    event_date TEXT,
+    bout_id TEXT,
+    report_date TEXT,                -- latest dated source cited for the sentence
+    days_before INTEGER,             -- event date minus report date (NULL = undated)
+    source TEXT,
+    sentence TEXT,
+    PRIMARY KEY (event_id, fighter_id)
+);
+CREATE TABLE IF NOT EXISTS fight_week_state (
+    title TEXT PRIMARY KEY,          -- Wikipedia article
+    event_id TEXT, event_date TEXT, revid INTEGER, parser_version TEXT, checked_at TEXT,
+    misses INTEGER, changes INTEGER
+);
 CREATE TABLE IF NOT EXISTS pre_ufc_records (
     fighter_id TEXT PRIMARY KEY,
     wiki_title TEXT,
