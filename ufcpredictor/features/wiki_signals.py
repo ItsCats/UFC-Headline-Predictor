@@ -10,9 +10,10 @@ CrownCast / BonusCast).
   table: which fighter countries draw at an event held in a given country (Caucasus & Central Asia at Abu Dhabi,
   Baku, Doha, Riyadh; Australia / New Zealand / the Pacific at Perth, Sydney, Auckland; Brazil at Rio / Sao Paulo;
   Mexico and Spanish-speaking America at Mexico City; UK & Ireland at London, Manchester, Dublin; France and the
-  francophone world at Paris ...). A fighter's tie is only counted once their English article existed before the
-  cutoff (first month with views), because whether Wikidata knows a fighter's birthplace depends on how notable they
-  became later; before July 2015 (no pageview data) ties are unknown (NaN).
+  francophone world at Paris ...). Whether Wikidata knows a fighter's birthplace depends on how notable they became
+  *later*, so Wikidata countries are only used for fighters who were already notable at the cutoff by Wikipedia's own
+  MMA notability rule (three fights in a top promotion: :func:`notable_at` - three UFC bouts before the cutoff, or
+  ranked / champion). The stored nationality counts for everyone, as in the existing host-country feature.
 """
 from __future__ import annotations
 
@@ -85,6 +86,18 @@ def affinity(event_country: str | None) -> set[str]:
     if not event_country:
         return set()
     return AFFINITY.get(event_country, {event_country})
+
+
+NOTABLE_UFC_BOUTS = 3       # WP:NMMA - three fights for a top-tier promotion
+
+
+def notable_at(n_fights: float | None, ranked_or_champion: bool = False) -> float:
+    """1.0 when a fighter was notable enough for a Wikipedia article at the cutoff (point-in-time proxy), else 0.0."""
+    try:
+        n = float(n_fights)
+    except (TypeError, ValueError):
+        n = 0.0
+    return 1.0 if ranked_or_champion or (not math.isnan(n) and n >= NOTABLE_UFC_BOUTS) else 0.0
 
 
 class IntlPopularity:
@@ -228,22 +241,22 @@ class GeoTies:
             out.add(nationality)
         return out
 
-    def ties(self, f: str, event_country: str | None, nationality: str | None, article_existed: float
+    def ties(self, f: str, event_country: str | None, nationality: str | None, notable: float
              ) -> tuple[float, float]:
         """(Wikidata tie to the host country itself: born / resident / citizen there; regional affinity tie: the stored
-        nationality or, once the article existed, any Wikidata country in ``affinity(event_country)``).
+        nationality or, for a fighter notable at the cutoff, any Wikidata country in ``affinity(event_country)``).
 
         The stored nationality is used as the existing host-country feature uses it (unknown = 0). Wikidata countries
-        count only when the fighter's English article existed before the cutoff (``article_existed`` = 1); NaN
-        (before Aug 2015) leaves the Wikidata tie unknown and the affinity tie nationality-only."""
+        count only for fighters notable at the cutoff (``notable`` = 1, see :func:`notable_at`); NaN leaves the
+        Wikidata tie unknown and the affinity tie nationality-only."""
         if not event_country:
             return math.nan, math.nan
         aff = affinity(event_country)
         nat_tie = float(isinstance(nationality, str) and nationality in aff)
-        gate_unknown = isinstance(article_existed, float) and math.isnan(article_existed)
+        gate_unknown = isinstance(notable, float) and math.isnan(notable)
         if not self.available or gate_unknown:
             return math.nan, nat_tie
-        if article_existed < 0.5:
+        if notable < 0.5:
             return 0.0, nat_tie
         wd = set(self.others.get(f, ())) | ({self.birth[f]} if f in self.birth else set())
         return float(event_country in wd), float(bool(nat_tie) or bool(wd & aff))

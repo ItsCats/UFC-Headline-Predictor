@@ -382,13 +382,17 @@ class MatchCastData:
     def upcoming_ties(self, ff: pd.DataFrame, cutoff: str, up: set[str]) -> list[set[str] | None]:
         """Per frame row: the upcoming event countries (``up``) the fighter has a regional tie to; None = unknown."""
         ctx = self.ctx
-        geo, ipop = getattr(ctx, "geo", None), getattr(ctx, "ipop", None)
-        if geo is None or ipop is None or not up:
+        geo = getattr(ctx, "geo", None)
+        if geo is None or not up:
             return [set() if up else None for _ in range(len(ff))] if geo is not None else [None] * len(ff)
+        from .features.wiki_signals import notable_at
+
         nat = ff["nationality"].to_numpy(dtype=object)
+        nfi = ff["n_fights"].to_numpy(dtype=float)
+        top = (ff["rank_official"].notna() | ((ff["is_champion"] + ff["is_interim"]) > 0)).to_numpy()
         out: list[set[str] | None] = []
-        for f, na in zip(ff.index, nat):
-            art = ipop.article_existed(f, cutoff)
+        for f, na, k, t in zip(ff.index, nat, nfi, top):
+            art = notable_at(k, bool(t))
             ties = {c for c in up if geo.ties(f, c, na if isinstance(na, str) else None, art)[1] == 1.0}
             out.append(ties)
         return out

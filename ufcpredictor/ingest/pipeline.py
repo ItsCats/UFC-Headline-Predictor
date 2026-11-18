@@ -890,13 +890,10 @@ def step_wikipedia_events(progress: Progress = _noop, full: bool = False) -> dic
         log.warning("bonus awards failed: %s", exc)
         bonus = {"error": str(exc)}
     booking: dict[str, Any] = {}
-    try:   # cancelled pairings + title-eliminator billing of the eve-of-event revisions (one request per new event)
-        import os
-
+    try:   # cancelled pairings + title-eliminator billing of the articles fight_week just read (cache, no request)
         from .. import booking_notes as BN
 
-        booking = BN.backfill(client, progress=lambda p, m: progress(0.9, m),
-                              max_minutes=1.0 if os.environ.get("UFCP_QUICK") else 20.0)
+        booking = BN.build(progress=lambda p, m: progress(0.9, m))
     except Exception as exc:     # optional enrichment: never fails the step
         log.warning("booking notes failed: %s", exc)
         booking = {"error": str(exc)}

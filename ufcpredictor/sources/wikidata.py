@@ -62,10 +62,12 @@ PAGEVIEWS_URL = ("https://wikimedia.org/api/rest_v1/metrics/pageviews/per-articl
 FIRST_MONTH = "2015-07"
 MMA_OCCUPATION = "Q11607585"      # P106 mixed martial artist
 MMA_SPORT = "Q114466"             # P641 mixed martial arts
-# Language editions read for pageviews: the languages of the UFC's main markets outside the English-speaking world
-# (Brazil, Mexico / Latin America / Spain, Russia and the CIS, France / Quebec, Germany, Poland, Japan, Georgia,
-# Kazakhstan, the Gulf, China, Korea, Italy, Ukraine, Azerbaijan, Czechia). Each title costs one request.
-PV_LANGS = ("pt", "es", "ru", "fr", "de", "pl", "ja", "ka", "kk", "ar", "zh", "ko", "it", "uk", "az", "cs")
+# Language editions read for pageviews: the languages of the UFC's host markets outside the English-speaking world
+# (Brazil, Mexico / Latin America / Spain, Russia and the CIS / Gulf audiences, France / Quebec, Germany, Poland,
+# Japan, Georgia, Kazakhstan, China, Korea, Azerbaijan, Czechia). Each title costs one request per month of updates;
+# Arabic (mostly bot-made stubs: ~1,000 articles), Italian and Ukrainian were left out to keep the backfill small.
+PV_LANGS = ("pt", "es", "ru", "fr", "de", "pl", "ja", "ka", "kk", "zh", "ko", "az", "cs")
+REFRESH_ACTIVE_DAYS = 3 * 365    # monthly refresh only for fighters with a UFC bout this recent (or on a scheduled card)
 ENTITY_RECHECK_DAYS = 90
 BATCH = 50
 PLACE_BATCH = 25
@@ -477,7 +479,19 @@ def update_pageviews(fetcher: PoliteFetcher | None = None, progress: Callable[[f
     fetcher = fetcher or PoliteFetcher()
     fetcher.deadline = deadline
     rows = pageview_titles(langs)
-    todo = [r for r in rows if not r["fetched_through"] or r["fetched_through"] < last]
+    # history once for every article; afterwards the new month only for fighters who can still be on a card (the
+    # older series are complete for every past prediction date)
+    since = (date.today() - timedelta(days=REFRESH_ACTIVE_DAYS)).isoformat()
+    try:
+        active = {r["f"] for r in db.query(
+            """SELECT fighter1_id f FROM bouts b JOIN events e ON e.event_id=b.event_id WHERE e.date >= ?
+               UNION SELECT fighter2_id FROM bouts b JOIN events e ON e.event_id=b.event_id WHERE e.date >= ?
+               UNION SELECT fighter1_id FROM scheduled_bouts UNION SELECT fighter2_id FROM scheduled_bouts""", (since, since))}
+        owner = {(r["lang"], r["title"]): r["fighter_id"] for r in db.query("SELECT fighter_id, lang, title FROM wiki_sitelinks")}
+    except Exception:
+        active, owner = None, {}
+    todo = [r for r in rows if not r["fetched_through"] or (
+        r["fetched_through"] < last and (active is None or owner.get((r["lang"], r["title"])) in active))]
     random.Random(seed).shuffle(todo)
     done = errors = 0
     stopped = False

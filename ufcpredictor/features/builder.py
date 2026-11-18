@@ -25,7 +25,7 @@ from .. import db
 from ..config import ModelConfig, get_settings
 from ..ingest.normalize import DIVISION_INDEX, DIVISIONS, WOMEN_DIVISIONS, country_region
 from .context import ChampionTimeline, Popularity, RankingsHistory, nationalities
-from .wiki_signals import HOST_LANGS, GeoTies, IntlPopularity
+from .wiki_signals import HOST_LANGS, GeoTies, IntlPopularity, notable_at
 from .elo import win_probability
 from .history import FighterHistory
 
@@ -348,8 +348,9 @@ class FeatureContext:
         f["pv_all_3m"] = [p[0] for p in ip]
         f["pv_intl_3m"] = [p[1] for p in ip]
         f["pv_local_3m"] = [p[2] for p in ip]
-        art = [self.ipop.article_existed(x, cutoff) for x in pool]
-        ties = [self.geo.ties(x, event.country, self.nat.get(x), a) for x, a in zip(pool, art)]
+        ranked_now = set(snap.rank) if snap is not None else set()
+        notable = [notable_at(n_, x in ranked_now or x in champ_div or x in interim_div) for x, n_ in zip(pool, n)]
+        ties = [self.geo.ties(x, event.country, self.nat.get(x), a) for x, a in zip(pool, notable)]
         f["wd_host_tie"] = [t[0] for t in ties]
         f["affinity_tie"] = [t[1] for t in ties]
         f["won_eliminator"] = [self.notes.won_eliminator(x, b, cutoff) for x, b in zip(pool, st["bout_id"])]

@@ -21,18 +21,20 @@ Max Juliet was briefly linked to a bout with Ned Kilo.
 
 A welterweight title eliminator bout between [[Ana Bravo]] and [[Bea Alpha]] headlined the event.
 
-The winner of Gus Hotel vs. Ivo India will receive a title shot against the champion.
+The winner of Gus Hotel vs. Ivo India will receive a title shot against the champion.<ref>{{cite web|url=d|title=d|\
+date=2023-02-10}}</ref>
 
 Kim Lima was rumored to face Ann Oscar at the event.
 
-The co-main event was a flyweight title bout between champion Zed Champ and number one contender Yan Contender.
+The co-main event was a flyweight title bout between champion Zed Champ and number one contender Yan Contender.<ref>\
+{{cite web|url=e|title=e|date=2023-01-05}}</ref>
 
 The bout between Ann Oscar and Kim Lima was originally scheduled for UFC 280 and was moved to this event.
 
 ==Fight card==
 {{MMAevent card|Main card}}
 {{MMAevent bout|Welterweight
-|Ana Bravo|vs.|Bea Alpha||||
+|Ana Bravo|vs.|Bea Alpha|||
 |UFC Welterweight title eliminator.}}
 {{MMAevent bout|Lightweight|Gus Hotel|vs.|Ivo India||||}}
 {{MMAevent bout|Featherweight|Charles Johnson|vs.|Alessandro Costa||||}}
@@ -97,7 +99,7 @@ def _store(tmp_db):
             conn.execute("INSERT INTO fighters(fighter_id, name, name_norm, source) VALUES (?,?,?,?)", (f, n, n.lower(), "t"))
         conn.execute("INSERT INTO bouts(bout_id, event_id, bout_order, fighter1_id, fighter2_id, fighter1_name, fighter2_name, "
                      "winner_id) VALUES ('b1', 'e1', 0, 'ab', 'ba', 'Ana Bravo', 'Bea Alpha', 'ba')")
-        conn.execute("INSERT INTO event_eve_state(event_id, title, parser_version) VALUES ('e0', 'UFC W', '1')")
+        conn.execute("INSERT INTO booking_notes_state(event_id, title, parser_version) VALUES ('e0', 'UFC W', '1')")
         conn.execute("INSERT INTO bout_cancellations VALUES ('e1', '2023-03-04', 'se', 'td', '2023-01-20', '2023-01-20', 1, 's')")
         conn.execute("INSERT INTO bout_billing VALUES ('e1', '2023-03-04', 'b1', 'ab', 'ba', 'eliminator', 's')")
 
@@ -116,28 +118,32 @@ def test_lookups_are_point_in_time(tmp_db):
     assert math.isnan(n.won_eliminator("ba", "b1", "2019-01-01"))      # before the first article on record
 
 
-def test_backfill_reads_eve_revision_once(tmp_db):
+def test_build_parses_each_article_revision_once(tmp_db):
     _store(tmp_db)
     with db.session() as conn:
         conn.execute("INSERT INTO fight_week_state(title, event_id, event_date, parser_version) VALUES ('UFC X', 'e1', '2023-03-04', '1')")
-
-    class FakeClient:
-        def __init__(self):
-            self.calls = []
-
-        def _api(self, params, cache_ttl=None):
-            self.calls.append(params)
-            assert params["rvstart"] == "2023-03-04T00:00:00Z" and params["rvdir"] == "older"
-            return {"query": {"pages": [{"title": "UFC X", "revisions": [{"revid": 5, "timestamp": "2023-03-03T10:00:00Z",
-                                                                           "slots": {"main": {"content": ARTICLE}}}]}]}}
-
-        _page_revision = staticmethod(__import__("ufcpredictor.sources.wikipedia", fromlist=["x"]).WikipediaClient._page_revision)
-
-    c = FakeClient()
-    res = BN.backfill(client=c)
-    assert res["read"] == 1 and len(c.calls) == 1
+        # the fighters were active around the event (names resolve only for fighters with UFC bouts then)
+        for k, f in enumerate(FIGHTERS):
+            conn.execute("INSERT INTO bouts(bout_id, event_id, bout_order, fighter1_id, fighter2_id, fighter1_name, fighter2_name) "
+                         "VALUES (?, 'e0', ?, ?, 'ab', ?, 'Ana Bravo')", (f"x{k}", k + 1, f, FIGHTERS[f]))
+        for k, (a, b) in enumerate(CARD[1:]):
+            conn.execute("INSERT INTO bouts(bout_id, event_id, bout_order, fighter1_id, fighter2_id, fighter1_name, fighter2_name, "
+                         "is_title_bout) VALUES (?, 'e1', ?, ?, ?, ?, ?, ?)", (f"c{k}", k + 1, a, b, FIGHTERS[a], FIGHTERS[b],
+                                                                            int(a == "zc")))
+    texts = {"UFC X": {"title": "UFC X", "revid": 5, "wikitext": ARTICLE}}
+    res = BN.build(texts=texts)
+    assert res["parsed"] == 1
     rows = db.query("SELECT * FROM bout_cancellations WHERE event_id='e1'")
     assert {(r["fighter1_id"], r["fighter2_id"]) for r in rows} == {("se", "td"), ("cj", "jf")}
+    assert {r["visible_from"] for r in rows} == {"2023-01-20", "2023-02-01"}
     assert db.query("SELECT bout_id FROM bout_billing WHERE event_id='e1'")[0]["bout_id"] == "b1"
-    BN.backfill(client=c)                                       # already read with this parser: no request
-    assert len(c.calls) == 1
+    assert BN.build(texts=texts)["parsed"] == 0                      # same revision: not parsed again
+    texts["UFC X"]["revid"] = 6
+    assert BN.build(texts=texts)["parsed"] == 1                      # the article changed
+
+
+def test_post_fight_title_shot_wording_is_ignored():
+    text = ("The winner of Gus Hotel vs. Ivo India will receive a title shot.<ref>{{cite web|url=a|title=a|date=2023-03-10}}</ref>\n\n"
+            "Subsequently, it was announced that Ana Bravo would receive a title shot.<ref>{{cite web|url=a|title=a|date=2023-02-10}}</ref>")
+    res = BN.parse_article(sentences(text), _names(), DATE, {frozenset(p) for p in CARD}, {f for p in CARD for f in p})
+    assert res["billing"] == [] and res["stats"]["eliminator_wording_not_dated_before_event"] == 2

@@ -1,26 +1,26 @@
-"""Booking notes from the eve-of-event revision of every UFC event's Wikipedia article.
+"""Booking notes from every UFC event's Wikipedia article: bouts that fell through and "title eliminator" billing.
 
-Two kinds of note are read from the article *as it stood just before the event day* (the latest revision before
-00:00 UTC of the event date), so everything in it was public before the bouts took place:
+The articles are the ones ``fight_week`` already downloads for the weigh-in / replacement notes (read back from the
+HTTP cache, so this costs no request at all). Because that is the *current* article, only facts that were public
+before the event are used, dated by the sources the sentence cites:
 
 * **Cancelled bouts** (``bout_cancellations``): pairings that were booked for the event and did not happen there
   ("X was expected to face Y at the event. However, X withdrew ...", "A lightweight bout between X and Y was
   scheduled for this event ..."). A pairing counts only when both fighters are named and each name matches exactly
-  one fighter of the database who was active around the event; the two did not meet at this event. ``visible_from``
-  is the latest dated source cited for the sentence (or the next sentence, which usually reports the change), never
-  later than the event; undated sentences are visible from the event date. Pairings that fall through are often
-  rebooked, so MatchCast and CardCast can use "booked before, fell through, not fought since" as a feature.
-* **Title-eliminator billing** (``bout_billing``): a bout of the event described as a title eliminator / "No. 1
-  contender" bout, or "the winner will receive a title shot". Assigned to a bout of the event whose two fighters are
-  named in the sentence or the sentence before it. Its winner is the natural next challenger.
+  one fighter of the database who was active around the event, and the two did not meet at this event; rumours
+  ("linked", "rumored") do not count. ``visible_from`` is the latest dated source cited for the sentence (or the next
+  sentence, which usually reports the change) up to the event date; undated sentences are visible from the event
+  date - a booking that fell through for an event was public by that event at the latest. Pairings that fall through
+  are often rebooked ("booked before, fell through, not fought since" is a MatchCast / CardCast feature).
+* **Title-eliminator billing** (``bout_billing``): a bout of the event billed as a title eliminator / "No. 1
+  contender" bout, or "the winner will receive a title shot", from the card's notes column ("UFC Welterweight title
+  eliminator.") or from a prose sentence that cites only sources dated before the event and has no after-the-fight
+  wording ("subsequently", "after the win" ...), so post-fight announcements ("X was then granted a title shot") are
+  never used. Assigned to the bout of the event whose two fighters are named in the sentence or the one before it.
+  Title fights ("champion vs. No. 1 contender") are excluded. Its winner is the natural next challenger.
 
 Only names, dates and the matched sentence (shortened) are stored. Unmatched names, pronouns and ambiguous names are
-skipped and counted, never guessed.
-
-Fetching: one request per event (``rvlimit=1`` with ``rvstart`` cannot be batched), cached forever because a past
-revision never changes. The first run reads every completed event (~800 requests, about 15 minutes at the Action
-API's polite rate, longer when the shared IP is rate-limited); afterwards each daily run reads only events that ended
-since the last run (usually 0-2 requests).
+skipped and counted, never guessed. Articles are re-parsed when their revision or ``PARSER_VERSION`` changes.
 """
 from __future__ import annotations
 
@@ -63,6 +63,9 @@ _ELIMINATOR = re.compile(
     r"challenge|face|fight)\s+(?:[a-z']+\s+){0,5}?(?:title|championship|belt|champion)|"
     r"(?:earn|earned|secure|secured|receive|be\s+granted)\s+(?:a|the)\s+(?:future\s+|next\s+)?title\s+shot|"
     r"title\s+shot\s+(?:on\s+the\s+line|at\s+stake)|contender\s+for\s+the\s+(?:[a-z']+\s+){0,3}?(?:title|championship)")
+_POST_EVENT = re.compile(r"\b(?:subsequently|afterwards|after the (?:fight|bout|win|victory|event|loss)|following (?:the|his|her) "
+                         r"(?:win|victory|bout|fight|performance)|with the (?:win|victory)|went on to|was (?:then |later )?"
+                         r"(?:granted|awarded|given)|later (?:announced|received|faced|fought)|post-fight)\b")
 _NEGATED = re.compile(r"\b(?:not|never|no longer|denied|dismissed)\b[^.]{0,40}(?:eliminator|contender|title shot)")
 
 
@@ -196,6 +199,9 @@ def parse_article(sents: list[tuple[str, list[str]]], names: NameIndex, event_da
         fs = _fold(sent)
         has_book = bool(_SUBJ_OBJ.search(fs) or _BETWEEN.search(fs) or _PAIR_SUBJ.search(fs))
         has_elim = bool(_ELIMINATOR.search(fs)) and not _NEGATED.search(fs)
+        if has_elim and (not dates or max(dates) >= event_date or _POST_EVENT.search(fs)):
+            stats["eliminator_wording_not_dated_before_event"] += 1
+            has_elim = False
         if not has_book and not has_elim:
             prev_sent = sent
             continue
@@ -273,15 +279,53 @@ def parse_article(sents: list[tuple[str, list[str]]], names: NameIndex, event_da
             "unresolved_billing": unresolved}
 
 
-# ----------------------------------------------------------------------------------------------- fetching
-def _eve_revision(client, title: str, event_date: str) -> dict[str, Any] | None:
-    """Latest revision of ``title`` before 00:00 UTC of the event date (content included), None if none existed."""
-    from .http import FOREVER
+# ----------------------------------------------------------------------------------------------- article texts
+def cached_article_texts(titles: set[str] | None = None) -> dict[str, dict[str, Any]]:
+    """{requested title: {"title", "revid", "wikitext"}} of the event articles ``fight_week`` already downloaded
+    (read from the HTTP cache: no request is made; the newest copy of each title wins)."""
+    import json
+    import sqlite3
+    import zlib
 
-    data = client._api({"prop": "revisions", "titles": title, "redirects": "1", "rvprop": "ids|timestamp|content",
-                        "rvslots": "main", "rvlimit": "1", "rvdir": "older", "rvstart": f"{event_date}T00:00:00Z"},
-                       cache_ttl=FOREVER)
-    return client._page_revision(data, title)
+    from .config import get_settings
+
+    path = get_settings().cache_db_path
+    out: dict[str, dict[str, Any]] = {}
+    if not path.exists():
+        return out
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        rows = con.execute("SELECT fetched_at, content FROM http_cache WHERE url LIKE '%en.wikipedia.org%prop=revisions%' "
+                           "AND url LIKE '%titles=%' AND url LIKE '%rvslots=main%' AND url NOT LIKE '%rvstart=%' "
+                           "ORDER BY fetched_at").fetchall()
+    finally:
+        con.close()
+    for _, blob in rows:
+        try:
+            data = json.loads(zlib.decompress(blob))
+        except (zlib.error, ValueError, TypeError):
+            continue
+        q = (data or {}).get("query") or {}
+        back: dict[str, list[str]] = defaultdict(list)          # final title -> requested titles
+        hop = {m["from"]: m["to"] for k in ("normalized", "redirects") for m in q.get(k) or [] if m.get("from")}
+        for src in hop:
+            t, seen = src, set()
+            while t in hop and t not in seen:
+                seen.add(t)
+                t = hop[t]
+            back[t].append(src)
+        for page in q.get("pages") or []:
+            revs = page.get("revisions") or []
+            if not revs:
+                continue
+            text = (revs[0].get("slots") or {}).get("main", {}).get("content")
+            if text is None:
+                continue
+            rec = {"title": page.get("title"), "revid": revs[0].get("revid"), "wikitext": text}
+            for t in [page.get("title")] + back.get(page.get("title"), []):
+                if t and (titles is None or t in titles):
+                    out[t] = rec
+    return out
 
 
 def _cards(event_ids: list[str]) -> dict[str, list[tuple[str, str, str, int]]]:
@@ -293,49 +337,39 @@ def _cards(event_ids: list[str]) -> dict[str, list[tuple[str, str, str, int]]]:
     return out
 
 
-def backfill(client=None, progress: Callable[[float, str], None] | None = None, max_minutes: float = 20.0,
-             full: bool = False) -> dict[str, Any]:
-    """Read the eve-of-event revision of every completed event not read yet (or read with an older parser) and store
-    its cancelled pairings and eliminator billing."""
+def build(progress: Callable[[float, str], None] | None = None, full: bool = False,
+          texts: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Parse the event articles ``fight_week`` read (HTTP cache, no requests) for every completed event whose article
+    changed since it was last parsed (or ``full``) and store its cancelled pairings and eliminator billing."""
     from .fight_week import Card, _event_cards, sentences
-    from .sources.wikipedia import WikipediaClient
 
     progress = progress or (lambda p, m: log.info("[%3.0f%%] %s", 100 * p, m))
     db.init_db()
-    client = client or WikipediaClient()
-    t0 = time.monotonic()
     events = db.query("""SELECT s.title, s.event_id, e.date FROM fight_week_state s JOIN events e ON e.event_id = s.event_id
                          WHERE e.status = 'completed' AND e.date < ? ORDER BY e.date""", (date.today().isoformat(),))
-    state = {r["event_id"]: r for r in db.query("SELECT event_id, parser_version, revid FROM event_eve_state")}
-    todo = [e for e in events if full or e["event_id"] not in state or state[e["event_id"]]["parser_version"] != PARSER_VERSION]
-    names = NameIndex.from_db()
-    cards = _cards([e["event_id"] for e in todo])
-    fw_cards = _event_cards([e["event_id"] for e in todo])
+    texts = texts if texts is not None else cached_article_texts({e["title"] for e in events})
+    state = {r["event_id"]: r for r in db.query("SELECT event_id, parser_version, revid FROM booking_notes_state")}
+    todo = [e for e in events if e["title"] in texts and (
+        full or e["event_id"] not in state or state[e["event_id"]]["parser_version"] != PARSER_VERSION
+        or state[e["event_id"]]["revid"] != texts[e["title"]]["revid"])]
     stats: dict[str, int] = defaultdict(int)
-    n_read = n_cancel = n_bill = 0
-    stopped = False
+    stats["no_cached_article"] = sum(1 for e in events if e["title"] not in texts)
+    n_cancel = n_bill = 0
+    if todo:
+        names = NameIndex.from_db()
+        cards = _cards([e["event_id"] for e in todo])
+        fw_cards = _event_cards([e["event_id"] for e in todo])
     for i, e in enumerate(todo):
-        if (time.monotonic() - t0) / 60 > max_minutes:
-            stopped = True
-            log.warning("booking notes: time budget reached after %d/%d events; the rest next run", i, len(todo))
-            break
-        if i % 20 == 0:
-            progress(i / max(1, len(todo)), f"Eve-of-event articles {i}/{len(todo)}")
-        try:
-            rev = _eve_revision(client, e["title"], e["date"])
-        except Exception as exc:          # one failing article never stops the others
-            stats["fetch_failed"] += 1
-            log.debug("eve revision of %s failed: %s", e["title"], exc)
-            continue
+        if i % 50 == 0:
+            progress(i / max(1, len(todo)), f"Booking notes {i}/{len(todo)}")
+        rev = texts[e["title"]]
         bouts = cards.get(e["event_id"], [])
         pairs = {frozenset((a, b)) for _, a, b, _ in bouts}
         titles = {frozenset((a, b)) for _, a, b, t in bouts if t}
         bout_of = {frozenset((a, b)): bid for bid, a, b, _ in bouts}
-        res = {"cancelled": [], "billing": [], "stats": {}}
-        if rev and rev.get("wikitext"):
-            card = Card(fw_cards.get(e["event_id"], {}).get("fighters", []))
-            res = parse_article(sentences(rev["wikitext"]), names, e["date"], pairs, {f for p in pairs for f in p},
-                                titles, card, rev["wikitext"])
+        card = Card(fw_cards.get(e["event_id"], {}).get("fighters", []))
+        res = parse_article(sentences(rev["wikitext"]), names, e["date"], pairs, {f for p in pairs for f in p},
+                            titles, card, rev["wikitext"])
         for k, v in res["stats"].items():
             stats[k] += v
         with db.session() as conn:
@@ -349,17 +383,14 @@ def backfill(client=None, progress: Callable[[float, str], None] | None = None, 
                 conn.execute("INSERT OR REPLACE INTO bout_billing VALUES (?,?,?,?,?,?,?)",
                              (e["event_id"], e["date"], bout_of.get(frozenset(b["pair"])), b["pair"][0], b["pair"][1],
                               "eliminator", b["sentence"]))
-            conn.execute("INSERT OR REPLACE INTO event_eve_state VALUES (?,?,?,?,?,?,?,?)",
-                         (e["event_id"], e["title"], rev.get("revid") if rev else None, rev.get("timestamp") if rev else None,
-                          PARSER_VERSION, db.utcnow_iso(), len(res["cancelled"]), len(res["billing"])))
-        n_read += 1
+            conn.execute("INSERT OR REPLACE INTO booking_notes_state VALUES (?,?,?,?,?,?,?)",
+                         (e["event_id"], e["title"], rev.get("revid"), PARSER_VERSION, db.utcnow_iso(),
+                          len(res["cancelled"]), len(res["billing"])))
         n_cancel += len(res["cancelled"])
         n_bill += len(res["billing"])
-    stats["ambiguous_name_lookups"] = names.ambiguous
-    tot = db.query("SELECT (SELECT COUNT(*) FROM event_eve_state) events, (SELECT COUNT(*) FROM bout_cancellations) cancelled, "
-                   "(SELECT COUNT(*) FROM bout_billing) billing")[0]
-    out = {"read": n_read, "todo": len(todo), "cancelled_found": n_cancel, "billing_found": n_bill,
-           "stopped_early": stopped, "skipped": dict(stats), **tot}
+    tot = db.query("SELECT (SELECT COUNT(*) FROM booking_notes_state) events, (SELECT COUNT(*) FROM bout_cancellations) "
+                   "cancelled, (SELECT COUNT(*) FROM bout_billing) billing")[0]
+    out = {"parsed": len(todo), "cancelled_found": n_cancel, "billing_found": n_bill, "skipped": dict(stats), **tot}
     progress(1.0, f"Booking notes: {out}")
     return out
 
@@ -383,7 +414,7 @@ class BookingNotes:
             rows = db.query("SELECT fighter1_id, fighter2_id, visible_from, was_main FROM bout_cancellations")
             bill = db.query("""SELECT b.bout_id, b.event_date, x.winner_id FROM bout_billing b
                                JOIN bouts x ON x.bout_id = b.bout_id WHERE b.bout_id IS NOT NULL""")
-            first = db.query("SELECT MIN(e.date) d FROM event_eve_state s JOIN events e ON e.event_id = s.event_id")
+            first = db.query("SELECT MIN(e.date) d FROM booking_notes_state s JOIN events e ON e.event_id = s.event_id")
         except Exception:
             rows, bill, first = [], [], [{"d": None}]
         for r in rows:
@@ -420,8 +451,7 @@ class BookingNotes:
 
 def coverage() -> dict[str, Any]:
     try:
-        return db.query("""SELECT (SELECT COUNT(*) FROM event_eve_state) events_read,
-                                  (SELECT COUNT(*) FROM event_eve_state WHERE revid IS NOT NULL) with_article,
+        return db.query("""SELECT (SELECT COUNT(*) FROM booking_notes_state) events_read,
                                   (SELECT COUNT(*) FROM bout_cancellations) cancelled_pairings,
                                   (SELECT COUNT(*) FROM bout_cancellations WHERE report_date IS NOT NULL) dated,
                                   (SELECT COUNT(*) FROM bout_billing) eliminator_bouts""")[0]

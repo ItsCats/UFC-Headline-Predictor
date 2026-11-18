@@ -348,7 +348,7 @@ CREATE TABLE IF NOT EXISTS bout_changes (
     sentence TEXT,
     PRIMARY KEY (event_id, fighter_id)
 );
--- Booking notes of the eve-of-event article revision (ufcpredictor/booking_notes.py): pairings booked for the event
+-- Booking notes of the event articles (ufcpredictor/booking_notes.py): pairings booked for the event
 -- that fell through, and bouts billed as title eliminators. visible_from = date of the latest cited report (<= event).
 CREATE TABLE IF NOT EXISTS bout_cancellations (
     event_id TEXT NOT NULL, event_date TEXT,
@@ -363,8 +363,8 @@ CREATE TABLE IF NOT EXISTS bout_billing (
     sentence TEXT,
     PRIMARY KEY (event_id, fighter1_id, fighter2_id, kind)
 );
-CREATE TABLE IF NOT EXISTS event_eve_state (
-    event_id TEXT PRIMARY KEY, title TEXT, revid INTEGER, rev_timestamp TEXT, parser_version TEXT, checked_at TEXT,
+CREATE TABLE IF NOT EXISTS booking_notes_state (
+    event_id TEXT PRIMARY KEY, title TEXT, revid INTEGER, parser_version TEXT, checked_at TEXT,
     n_cancelled INTEGER, n_billing INTEGER
 );
 CREATE TABLE IF NOT EXISTS fight_week_state (
