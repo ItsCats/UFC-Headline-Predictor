@@ -49,6 +49,26 @@ def test_export_and_snapshots(trained):
     json.dumps(mj), json.dumps(one)          # serialisable (no NaN)
 
 
+def test_dream_fights_have_no_fight_week_shift(trained):
+    """v6: the stats-only model shifts P(win) for short-notice replacements; the browser model does not implement the
+    shift, so a dream fight must never carry one (snapshots: not a short-notice replacement)."""
+    mj = S.export_model(trained)
+    snaps = list(S.fighter_snapshots(_ctx()).values())
+    j = mj["side_cols"].index("short_notice")
+    assert all(s["side"][j] == 0.0 for f in snaps for s in f["snapshots"])
+    a, b = snaps[0], snaps[1]
+    venue = {"label": "UFC Apex", "country": "United States", "region": "North America", "altitude_m": 610.0, "apex": 1}
+    m = trained["model"]
+    m.fw = None
+    ref = S.simulate(a, a["snapshots"][-1], b, b["snapshots"][-1], "Lightweight", 5, False, venue)
+    m.fw = {"beta": -0.7, "n": 50, "from": "x"}
+    try:
+        got = S.simulate(a, a["snapshots"][-1], b, b["snapshots"][-1], "Lightweight", 5, False, venue)
+    finally:
+        m.fw = None
+    assert np.allclose(got["p"], ref["p"], atol=1e-12)
+
+
 def test_export_is_stats_only(trained):
     import copy
 

@@ -31,6 +31,10 @@ women's bout.
   ``compare_variants`` scores both on identical backtest bouts and decides the default; ``predict_card`` returns the
   default at the top level of each bout and the stats-only prediction under ``stats_only``. Only who the favourite
   is leaves this module - never a price, an implied probability or a bookmaker.
+* Fight week (v6): a fighter who stepped in on at most 14 days' notice (bout changes of the Wikipedia event
+  articles, ``fight_week.py``) shifts the winner probability against them by a coefficient fitted inside the
+  training data (``FightPickModel._fit_fight_week``), in both variants. Missed weight (also from the articles) was
+  tested and left out.
 
 These are statistical estimates from public fight data, not inside information or betting advice.
 """
@@ -75,7 +79,11 @@ STATS2 = ["ctrl15", "octrl15", "ctrl_share", "head_share", "body_share", "leg_sh
           "ko_loss_rate", "sub_loss_rate", "dec_loss_rate", "r1_fin_win_rate", "r1_fin_loss_rate", "avg_fin_round",
           "last_res", "last_ko_loss", "ko_loss_last3", "dwcs"]
 REPL_SIDE = ["repl", "repl_days"]       # short-notice replacement (Replacements)
-SIDE_COLS = BASE_SIDE + EXTRA_SIDE + STATS2 + REPL_SIDE
+# fight week (v6): replacement on at most SHORT_NOTICE_DAYS days' notice. Not an input of the trees / regression (they
+# did not use it: see EXCLUDED_GROUPS) but of the fight-week shift (FightPickModel._fit_fight_week)
+FIGHT_WEEK_SIDE = ["short_notice"]
+SHORT_NOTICE_DAYS = 14
+SIDE_COLS = BASE_SIDE + EXTRA_SIDE + STATS2 + REPL_SIDE + FIGHT_WEEK_SIDE
 # the betting market (ufcpredictor/sources/espn_odds.py): the no-vig pre-fight probability that corner A wins, its
 # log-odds (what the market blend uses) and whether a line exists. NaN / 0 without a line (ESPN has lines from 2019).
 MARKET_COLS = ["market_p_a", "market_logit_a", "has_market"]
@@ -92,6 +100,7 @@ GROUPS: dict[str, list[str]] = {
                 "pre_ufc_streak", "pro_fights"],
     "stats2": STATS2,
     "replacement": REPL_SIDE,
+    "fight_week": FIGHT_WEEK_SIDE,
     "market": MARKET_COLS,
 }
 # groups left out of the production model (backtest 2015-2026, 5,819 bouts; see docs/METHODOLOGY.md section 11).
@@ -101,14 +110,17 @@ GROUPS: dict[str, list[str]] = {
 # so it stays out.
 # market (v5): the stats-only model (the simulator's, and the fallback for bouts without a line) never uses it; the
 # with-market model (FightPickModel(market=True)) blends it in (MARKET_BLEND).
-EXCLUDED_GROUPS: tuple[str, ...] = ("venue", "adjusted", "glicko", "replacement", "market")
+# fight_week (v6): short notice as a tree / regression input did not help (replacement flag with the better coverage
+# of v6: winner log loss -0.0003, -0.0010 to +0.0004); the model uses it through the fight-week shift instead.
+EXCLUDED_GROUPS: tuple[str, ...] = ("venue", "adjusted", "glicko", "replacement", "fight_week", "market")
 PRE_UFC_MAX_UFC_FIGHTS = 4      # pre-UFC record used for a fighter's first 3 UFC fights
 
 
 def feature_signature() -> str:
     # v4: fight-specific round model (RoundModel) - the stored backtest's round metrics must be recomputed
     # v5: two variants in the bundle - stats only and with the betting market ("+market")
-    return "v5:" + ",".join(sorted(set(GROUPS) - set(EXCLUDED_GROUPS))) + "+market"
+    # v6: fight week - short-notice replacements (Wikipedia event articles) shift the winner probability
+    return "v6:" + ",".join(sorted(set(GROUPS) - set(EXCLUDED_GROUPS))) + "+market+fightweek"
 
 
 def group_columns(groups) -> set[str]:
@@ -447,7 +459,11 @@ class CareerStats:
 
 
 class Replacements:
-    """Short-notice replacements (feature group "replacement").
+    """Short-notice replacements (feature groups "replacement" and "fight_week").
+
+    v6: first the bout changes of the Wikipedia event articles (``fight_week.FightWeek.replacement``: the fighter
+    "replaced by" / who "stepped in", the notice from the date of the source cited for it; every event since 1994,
+    about 70 replacement bouts a year since 2015); failing that the rules below.
 
     History: the ``withdrawals`` table (roster notes, since 2019) names the withdrawn fighter, the event and the
     opponent who stayed on the card; on that event the stayed opponent's bout against someone else is a replacement
@@ -481,6 +497,11 @@ class Replacements:
         for eid, ws in self.withdrawals.items():
             for bid, rep, days in self._match(ws, by_event.get(eid, [])):
                 self.hist.setdefault(bid, (rep, days))
+        from .fight_week import FightWeek
+
+        self.fw = FightWeek()
+        if self.fw.start is not None:
+            self.start = min(self.start or self.fw.start, self.fw.start)
 
     def _match(self, ws: list[dict], bouts: list[tuple]):
         """(bout key, replacement fighter_id, days) for each withdrawal whose stayed opponent is on the card."""
@@ -499,7 +520,11 @@ class Replacements:
     def before(self, bout_id, f, when) -> tuple[float, float]:
         if self.start is None or when < self.start or not f:
             return math.nan, math.nan
+        w = self.fw.replacement(f, when)
         r = self.hist.get(bout_id)
+        if w[0] == 1.0:
+            # the article's notice, else the withdrawal note's (the same bout change)
+            return 1.0, w[1] if not math.isnan(w[1]) else (r[1] if r and r[0] == f else math.nan)
         return (1.0, r[1]) if r and r[0] == f else (0.0, math.nan)
 
     def live(self, event: dict, card: list[dict]) -> list[tuple[str | None, float]]:
@@ -507,6 +532,11 @@ class Replacements:
         when = event.get("date") or ""
         rows = [(i, r["fighter1_id"], r["fighter2_id"], r["fighter1_name"], r["fighter2_name"]) for i, r in enumerate(card)]
         out: list[tuple[str | None, float]] = [(None, math.nan)] * len(card)
+        for i, r in enumerate(card):          # the event article's bout changes (re-read on every data update)
+            for f in (r["fighter1_id"], r["fighter2_id"]):
+                rp, d = self.fw.replacement(f, when) if f else (math.nan, math.nan)
+                if rp == 1.0 and out[i][0] is None:
+                    out[i] = (f, d)
         for i, rep, days in self._match(self.withdrawals.get(event.get("event_id"), []), rows):
             if out[i][0] is None:
                 out[i] = (rep, days)
@@ -545,6 +575,16 @@ class Replacements:
             if (f1 in stayed) != (f2 in stayed):
                 out[i] = (f2 if f1 in stayed else f1, days)
         return out
+
+
+def short_notice(repl, days) -> list[float]:
+    """1 for a replacement on at most SHORT_NOTICE_DAYS days' notice, 0 otherwise (also for a replacement whose
+    notice is not known), NaN when replacements are not known."""
+    out = []
+    for r, d in zip(repl, days):
+        r, d = float(r), float(d)
+        out.append(math.nan if math.isnan(r) else float(r == 1.0 and not math.isnan(d) and d <= SHORT_NOTICE_DAYS))
+    return out
 
 
 _FEAT_IDX = {"adj_strike_off": 0, "adj_strike_def": 1, "adj_td_off": 2, "adj_td_def": 3, "glicko": 4, "glicko_rd": 5}
@@ -771,6 +811,7 @@ def training_data(ctx, start: str = TRAIN_START) -> pd.DataFrame:
             rp = [repl.before(bid, f, d) for bid, f in zip(bids, ids_)]
             frame["repl"] = [x[0] for x in rp]
             frame["repl_days"] = [x[1] for x in rp]
+            frame["short_notice"] = short_notice(frame["repl"], frame["repl_days"])
         rounds = g["scheduled_rounds"].fillna(3).to_numpy()
         ctxr = [_context(w, r, t, wm, city.get(e), et, d, country) for w, r, t, wm, e, et in zip(
             g["weight_class"], rounds, g["is_title_bout"].fillna(0), g["is_womens"].fillna(0), g["event_id"], g["event_type"])]
@@ -836,6 +877,15 @@ MARKET_FEATURES = False
 MARKET_BLEND_INNER_YEARS = 3
 MARKET_BLEND_MIN_BOUTS = 200
 MARKET_BLEND_C = 1.0
+# fight-week shift (v6): logit P(A wins) + beta * (short_notice_A - short_notice_B), beta fitted inside the training
+# data (the outcome model refitted on all but the last FIGHT_WEEK_INNER_YEARS years predicts those years; L2
+# FIGHT_WEEK_L2 on beta). The trees left the replacement's lower win rate unused (short-notice replacements won 34%
+# of their backtest bouts, the stats model gave them 46%); the shift: winner log loss -0.0022 (docs/METHODOLOGY.md
+# section 11, "Fight week"). Fewer than FIGHT_WEEK_MIN_FLAGGED short-notice bouts to fit on: no shift.
+FIGHT_WEEK = True
+FIGHT_WEEK_INNER_YEARS = 3
+FIGHT_WEEK_MIN_FLAGGED = 30
+FIGHT_WEEK_L2 = 1.0
 SEEDS = (7,)             # tree seeds averaged (backtest(..., seeds=(7, 11, 13)) for experiments)
 ROUND_PRIOR_YEARS = 10   # round prior: finishes of the last 10 years before the training cutoff
 ROUND_PRIOR_ALPHA = 1.0  # Laplace smoothing per scheduled round
@@ -1128,12 +1178,14 @@ class FightPickModel:
     ``params`` (tree settings), ``lr_weight``, ``seeds`` and ``impute`` can be changed for experiments; the defaults
     are the production stats-only model. ``market=True`` is the with-market variant: the
     market blend (``market_blend``, on by default) and, with ``market_features=True`` (an experiment, off by default),
-    the market columns as inputs of the trees and the regression."""
+    the market columns as inputs of the trees and the regression. ``fight_week`` (on by default, v6) adds the
+    short-notice shift (``_fit_fight_week``) to both variants."""
 
     def __init__(self, excluded_groups=None, seeds=None, params: dict | None = None, lr_weight: float | None = None,
                  impute: bool = True, market: bool = False, market_lr: bool = True, market_blend: bool | None = None,
-                 market_features: bool | None = None):
+                 market_features: bool | None = None, fight_week: bool | None = None):
         excl = tuple(EXCLUDED_GROUPS if excluded_groups is None else excluded_groups)
+        self.fight_week = bool(FIGHT_WEEK if fight_week is None else fight_week)
         self.market = bool(market)
         self.market_lr = bool(market_lr)
         self.market_blend = bool(MARKET_BLEND if market_blend is None else market_blend) and self.market
@@ -1151,9 +1203,75 @@ class FightPickModel:
     def fit(self, D: pd.DataFrame) -> "FightPickModel":
         self._fit_outcome(D)
         self.rounds = RoundModel().fit(D)
-        self.blend = self._fit_blend(D) if self.market_blend else None
+        # one inner fit (all but the last few training years) serves both the fight-week shift and the market blend
+        inner = self._inner_predictions(D) if (self.fight_week or self.market_blend) else None
+        self.fw = self._fit_fight_week(inner) if self.fight_week else None
+        self.blend = self._fit_blend(inner) if self.market_blend else None
         self.n_train = int(len(D))
         return self
+
+    def _inner_predictions(self, D: pd.DataFrame) -> dict[str, Any] | None:
+        """The outcome model refitted on all but the last few years of ``D`` (MARKET_BLEND_INNER_YEARS with a market
+        blend, else FIGHT_WEEK_INNER_YEARS; both 3) and its P(A wins) on those years: {"va": bouts, "pa": P(A wins),
+        "from": first validation day}."""
+        years = sorted({str(d)[:4] for d in D["date"]})
+        n_inner = MARKET_BLEND_INNER_YEARS if self.market_blend else FIGHT_WEEK_INNER_YEARS
+        if len(years) <= n_inner:
+            return None
+        cut = f"{years[-n_inner]}-01-01"
+        tr, va = D[D["date"] < cut], D[D["date"] >= cut]
+        if len(np.unique(tr["y"])) < 6 or va.empty:
+            return None
+        inner = FightPickModel(self.excluded_groups, seeds=self.seeds, params=self.params, lr_weight=self.lr_weight,
+                               impute=self.impute, market=self.market, market_lr=self.market_lr, market_blend=False,
+                               market_features=self.market_features, fight_week=False)
+        inner._fit_outcome(tr)
+        inner.blend = inner.fw = None
+        return {"va": va, "pa": np.clip(inner.outcome_proba(va)[:, :3].sum(axis=1), 1e-9, 1 - 1e-9), "from": cut}
+
+    @staticmethod
+    def _fw_signal(X: pd.DataFrame) -> np.ndarray:
+        """short_notice A minus B (unknown = 0); zeros when the columns are missing (e.g. the simulator)."""
+        if "a_short_notice" not in X or "b_short_notice" not in X:
+            return np.zeros(len(X))
+        return (np.nan_to_num(X["a_short_notice"].to_numpy(dtype=float))
+                - np.nan_to_num(X["b_short_notice"].to_numpy(dtype=float)))
+
+    def _fit_fight_week(self, inner: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Fight-week shift: logit P(A wins) = logit P_model(A wins) + beta * (short_notice_A - short_notice_B),
+        beta fitted by L2-penalised maximum likelihood (Newton) on both corner orientations of the inner validation
+        bouts, the inner model's prediction as offset. None with fewer than FIGHT_WEEK_MIN_FLAGGED flagged bouts."""
+        if inner is None:
+            return None
+        va, pa = inner["va"], inner["pa"]
+        s = self._fw_signal(va)
+        n_flag = int((s != 0).sum())
+        if n_flag < FIGHT_WEEK_MIN_FLAGGED:
+            return None
+        y = (va["y"].to_numpy() < 3).astype(float)
+        off = np.concatenate([_logit(pa), -_logit(pa)])
+        z = np.concatenate([s, -s])
+        yy = np.concatenate([y, 1 - y])
+        beta = 0.0
+        for _ in range(50):
+            p = 1 / (1 + np.exp(-(off + beta * z)))
+            g = float(z @ (yy - p)) - FIGHT_WEEK_L2 * beta
+            h = float((z * z) @ (p * (1 - p))) + FIGHT_WEEK_L2
+            step = g / h
+            beta += step
+            if abs(step) < 1e-8:
+                break
+        return {"beta": float(beta), "n": n_flag, "from": inner["from"]}
+
+    def _fw_pa(self, X: pd.DataFrame, pa: np.ndarray) -> np.ndarray:
+        """P(A wins) after the fight-week shift (unchanged without one or without short-notice bouts)."""
+        fw = getattr(self, "fw", None)
+        if not fw:
+            return pa
+        s = self._fw_signal(X)
+        if not s.any():
+            return pa
+        return 1 / (1 + np.exp(-(_logit(pa) + fw["beta"] * s)))
 
     def _fit_outcome(self, D: pd.DataFrame) -> "FightPickModel":
         drop = group_columns(self.excluded_groups) | (set() if getattr(self, "market_features", True) else set(MARKET_COLS))
@@ -1181,34 +1299,26 @@ class FightPickModel:
                                     LogisticRegression(C=LR_C, max_iter=500)).fit(Xc[self.lr_cols], y)
         return self
 
-    def _fit_blend(self, D: pd.DataFrame) -> dict[str, float] | None:
+    def _fit_blend(self, inner: dict[str, Any] | None) -> dict[str, float] | None:
         """Market blend weights (a, b), chosen inside the training data: the outcome model refitted on all but the
-        last MARKET_BLEND_INNER_YEARS years predicts the bouts with a line in those years, and a logistic regression
-        without intercept (both corner orientations, so it stays symmetric) fits
-        logit P(A wins) = a * logit(model's P(A wins)) + b * market log-odds. None (no blend) with too few lines."""
-        if "market_logit_a" not in D:
+        last MARKET_BLEND_INNER_YEARS years (``_inner_predictions``, with the fight-week shift on top) predicts the
+        bouts with a line in those years, and a logistic regression without intercept (both corner orientations, so
+        it stays symmetric) fits logit P(A wins) = a * logit(model's P(A wins)) + b * market log-odds. None (no
+        blend) with too few lines."""
+        if inner is None or "market_logit_a" not in inner["va"]:
             return None
-        years = sorted({str(d)[:4] for d in D["date"]})
-        if len(years) <= MARKET_BLEND_INNER_YEARS:
-            return None
-        cut = f"{years[-MARKET_BLEND_INNER_YEARS]}-01-01"
-        va = D[(D["date"] >= cut) & D["market_p_a"].notna()]
-        tr = D[D["date"] < cut]
-        if len(va) < MARKET_BLEND_MIN_BOUTS or len(np.unique(tr["y"])) < 6:
+        va, pa = inner["va"], self._fw_pa(inner["va"], inner["pa"])
+        line = va["market_p_a"].notna().to_numpy()
+        if line.sum() < MARKET_BLEND_MIN_BOUTS:
             return None
         from sklearn.linear_model import LogisticRegression
 
-        inner = FightPickModel(self.excluded_groups, seeds=self.seeds, params=self.params, lr_weight=self.lr_weight,
-                               impute=self.impute, market=True, market_lr=self.market_lr, market_blend=False,
-                               market_features=self.market_features)
-        inner._fit_outcome(tr)
-        inner.blend = None
-        pa = inner.outcome_proba(va)[:, :3].sum(axis=1)
+        va, pa = va[line], pa[line]
         Z = np.column_stack([_logit(pa), va["market_logit_a"].to_numpy(dtype=float)])
         y = (va["y"].to_numpy() < 3).astype(float)
         lr = LogisticRegression(C=MARKET_BLEND_C, fit_intercept=False).fit(np.vstack([Z, -Z]), np.concatenate([y, 1 - y]))
         a, b = (float(v) for v in lr.coef_[0])
-        return {"a": a, "b": b, "n": int(len(va)), "from": cut}
+        return {"a": a, "b": b, "n": int(len(va)), "from": inner["from"]}
 
     def _blend_pa(self, X: pd.DataFrame, pa: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """(blended P(A wins), mask of the bouts with a line); unchanged without a blend or a line."""
@@ -1231,14 +1341,15 @@ class FightPickModel:
         return p
 
     def outcome_proba(self, X: pd.DataFrame) -> np.ndarray:
-        """(n, 6) averaged over both corner orientations; with a market blend, P(A wins) on bouts with a line is
-        re-weighted (``_blend_pa``) keeping each side's method shares."""
+        """(n, 6) averaged over both corner orientations; P(A wins) is then shifted for short-notice replacements
+        (``_fw_pa``) and, with a market blend, re-weighted on bouts with a line (``_blend_pa``), each keeping each
+        side's method shares."""
         Xi = self.prep(X)
         p = (self._proba_one(Xi) + self._proba_one(_swap(Xi))[:, SWAP]) / 2
-        if getattr(self, "blend", None) is None:
+        if getattr(self, "blend", None) is None and not getattr(self, "fw", None):
             return p
         pa = np.clip(p[:, :3].sum(axis=1), 1e-9, 1 - 1e-9)
-        pa2, _ = self._blend_pa(Xi, pa)
+        pa2, _ = self._blend_pa(Xi, self._fw_pa(Xi, pa))
         out = p.copy()
         out[:, :3] *= (pa2 / pa)[:, None]
         out[:, 3:] *= ((1 - pa2) / (1 - pa))[:, None]
@@ -1285,7 +1396,7 @@ FACTORS: list[tuple[str, str, tuple[str, ...], tuple[str, str, str]]] = [
      ("r1_fin_win_rate", "pct", " of fights won in round 1")),
     ("last_fight", "Last result", ("last_res",), ("last_res", "result", "")),
     ("dwcs", "Contender Series graduate", ("dwcs",), ("dwcs", "yesno", "")),
-    ("replacement", "Short-notice replacement", ("repl", "repl_days"), ("repl", "notice", "")),
+    ("replacement", "Short-notice replacement", ("repl", "repl_days", "short_notice"), ("repl", "notice", "")),
     ("age", "Age", ("age",), ("age", "dec1", " years")),
     ("reach", "Reach", ("reach",), ("reach", "int", " in")),
     ("height", "Height", ("height",), ("height", "int", " in")),
@@ -1353,19 +1464,27 @@ def _contributions(model, X: pd.DataFrame) -> np.ndarray:
 
 
 def _explain_cols(model) -> list[str]:
-    """The columns ``_contributions`` reports: the model's, plus the market log-odds when only the blend uses it."""
+    """The columns ``_contributions`` reports: the model's, plus the short-notice difference when the fight-week
+    shift uses it and the market log-odds when only the blend uses it."""
     cols = list(model.cols)
+    if getattr(model, "fw", None) and "d_short_notice" not in cols:
+        cols.append("d_short_notice")
     if getattr(model, "blend", None) is not None and "market_logit_a" not in cols:
         cols.append("market_logit_a")
     return cols
 
 
 def _blend_contributions(model, Xi: pd.DataFrame, out: np.ndarray) -> np.ndarray:
-    """With a market blend (logit P = a * logit P_model + b * market log-odds): on the bouts with a line every
-    contribution is scaled by a and b * market log-odds goes to the market column."""
+    """The fight-week shift adds beta * (short notice A - B) to the short-notice column. With a market blend
+    (logit P = a * logit P_model + b * market log-odds): on the bouts with a line every contribution is scaled by a
+    and b * market log-odds goes to the market column."""
     cols = _explain_cols(model)
     if len(cols) > out.shape[1]:
-        out = np.column_stack([out, np.zeros(len(out))])
+        out = np.column_stack([out, np.zeros((len(out), len(cols) - out.shape[1]))])
+    fw = getattr(model, "fw", None)
+    if fw:
+        out = out.copy()
+        out[:, cols.index("d_short_notice")] += fw["beta"] * model._fw_signal(Xi)
     bl = getattr(model, "blend", None)
     if bl is None:
         return out
@@ -1937,6 +2056,7 @@ def predict_card(event: dict) -> dict[str, Any]:
         _attach_sequential(frame, ids_, when, ratings, career)
         frame["repl"] = [float(rp == f) if f else math.nan for f, (rp, _) in zip(ids_, replacement)]
         frame["repl_days"] = [d if f and rp == f else math.nan for f, (rp, d) in zip(ids_, replacement)]
+        frame["short_notice"] = short_notice(frame["repl"], frame["repl_days"])
     try:
         champs = ctx.champs.state_at(when, ctx.ranks.at(when))
     except Exception:
