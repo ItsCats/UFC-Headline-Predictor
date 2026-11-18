@@ -47,6 +47,22 @@ function ThemeToggle() {
   );
 }
 
+/** EN / ES / PT: the Spanish and Portuguese versions are static pages for events and fights (seo_i18n.py). */
+function LanguageSwitch() {
+  const loc = useLocation();
+  const ev = /^\/predictions\/([^/]+)$/.exec(loc.pathname);
+  const fight = /^\/fights\/([^/]+)$/.exec(loc.pathname);
+  const es = ev ? `/es/predicciones/${ev[1]}` : fight ? `/es/peleas/${fight[1]}` : "/es/predicciones";
+  const pt = ev ? `/pt/palpites/${ev[1]}` : fight ? `/pt/lutas/${fight[1]}` : "/pt/palpites";
+  return (
+    <div className="lang-switch" role="group" aria-label="Language">
+      <span className="active" aria-current="true">EN</span>
+      <a href={es} hrefLang="es" lang="es" title="Español">ES</a>
+      <a href={pt} hrefLang="pt" lang="pt" title="Português">PT</a>
+    </div>
+  );
+}
+
 function SnapshotStatus() {
   const m = getManifest();
   return (
@@ -114,6 +130,7 @@ export function Layout({ children }: { children: ReactNode }) {
         </nav>
         <div className="sidebar-footer">
           {staticMode ? <SnapshotStatus /> : <BackendStatus />}
+          {staticMode && <LanguageSwitch />}
           <ThemeToggle />
         </div>
       </aside>

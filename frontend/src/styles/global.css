@@ -3032,3 +3032,31 @@ details.disclosure.card > summary {
 tr.clickable {
   cursor: pointer;
 }
+
+/* ---- language switch (sidebar, next to the theme toggle) ---- */
+.lang-switch {
+  display: flex;
+  border: 1px solid #3a3a3a;
+  margin-bottom: 8px;
+}
+.lang-switch > * {
+  flex: 1;
+  text-align: center;
+  padding: 6px 0;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #cfcfcf;
+  text-decoration: none;
+}
+.lang-switch > * + * {
+  border-left: 1px solid #3a3a3a;
+}
+.lang-switch .active {
+  background: var(--accent);
+  color: #fff;
+}
+.lang-switch a:hover {
+  background: #1f1f1f;
+  color: #fff;
+}
