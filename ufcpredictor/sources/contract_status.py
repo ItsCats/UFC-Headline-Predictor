@@ -217,15 +217,18 @@ def first_revision_with(client, title: str, target: dict[str, Any], deadline: fl
             seen[p] = bool(r) and _contains(parse_contract_notes(r.get("wikitext") or ""), target)
 
     lo, hi = 0, len(idx) - 1          # invariant: idx[hi] contains the sentence; everything before lo does not
-    read([hi])
+
+    def positions(lo: int, hi: int, k: int) -> list[int]:
+        n = hi - lo
+        return list(range(lo, hi)) if n < k else sorted({lo + (n * j) // k for j in range(k)})
+
+    first_round = positions(lo, hi, probes - 1)
+    read(first_round + [hi])          # the newest revision rides along with the first probes (one request)
     if not seen[hi]:
         return None
     while lo < hi:
-        n = hi - lo
-        if n < probes:
-            pos = list(range(lo, hi))
-        else:
-            pos = sorted({lo + (n * k) // probes for k in range(probes)})
+        pos = first_round if first_round is not None else positions(lo, hi, probes)
+        first_round = None
         read(pos)
         first = next((p for p in pos if seen[p]), None)
         if first is None:
@@ -298,20 +301,28 @@ def update(client=None, progress: Callable[[float, str], None] | None = None, ma
     if not stopped:
         und = db.query("""SELECT n.fighter_id, n.kind, n.event_date, n.sentence_key, n.sentence, s.wiki_title
                           FROM contract_notes n JOIN contract_state s ON s.fighter_id = n.fighter_id
-                          WHERE n.visible_from IS NULL ORDER BY COALESCE(n.event_date, '9999'), n.fighter_id""")
-        indexes: dict[tuple, list] = {}
+                          WHERE n.visible_from IS NULL ORDER BY n.fighter_id, COALESCE(n.event_date, '0000')""")
+        # one revision list per article, from the earliest date any of its sentences needs (shared by its sentences)
+        def not_before(n: dict) -> str | None:
+            return (date.fromisoformat(n["event_date"]) - timedelta(days=31)).isoformat() if n["event_date"] else None
+
+        start_of: dict[str, str | None] = {}
+        for n in und:
+            nb = not_before(n)
+            t = n["wiki_title"]
+            start_of[t] = None if (t in start_of and start_of[t] is None) or nb is None else min(nb, start_of.get(t) or nb)
+        indexes: dict[str, list] = {}
         for j, n in enumerate(und):
             target = {"kind": n["kind"], "event_date": n["event_date"], "key": n["sentence_key"]}
-            nb = None
-            if n["event_date"]:
-                nb = (date.fromisoformat(n["event_date"]) - timedelta(days=31)).isoformat()
+            nb = not_before(n)
             try:
-                key = (n["wiki_title"], nb)
-                if key not in indexes:
+                t = n["wiki_title"]
+                if t not in indexes:
                     if time.monotonic() > deadline:
                         raise _Budget()
-                    indexes[key] = client.revision_index(n["wiki_title"], start_iso=nb)
-                hit = first_revision_with(client, n["wiki_title"], target, deadline, not_before=nb, index=indexes[key])
+                    indexes[t] = client.revision_index(t, start_iso=start_of[t])
+                idx = [x for x in indexes[t] if nb is None or x[0][:10] >= nb]
+                hit = first_revision_with(client, t, target, deadline, not_before=nb, index=idx)
             except _Budget:
                 stopped = True
                 break
