@@ -124,7 +124,20 @@ NEW_FEATURE_GROUPS = {
     "promo_push": ["f_bonus_2y", "x_bonus_2y", "x_bonus_per_fight", "both_bonus_2y"],
     "social_followers": ["f_followers", "x_followers", "followers_gap"],
     "contract_status": ["f_contract_last", "x_contract_last", "x_contract_resigned"],
+    # batch 4d: fighting styles (styles.py profiles as of T; definitions in ``style_pair_columns``). Measured in the
+    # same rolling backtest: every group raised the LightGBM log loss and lowered top-1 / top-5 - not adopted
+    "style_distance": ["sty_dist", "sty_same_label", "sty_unknown_n"],
+    "style_pairing": ["sty_mixed", "sty_both_grapplers", "sty_grap_vs_strk", "sty_grapple_gap"],
+    "style_volume": ["sty_pace", "sty_pace_gap", "x_sty_att_pm"],
+    "style_past_opp": ["sty_opp_hist_dist", "sty_opp_hist_label"],
 }
+STYLE_GROUPS = ("style_distance", "style_pairing", "style_volume", "style_past_opp")
+# core style axes of the distances (z-scored over the fighters of the frame at T that have a profile)
+STYLE_CORE = ["sty_att_pm", "sty_out_share", "sty_td_att15", "sty_ctrl_frac", "sty_sub15", "sty_dist_share"]
+STYLE_MIN_AXES = 4           # a distance needs at least this many core axes known on both sides
+STYLE_PAST_OPPS = 5          # F's last N opponents for the "candidate vs past opponents" columns
+STYLE_STRIKERS = ("striker", "pressure striker", "counter striker")      # as bonuscast.STRIKER_LABELS
+STYLE_GRAPPLERS = ("wrestler", "submission grappler")
 CANDIDATE_FEATURES = FEATURES + [c for g in NEW_FEATURE_GROUPS.values() for c in g if c not in FEATURES]
 
 DISCLAIMER = ("MatchCast estimates who each fighter is most likely to face next from rankings, ratings, form, "
@@ -346,6 +359,20 @@ class MatchCastData:
         self.ev_dates = [e["date"] for e in ev]
         self.ev_countries = [e["country"] for e in ev]
         self._frames: dict[str, pd.DataFrame] = {}
+        self._styles = None
+
+    @property
+    def styles(self):
+        """``styles.StyleStats`` (own UFCStats bouts strictly before each date), built on first use."""
+        if self._styles is None:
+            try:
+                from .styles import StyleStats
+
+                self._styles = StyleStats(self.ctx)
+            except Exception as exc:      # pragma: no cover - a database without the statistics tables
+                log.warning("MatchCast: no style statistics (%s)", exc)
+                self._styles = False
+        return self._styles or None
 
     # ------------------------------------------------------------------ point-in-time helpers
     def last_bout(self, f: str, cutoff: str) -> tuple[str | None, str | None]:
@@ -563,6 +590,8 @@ def pair_features(data: MatchCastData, ff: pd.DataFrame, fa: np.ndarray, xa: np.
     cl, cr = opt("contract_last_fight"), opt("contract_resigned")
     P["f_contract_last"], P["x_contract_last"], P["x_contract_resigned"] = cl[fa], cl[xa], cr[xa]
 
+    P.update(style_pair_columns(data, ff, fa, xa, cutoff))
+
     nfi, ten, age = _col(ff, "n_fights"), _col(ff, "tenure_years"), _col(ff, "age")
     P["f_n_fights"], P["x_n_fights"] = nfi[fa], nfi[xa]
     P["n_fights_gap"] = np.abs(nfi[fa] - nfi[xa])
@@ -649,6 +678,91 @@ def pair_features(data: MatchCastData, ff: pd.DataFrame, fa: np.ndarray, xa: np.
                 if k == 0:
                     P["x_last_opp_common"][j] = 1.0
     return pd.DataFrame({c: np.asarray(P[c], dtype=np.float32) for c in FEATURES})
+
+
+def _style_dist(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Row-wise RMS difference of standardised axes (NaN where fewer than STYLE_MIN_AXES are known on both)."""
+    d = (a - b) ** 2
+    k = np.sum(~np.isnan(d), axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out = np.sqrt(np.nansum(d, axis=1) / np.maximum(k, 1))
+    out[k < STYLE_MIN_AXES] = np.nan
+    return out
+
+
+def style_pair_columns(data: MatchCastData, ff: pd.DataFrame, fa: np.ndarray, xa: np.ndarray,
+                       cutoff: str) -> dict[str, np.ndarray]:
+    """Fighting-style columns of (F, X) pairs (batch 4d, ``NEW_FEATURE_GROUPS`` style_*). Every profile is
+    ``styles.StyleStats.at(fighter, date)``: the fighter's own UFCStats bouts dated strictly before the date.
+
+    * scaling: each STYLE_CORE axis z-scored with the mean / std over the frame's fighters with a profile at T;
+    * ``sty_dist``: RMS difference of F's and X's standardised core axes; ``sty_same_label``: same style label
+      (NaN unless both known); ``sty_unknown_n``: F, X without a profile (0-2);
+    * ``sty_mixed``: striker label vs grappler label; ``sty_both_grapplers``; ``sty_grap_vs_strk``: the larger of
+      grappling index x the other's striking index (``styles.matchup_columns``); ``sty_grapple_gap``;
+    * ``sty_pace``: both fighters' significant strikes attempted per minute added; ``sty_pace_gap``; ``x_sty_att_pm``;
+    * F's last STYLE_PAST_OPPS opponents before T, each profile as of the date of that bout:
+      ``sty_opp_hist_dist`` = distance of X from their mean (standardised with the T scaling),
+      ``sty_opp_hist_label`` = share of them (known labels) with X's label (NaN when X or all of them are unknown).
+    All NaN without style statistics."""
+    from . import styles as _st
+
+    n = len(fa)
+    cols = [c for g in STYLE_GROUPS for c in NEW_FEATURE_GROUPS[g]]
+    stats = data.styles
+    if stats is None or not n:
+        return {c: np.full(n, np.nan) for c in cols}
+    ids = ff.index.to_numpy(dtype=object)
+    AX = np.array([stats.at(f, cutoff) for f in ids], dtype=float).reshape(len(ids), len(_st.STYLE_AXES))
+    ax_i = {a: i for i, a in enumerate(_st.STYLE_AXES)}
+    core = [ax_i[a] for a in STYLE_CORE]
+    lab = np.array([_st.style_label(list(r)) for r in AX], dtype=object)
+    known = lab != "unknown"
+    C = AX[:, core]
+    if known.sum() >= 2:
+        mu = np.nanmean(C[known], axis=0)
+        sd = np.nanstd(C[known], axis=0)
+    else:
+        mu, sd = np.zeros(len(core)), np.ones(len(core))
+    sd = np.where(np.isfinite(sd) & (sd > 0), sd, 1.0)
+    mu = np.where(np.isfinite(mu), mu, 0.0)
+    Z = (C - mu) / sd
+    P: dict[str, np.ndarray] = {}
+    P["sty_dist"] = _style_dist(Z[fa], Z[xa])
+    kf, kx = known[fa], known[xa]
+    P["sty_same_label"] = np.where(kf & kx, (lab[fa] == lab[xa]).astype(float), np.nan)
+    P["sty_unknown_n"] = (~kf).astype(float) + (~kx).astype(float)
+    strk = np.array([x in STYLE_STRIKERS for x in lab])
+    grap = np.array([x in STYLE_GRAPPLERS for x in lab])
+    P["sty_mixed"] = ((strk[fa] & grap[xa]) | (grap[fa] & strk[xa])).astype(float)
+    P["sty_both_grapplers"] = (grap[fa] & grap[xa]).astype(float)
+    g, st_ = AX[:, ax_i["sty_grapple"]], AX[:, ax_i["sty_strike"]]
+    P["sty_grap_vs_strk"] = np.maximum(g[fa] * st_[xa], g[xa] * st_[fa])     # NaN when either side is unknown
+    P["sty_grapple_gap"] = np.abs(g[fa] - g[xa])
+    pm = AX[:, ax_i["sty_att_pm"]]
+    P["sty_pace"] = pm[fa] + pm[xa]
+    P["sty_pace_gap"] = np.abs(pm[fa] - pm[xa])
+    P["x_sty_att_pm"] = pm[xa]
+    # F's past opponents, each as of the bout against F
+    hist_d, hist_l = np.full(n, np.nan), np.full(n, np.nan)
+    starts = np.flatnonzero(np.r_[True, fa[1:] != fa[:-1]])
+    ends = np.r_[starts[1:], n]
+    for s, e in zip(starts, ends):
+        opps = data.recent(ids[fa[s]], cutoff, STYLE_PAST_OPPS)
+        oax = [stats.at(o, d) for d, o, _ in opps]
+        olab = [_st.style_label(a) for a in oax]
+        ok = [i for i, l in enumerate(olab) if l != "unknown"]
+        if not ok:
+            continue
+        OZ = (np.array([oax[i] for i in ok], dtype=float)[:, core] - mu) / sd
+        with np.errstate(invalid="ignore"):
+            m = np.nanmean(OZ, axis=0) if len(ok) > 1 else OZ[0]
+        xs = xa[s:e]
+        hist_d[s:e] = _style_dist(Z[xs], np.broadcast_to(m, (len(xs), len(core))))
+        share = {L: sum(olab[i] == L for i in ok) / len(ok) for L in set(olab[i] for i in ok)}
+        hist_l[s:e] = np.array([share.get(lab[j], 0.0) if known[j] else np.nan for j in xs])
+    P["sty_opp_hist_dist"], P["sty_opp_hist_label"] = hist_d, hist_l
+    return P
 
 
 def _pos_of(ff: pd.DataFrame, fid: str) -> int | None:

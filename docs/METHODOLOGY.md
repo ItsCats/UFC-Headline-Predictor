@@ -1189,6 +1189,52 @@ contract" is mostly written after the fact), so it is not adopted either. The co
 `pair_features` (`CANDIDATE_FEATURES`, groups in `NEW_FEATURE_GROUPS`) but not given to the model; `MODEL_VERSION`
 stays 2.
 
+**Fighting styles (batch 4d, 2026-11-19, not adopted - the model stays MatchCast 1.5).** Does the style of F and
+X help predict who F fights next? Pair columns from the `styles.py` profiles (§11, "v8 tests": each fighter's own
+UFCStats bouts dated strictly before T; under 5 minutes of statistics = unknown), defined and written down before any
+backtest was run (`style_pair_columns`; the six core axes - strikes attempted per minute, share of the strikes
+thrown, takedown attempts per 15 min, control share, submission attempts per 15 min, distance share - are z-scored
+over the fighters of the pool that have a profile at T, no outcome involved):
+
+* **style distance** (`sty_dist`: root-mean-square difference of the standardised core axes; `sty_same_label`;
+  `sty_unknown_n`);
+* **striker vs grappler** (`sty_mixed` by label, `sty_both_grapplers`, `sty_grap_vs_strk` = the larger grappling
+  index x the other's striking index, `sty_grapple_gap`);
+* **striking volume** (`sty_pace` = both fighters' strikes attempted per minute added, `sty_pace_gap`,
+  `x_sty_att_pm`);
+* **X against F's past opponents** (F's last 5 opponents, each profile as of the day of that bout:
+  `sty_opp_hist_dist` = distance of X from their mean, `sty_opp_hist_label` = share of them with X's label).
+
+`tests/test_matchcast_styles.py` checks the definitions and that every column at a cutoff is unchanged when the
+statistics of all later bouts are first altered and then deleted. Contrasting or similar styles? Descriptively (the
+9,723 choice sets whose real opponent is a candidate), the UFC books slightly *similar* styles: the real opponent's
+style distance is 1.234 against 1.281 for the average candidate of the same set (−0.047 ± 0.010; the same in
+2011-15, 2016-20 and 2021-26), same label 45.7% vs 42.5%, striker vs grappler 34.9% vs 38.4%; the real opponent's
+volume is a little higher (8.15 vs 8.01 attempts a minute). The gaps are small next to the candidate rules
+(division, activity, rank). Same rolling backtest and choice sets as batch 3 (11,830 examples, 9,339 scored
+predictions), LightGBM (the selected scorer); Δ = log-loss change against the 1.5 features, paired bootstrap over
+bouts (both choice sets of a bout together, 2,000 resamples, 95% interval); "years" = test years (of 12) with a lower
+log loss. Pre-registered rule: adopt only with an interval below zero or a lower log loss in 9+ years, and no top-k
+more than 0.1 point lower.
+
+| Variant (LightGBM) | Top-1 | Top-3 | Top-5 | Log loss | Δ log loss (95%) | Years | Adopted |
+|---|---|---|---|---|---|---|---|
+| **MatchCast 1.5 features (current, reproduced exactly)** | **12.7%** | **28.7%** | **39.0%** | **3.202** | - | - | - |
+| + style distance | 12.2% | 28.0% | 38.2% | 3.210 | **+0.0082 (+0.0013 to +0.0141)**, worse | 2/12 | no |
+| + striker vs grappler | 12.1% | 28.5% | 38.8% | 3.205 | +0.0033 (−0.0041 to +0.0102) | 2/12 | no |
+| + striking volume | 12.0% | 28.2% | 38.6% | 3.204 | +0.0025 (−0.0045 to +0.0091) | 4/12 | no |
+| + X against F's past opponents | 12.5% | 28.3% | 38.4% | 3.203 | +0.0009 (−0.0052 to +0.0066) | 5/12 | no |
+| + all four | 12.0% | 28.7% | 38.7% | 3.207 | +0.0053 (−0.0030 to +0.0135) | 5/12 | no |
+| Conditional logit, 1.5 features (not the selected scorer) | 11.5% | 26.4% | 36.8% | 3.286 | - | - | - |
+| Conditional logit + all four (checked afterwards) | 11.7% | 26.8% | 37.0% | 3.283 | −0.0026 (−0.0058 to +0.0005) | 8/12 | no |
+
+No style variant helped the selected LightGBM scorer: every one has a higher log loss and lower top-1 / top-5, and the
+style distance is worse with an interval above zero. The linear conditional logit gains a little from the styles (not
+significant, 8 of 12 years), but stays far behind LightGBM without them. The real tendency to book similar styles is
+too weak, once rank, Elo, activity and division are known, to sort ~118 candidates. The columns are computed in
+`pair_features` (`CANDIDATE_FEATURES`, groups `style_*` in `NEW_FEATURE_GROUPS`) and not given to the model;
+`MODEL_VERSION` stays 2 and the site is unchanged.
+
 **Live.** `python -m ufcpredictor matchcast` trains (with the year-by-year backtest weekly in the pipeline, ~15–25
 minutes; `--no-backtest` daily). The "track" step (`live_record.run`) scores announcements and logs today's #1 and top
 5 of every unbooked active roster fighter in `nextfight_log` (one row per fighter per day, only when the prediction
