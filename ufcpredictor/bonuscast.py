@@ -632,13 +632,13 @@ def year_scores(D: pd.DataFrame, award: str, years) -> dict[int, pd.Series]:
 
 
 def choose_k_window(D: pd.DataFrame, year: int, scores: dict[str, dict[int, pd.Series]] | None = None,
-                    ks: dict[int, pd.DataFrame] | None = None) -> dict[str, int]:
+                    ks: dict[int, pd.DataFrame] | None = None, memo: dict | None = None) -> dict[str, int]:
     """The K window for the cards of ``year``, per award: the one of K_WINDOWS whose normalised predictions had the
-    lowest bout log loss over the K_SELECT_YEARS years before ``year`` (K_WINDOW when none of them can be scored or on a
-    tie). Only cards before 1 January ``year`` are used: the frame is cut there, the
-    scores of those years come from scorers fitted before each of them (``year_scores``; precomputed ``scores`` for
-    any years may be passed, only the inner years are read) and each card's K uses only earlier cards
-    (``expected_awards``; precomputed ``ks`` per window may be passed for the same reason)."""
+    lowest bout log loss over the K_SELECT_YEARS years before ``year`` (K_WINDOW when none of them can be scored or on
+    a tie). Only cards before 1 January ``year`` are used: the frame is cut there, the scores of those years come from
+    scorers fitted before each of them (``year_scores``; precomputed ``scores`` may cover any years, only the inner
+    years are read) and each card's K uses only earlier cards (``expected_awards``; precomputed ``ks`` per window may
+    be passed for the same reason). ``memo`` caches each (award, inner year, window) loss across calls (backtest)."""
     D = D[D["date"] < f"{int(year)}-01-01"]
     inner = list(range(int(year) - K_SELECT_YEARS, int(year)))
     out = {a: K_WINDOW for a in ("fotn", "potn")}
@@ -647,17 +647,26 @@ def choose_k_window(D: pd.DataFrame, year: int, scores: dict[str, dict[int, pd.S
     ks = ks or {w: expected_awards(D, w) for w in K_WINDOWS}
     for a in ("fotn", "potn"):
         sc = scores[a] if scores is not None else year_scores(D, a, inner)
-        parts = [sc[X] for X in inner if X in sc]
-        if not parts:
+        tot = {w: [0.0, 0] for w in K_WINDOWS}
+        for X in inner:
+            if X not in sc:
+                continue
+            T = None
+            for w in K_WINDOWS:
+                val = memo.get((a, X, w)) if memo is not None else None
+                if val is None:
+                    if T is None:
+                        T = D.loc[sc[X].index]       # KeyError if a score belonged to a card of ``year`` or later
+                    y = T[a].to_numpy(dtype=float)
+                    p = np.clip(normalise(sc[X].to_numpy(), T["card"].to_numpy(), ks[w][f"k_{a}"]), 1e-6, 1 - 1e-6)
+                    val = (float(-np.sum(y * np.log(p) + (1 - y) * np.log(1 - p))), len(y))
+                    if memo is not None:
+                        memo[(a, X, w)] = val
+                tot[w][0] += val[0]
+                tot[w][1] += val[1]
+        if not tot[K_WINDOW][1]:
             continue
-        s = pd.concat(parts)
-        T = D.loc[s.index]                     # KeyError if a score belonged to a card of ``year`` or later
-        y = T[a].to_numpy(dtype=float)
-        card = T["card"].to_numpy()
-        loss = {}
-        for w in K_WINDOWS:
-            p = np.clip(normalise(s.to_numpy(), card, ks[w][f"k_{a}"]), 1e-6, 1 - 1e-6)
-            loss[w] = round(float(-np.mean(y * np.log(p) + (1 - y) * np.log(1 - p))), 12)
+        loss = {w: round(t / n, 12) for w, (t, n) in tot.items()}
         out[a] = min(K_WINDOWS, key=lambda w: (loss[w], w != K_WINDOW, K_WINDOWS.index(w)))
     return out
 
@@ -801,7 +810,8 @@ def backtest(D: pd.DataFrame, first_year: int = FIRST_TEST_YEAR, progress: Calla
     ks = {w: expected_awards(D, w) for w in K_WINDOWS}
     all_years = sorted({int(d[:4]) for d in D["date"]})
     lscores = {a: year_scores(D, a, [y for y in all_years if y >= first_year - K_SELECT_YEARS]) for a in ("fotn", "potn")}
-    choices = {Y: choose_k_window(D, Y, lscores, ks) for Y in years}
+    memo: dict = {}
+    choices = {Y: choose_k_window(D, Y, lscores, ks, memo) for Y in years}
     K = selected_k(D, choices, ks)
     names = list(KINDS) + list(BASELINES)
     preds: dict[str, dict[str, list[np.ndarray]]] = {a: {n: [] for n in names} for a in ("fotn", "potn")}

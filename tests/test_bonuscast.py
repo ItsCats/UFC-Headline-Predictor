@@ -429,6 +429,8 @@ def test_train_live_log_and_score(tmp_db):
     assert res["backtest"]["available"] and res["kinds"]["fotn"] in BC.KINDS
     kw = res["backtest"]["k_windows"]
     assert kw and all(c[a] in BC.K_WINDOWS for c in kw.values() for a in ("fotn", "potn"))
+    for Y, c in kw.items():      # the backtest's choice for year Y = the choice from the cards before Y alone
+        assert c == BC.choose_k_window(D[D["date"] < f"{Y}-01-01"].copy(), Y)
     assert res["k_windows"] == BC.choose_k_window(D, date.today().year) == BC.load()["k_windows"]
     assert BC.load()["k"] == BC.live_k(D, res["k_windows"])
     res2 = BC.train(with_backtest=False)          # the daily run reuses the stored choice
