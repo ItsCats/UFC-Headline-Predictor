@@ -1117,8 +1117,10 @@ title / five-round flags come from `fight_picks.bout_format`.
 
     p_i = sigmoid(s_i + c),   c chosen (bisection) so that  sum_i p_i = K
 
-with K the expected number of awarded bouts on the card: the mean over the 30 previous cards with bonus data (strictly
-earlier; FOTN about 0.8-1, POTN about 2-3.5 depending on the era). From UFC 324 (24 January 2026: $100k bonuses plus
+with K the expected number of awarded bouts on the card: the mean over a window of previous cards with bonus data
+(strictly earlier; FOTN about 0.8-1, POTN about 2-3.5 depending on the era). The window was 30 cards up to BonusCast
+1.5; from BonusCast 2.0 it is 20, 30, 50 or 80 cards, chosen per award and per year from the three years before
+(`choose_k_window`, see "BonusCast 2.0" below; live in November 2026: 80 for both awards). From UFC 324 (24 January 2026: $100k bonuses plus
 $25k for every other finish) K uses only the cards of that regime once there are five of them (BonusCast 1.5; the
 regime's cards so far average 0.74 FOTN and 2.51 POTN bouts and 7.3 finishes, against 0.64 / 2.74 / 6.2 in 2025).
 **Missed weight** (BonusCast 1.5): a fighter who misses weight is not eligible for bonus money (the opponent can still
@@ -1164,9 +1166,9 @@ no odds. #34: the expected finishes move K by only ~3% per extra expected finish
 second model in the pipeline. #35 cannot be tested as a scorer feature (no 2026 cards are in any 2026 training set) and a
 constant per card cancels in the normalisation anyway, so it is tested as the K restart only; a shorter K window was
 worse (10 cards: FOTN 0.2236, POTN 0.4922). Not part of the items: a longer window (50 cards) lowered the log loss to
-0.22259 / 0.48971 (12 and 10 of 15 years); it was chosen on the test years, so it is left for a later version.
+0.22259 / 0.48971 (12 and 10 of 15 years); it was chosen on the test years, so it is left for a later version (tested fairly in BonusCast 2.0, below).
 
-**BonusCast 2.0 candidates: what was tested (2026-11-19, none adopted - BonusCast stays 1.5, internal version 2).**
+**BonusCast 2.0 candidates, first round: what was tested (2026-11-19, none adopted).**
 `research_notes` items #36-#38, each added on its own to BonusCast 1.5 in the same year-by-year backtest (2012-2026,
 578 cards, logistic scorer, C = 0.01), with the same rule: adopted only if the log loss clearly improves without
 hurting top-1 / top-2 or the other award. The inputs are computed for every training row and every live bout
@@ -1232,6 +1234,102 @@ precision by 0.2 points but raised the log loss in every form; the finishing rat
 already carry most of what a spectacular past finish says. Not tested here: pageview popularity (the backfill is not
 complete) and fighting styles (waiting for KnockoutCast's style module).
 
+**BonusCast 2.0: a tuned scorer (4b) and a chosen K window (4c) (2026-11-19, internal version 3).** Both items choose
+a setting, so the setting of each test year Y is chosen inside its training window only: each of the three years
+before Y (Y-3 to Y-1) is predicted by scorers fitted on the cards before that year, run through the card normalisation,
+and the setting with the lowest pooled bout log loss over those three years is used for Y (fitted on all cards before
+Y). Nothing of year Y or later is read (tests: `test_k_window_choice_uses_only_cards_before_the_year`). The rule
+"three earlier years" was fixed before the runs; "all earlier years" and "five earlier years" are shown as
+sensitivity only. Same backtest as 1.5 (2012-2026, 578 cards); log loss per bout to 5 decimals; "(years)" = test years
+with a lower log loss than 1.5, out of 15 (a year in which the 1.5 setting was chosen counts as not lower); "diff. 95%
+CI" = card bootstrap (2,000 resamples of the 578 cards) of the per-bout log-loss difference against 1.5, in units of
+0.00001 (negative = better). Rule: adopted only if it clearly helps both awards, or one without hurting the other - a
+CI that excludes zero, or a gain in most years with few losses.
+
+*4b: a stronger scorer.* Settings searched (per award, per year): the logistic regression's C (0.001, 0.002, 0.005,
+0.01, 0.02, 0.05, 0.1, 0.3, 1); LightGBM, 45 settings (4 / 8 / 16 leaves x 40 / 80 / 160 minimum bouts per leaf x 100
+to 600 trees, learning rate 0.03); a small LightGBM (2-3 leaves, 80-400 bouts per leaf, 50-400 trees); "logistic +
+boosted trees" (shallow trees, 0-200 of them, boosted from the C = 0.01 logistic score, so 0 trees = 1.5 itself); a
+logistic regression on within-card centred inputs (each input minus its card mean, tuned C); and, for the three
+switched-off groups, a "group penalty": the C = 0.01 logistic with the group's standardised inputs scaled x0, 0.5, 1,
+2, 4 or 8 (x0 = left out; a scale s weakens the group's penalty by s^2), the direct test of "the heavy penalty hides
+small, correlated inputs". Every group was tried alone and all three together.
+
+| Variant | FOTN top-1 | FOTN top-2 prec. / hit | FOTN log loss (years) | FOTN diff. 95% CI | POTN top-1 | POTN top-2 prec. / hit | POTN log loss (years) | POTN diff. 95% CI | Verdict |
+|---|---|---|---|---|---|---|---|---|---|
+| BonusCast 1.5 (C = 0.01) | 28.9% | 21.6% / 43.0% | 0.22272 | - | 43.1% | 38.8% / 64.2% | 0.49000 | - | - |
+| 1.5 inputs, tuned C | 28.6% | 21.6% / 43.2% | 0.22282 (7) | -91 to +116 | 43.7% | 39.5% / 64.3% | 0.48994 (5) | -131 to +114 | not adopted |
+| 1.5 inputs, tuned C, chosen on all earlier years (sensitivity) | 29.1% | 21.5% / 42.7% | 0.22252 (4) | -49 to +9 | 43.3% | 38.5% / 63.0% | 0.48984 (6) | -67 to +36 | - |
+| 1.5 inputs, tuned LightGBM | 24.2% | 20.8% / 41.2% | 0.22607 (6) | +106 to +552 | 43.0% | 37.4% / 62.3% | 0.49250 (5) | +0 to +502 | not adopted |
+| 1.5 inputs, tuned small LightGBM (2-3 leaves) | 27.3% | 21.3% / 42.5% | 0.22514 (6) | +42 to +445 | 43.8% | 37.0% / 61.9% | 0.49185 (6) | -62 to +421 | not adopted |
+| 1.5 inputs, tuned C or LightGBM (one pool) | 26.7% | 21.3% / 42.5% | 0.22421 (6) | +12 to +292 | 43.7% | 39.1% / 64.0% | 0.49097 (4) | -63 to +256 | not adopted |
+| 1.5 inputs, tuned logistic + boosted trees | 28.2% | 21.9% / 43.6% | 0.22276 (7) | -62 to +72 | 42.3% | 38.4% / 63.8% | 0.49042 (4) | -5 to +90 | not adopted |
+| 1.5 inputs, within-card centred, tuned C | 28.2% | 22.0% / 44.1% | 0.22333 (5) | -68 to +201 | 43.1% | 39.1% / 64.3% | 0.48964 (8) | -156 to +80 | not adopted |
+| + ranking (#36), C = 0.01 (first round) | 29.3% | 22.2% / 44.5% | 0.22290 (4) | -56 to +86 | 43.5% | 38.8% / 63.7% | 0.49123 (3) | +19 to +233 | not adopted |
+| + ranking (#36), tuned C | 28.4% | 21.9% / 43.8% | 0.22317 (7) | -92 to +175 | 43.5% | 39.4% / 64.3% | 0.49030 (5) | -115 to +180 | not adopted |
+| + ranking (#36), tuned LightGBM | 24.7% | 21.4% / 42.3% | 0.22550 (6) | +53 to +497 | 43.0% | 37.7% / 62.6% | 0.49276 (4) | +33 to +521 | not adopted |
+| + ranking (#36), tuned logistic + boosted trees | 28.9% | 22.2% / 44.5% | 0.22280 (6) | -88 to +103 | 43.3% | 38.8% / 63.7% | 0.49136 (3) | +22 to +256 | not adopted |
+| + ranking (#36), group penalty tuned (x0-x8) | 28.6% | 21.4% / 42.7% | 0.22301 (3) | -20 to +76 | 43.1% | 38.8% / 64.2% | 0.48993 (4) | -29 to +13 | not adopted |
+| + segments (#38), C = 0.01 (first round) | 28.2% | 22.5% / 44.7% | 0.22304 (5) | -42 to +111 | 43.5% | 38.3% / 63.1% | 0.49157 (3) | +39 to +273 | not adopted |
+| + segments (#38), tuned C | 27.3% | 21.8% / 43.4% | 0.22409 (2) | +2 to +288 | 43.3% | 38.3% / 63.1% | 0.49065 (7) | -114 to +230 | not adopted |
+| + segments (#38), tuned LightGBM | 24.9% | 21.0% / 41.6% | 0.22580 (5) | +79 to +530 | 42.4% | 37.8% / 62.6% | 0.49290 (4) | +45 to +526 | not adopted |
+| + segments (#38), tuned logistic + boosted trees | 28.4% | 22.0% / 44.1% | 0.22304 (8) | -69 to +141 | 43.1% | 38.3% / 63.7% | 0.49175 (2) | +49 to +298 | not adopted |
+| + segments (#38), group penalty tuned (x0-x8) | 28.2% | 22.0% / 43.8% | 0.22293 (5) | -36 to +86 | 43.5% | 38.4% / 63.8% | 0.49060 (3) | +21 to +102 | not adopted |
+| + highlight finishes (#37), C = 0.01 (first round) | 27.8% | 21.4% / 42.5% | 0.22301 (6) | -29 to +92 | 41.7% | 38.9% / 64.2% | 0.49031 (6) | -83 to +150 | not adopted |
+| + highlight finishes (#37), tuned C | 26.7% | 21.4% / 42.7% | 0.22392 (6) | -16 to +275 | 42.1% | 39.3% / 64.3% | 0.48950 (7) | -198 to +100 | not adopted |
+| + highlight finishes (#37), tuned LightGBM | 26.0% | 21.8% / 43.2% | 0.22501 (5) | +27 to +437 | 43.1% | 37.2% / 61.7% | 0.49271 (4) | +28 to +518 | not adopted |
+| + highlight finishes (#37), tuned logistic + boosted trees | 28.2% | 21.6% / 43.0% | 0.22292 (8) | -69 to +121 | 42.1% | 38.6% / 63.7% | 0.49093 (5) | -39 to +235 | not adopted |
+| + highlight finishes (#37), group penalty tuned (x0-x8) | 28.6% | 20.9% / 41.6% | 0.22355 (6) | -4 to +193 | 43.0% | 38.7% / 63.8% | 0.49010 (7) | -94 to +119 | not adopted |
+| + all three groups, C = 0.01 (first round) | 28.9% | 22.6% / 45.2% | 0.22345 (5) | -43 to +186 | 42.3% | 38.3% / 63.7% | 0.49298 (3) | +97 to +500 | not adopted |
+| + all three groups, tuned C | 27.3% | 21.7% / 43.4% | 0.22493 (4) | +35 to +423 | 43.0% | 38.8% / 63.7% | 0.49059 (7) | -125 to +234 | not adopted |
+| + all three groups, tuned LightGBM | 26.0% | 21.9% / 43.4% | 0.22511 (5) | +39 to +445 | 42.8% | 36.9% / 62.1% | 0.49328 (5) | +70 to +574 | not adopted |
+| + all three groups, tuned logistic + boosted trees | 28.6% | 22.5% / 44.9% | 0.22349 (6) | -57 to +211 | 42.1% | 38.1% / 63.1% | 0.49341 (3) | +126 to +564 | not adopted |
+| + all three groups, group penalty tuned (x0-x8) | 28.9% | 22.1% / 44.3% | 0.22334 (5) | -47 to +172 | 43.0% | 38.5% / 63.8% | 0.49004 (5) | -61 to +71 | not adopted |
+
+Notes (4b). Nothing beat the fixed C = 0.01 logistic regression. The C chosen on the earlier years wandered (FOTN
+0.005-0.3, POTN 0.001-0.05) and did not carry over to the next year; the C that would have been best on the test years
+themselves (FOTN 0.02, POTN 0.005: 0.22249 / 0.48957) cannot be found fairly. LightGBM was worse in every form and
+setting (even its best setting picked on the test years: FOTN 0.22541, POTN 0.49160). The hybrid often chose "no
+trees" for POTN and still lost. With the group penalty, scale x0 - leaving the group out - was the best scale for
+every group and both awards even when picked on the test years, so the heavy regularisation is not what hides the
+ranking, segment and highlight inputs: they add nothing beyond the 1.5 inputs. The closest calls were POTN-only
+(each award has its own scorer): highlight finishes with a tuned C (0.48950, 7 of 15 years, CI -0.00198 to +0.00100,
+top-1 42.1% vs 43.1%) and within-card centring (0.48964, 8 years, CI -0.00156 to +0.00080), both with intervals
+across zero and a few bad years.
+
+*4c: a longer window for K.* Candidates: windows of 20, 30, 50 or 80 earlier cards (pre-committed), and as a
+separate variant exponential decay over all earlier cards with a half-life of 10, 20, 40 or 80 cards. The 2026
+bonus-regime restart (#35) is kept in every variant (from the fifth card of the regime only its own cards, at most
+the window). K does not change any ranking, so top-1 / top-2 are those of 1.5 throughout.
+
+| Variant | FOTN top-1 | FOTN top-2 prec. / hit | FOTN log loss (years) | FOTN diff. 95% CI | POTN top-1 | POTN top-2 prec. / hit | POTN log loss (years) | POTN diff. 95% CI | Verdict |
+|---|---|---|---|---|---|---|---|---|---|
+| BonusCast 1.5 (window 30) | 28.9% | 21.6% / 43.0% | 0.22272 | - | 43.1% | 38.8% / 64.2% | 0.49000 | - | - |
+| **window chosen from 20 / 30 / 50 / 80 on the 3 earlier years = BonusCast 2.0** | 28.9% | 21.6% / 43.0% | 0.22261 (10) | -29 to +4 | 43.1% | 38.8% / 64.2% | 0.48987 (7) | -59 to +34 | **adopted** |
+| the same, chosen on all earlier years (sensitivity) | 28.9% | 21.6% / 43.0% | 0.22263 (9) | -33 to +14 | 43.1% | 38.8% / 64.2% | 0.48978 (4) | -61 to +18 | - |
+| the same, chosen on the 5 earlier years (sensitivity) | 28.9% | 21.6% / 43.0% | 0.22264 (9) | -30 to +12 | 43.1% | 38.8% / 64.2% | 0.48978 (5) | -62 to +17 | - |
+| exponential decay, half-life chosen from 10 / 20 / 40 / 80 cards | 28.9% | 21.6% / 43.0% | 0.22263 (12) | -29 to +12 | 43.1% | 38.8% / 64.2% | 0.49001 (7) | -47 to +52 | not adopted |
+| fixed 20 cards (on the test years: not a fair test) | 28.9% | 21.6% / 43.0% | 0.22296 (5) | -1 to +47 | 43.1% | 38.8% / 64.2% | 0.49055 (3) | +7 to +105 | - |
+| fixed 50 cards (on the test years: not a fair test) | 28.9% | 21.6% / 43.0% | 0.22259 (11) | -32 to +5 | 43.1% | 38.8% / 64.2% | 0.48973 (9) | -71 to +17 | - |
+| fixed 80 cards (on the test years: not a fair test) | 28.9% | 21.6% / 43.0% | 0.22263 (10) | -35 to +18 | 43.1% | 38.8% / 64.2% | 0.48979 (9) | -81 to +39 | - |
+
+Notes (4c). Windows chosen per test year (FOTN / POTN): 2012 80 / 30, 2013 80 / 80, 2014 30 / 80, 2015 30 / 80,
+2016 30 / 30, 2017 50 / 30, 2018 80 / 50, 2019 80 / 80, 2020-2023 50 / 50, 2024 50 / 80, 2025 50 / 50, 2026 80 / 80.
+Difference against 1.5 per test year (0.00001 per bout), FOTN: 2012 +29, 2013 -23, 2014-2016 0, 2017 -16, 2018 +11,
+2019 -13, 2020 -16, 2021 -15, 2022 -33, 2023 -46, 2024 -16, 2025 -6, 2026 -9 (lower in 10 years, higher in 2, and in
+every year since 2019); POTN: 2012 0, 2013 -11, 2014 +24, 2015 +177, 2016 0, 2017 0, 2018 -5, 2019 -44, 2020 +5,
+2021 -125, 2022 +45, 2023 -206, 2024 -40, 2025 +34, 2026 -4 (lower in 7, higher in 5; 2015 is the year after the
+switch from Knockout / Submission of the Night to Performance of the Night, when the 80-card window lagged). The
+fair choice keeps most of the FOTN gain of the fixed 50-card window spotted on the test years (0.22261 vs 0.22259)
+but under half of the POTN gain (0.48987 vs 0.48973). **Adopted** under the rule's second branch: FOTN improves in
+most years with only two small losses, and POTN does not get worse (mean -0.00013, 7 years lower, 5 higher). Honest
+caveat: both bootstrap intervals include zero, so the gain is small (about 0.05% of the log loss) and uncertain;
+it changes no ranking. The half-life version helped FOTN in 12 years but gained nothing for POTN (+0.00001), so it was
+not adopted. The regime restart cannot be tested by this rule (the inner years before 2026 have no regime cards); a
+pool with and without it chose the same windows in every year, so it stays. Live (November 2026, chosen on
+2023-2025): 80 cards for both awards; with the restart that is every one of the regime's 39 cards so far, so the
+expected awards per upcoming card move from 0.73 to 0.74 FOTN and from 2.53 to 2.51 POTN bouts.
+
 **Backtest** (rolling origin by year: every card of year Y predicted by scorers fitted on all cards before 1 January
 Y; 578 cards, 6,876 bouts, 2012-2026). Baselines go through the same normalisation: equal shares; "main event" (a
 logistic fit on the main-event flag, the main event ranked first); card position (main / co-main, relative position,
@@ -1240,29 +1338,33 @@ five rounds); highest combined finish rate. Top-1 / top-2 are over the cards tha
 
 | Fight of the Night | Top-1 (the #1 pick won FOTN) | Top-2 precision | Top-2 hit | Log loss | Brier |
 |---|---|---|---|---|---|
-| **BonusCast 1.5 (logistic, selected)** | **28.9%** | **21.6%** | **43.0%** | **0.2227** | **0.0588** |
+| **BonusCast 2.0 (logistic, selected)** | **28.9%** | **21.6%** | **43.0%** | **0.2226** | **0.0588** |
+| BonusCast 1.5 (logistic, K window 30) | 28.9% | 21.6% | 43.0% | 0.2227 | 0.0588 |
 | BonusCast 1.0 (logistic) | 28.4% | 21.6% | 43.0% | 0.2229 | 0.0588 |
-| LightGBM | 25.1% | 20.5% | 40.7% | 0.2268 | 0.0597 |
-| Main event always FOTN | 25.6% | 17.3% | 34.6% | 0.2359 | 0.0607 |
-| Card position | 25.6% | 20.3% | 40.3% | 0.2290 | 0.0599 |
-| Highest combined finish rate | 19.4% | 15.6% | 31.3% | 0.2390 | 0.0614 |
-| Equal shares | 8.6% | 9.0% | 18.1% | 0.2444 | 0.0622 |
+| LightGBM | 25.1% | 20.5% | 40.7% | 0.2267 | 0.0597 |
+| Main event always FOTN | 25.6% | 17.3% | 34.6% | 0.2358 | 0.0607 |
+| Card position | 25.6% | 20.3% | 40.3% | 0.2289 | 0.0598 |
+| Highest combined finish rate | 19.4% | 15.6% | 31.3% | 0.2389 | 0.0614 |
+| Equal shares | 8.6% | 9.0% | 18.1% | 0.2443 | 0.0622 |
 
 | Performance of the Night | Top-1 (the #1 bout produced a POTN) | Top-2 precision | Top-2 hit | Top-3 precision | Log loss |
 |---|---|---|---|---|---|
-| **BonusCast 1.5 (logistic, selected)** | 43.1% | **38.8%** | **64.2%** | **34.9%** | **0.4900** |
+| **BonusCast 2.0 (logistic, selected)** | 43.1% | **38.8%** | **64.2%** | **34.9%** | **0.4899** |
+| BonusCast 1.5 (logistic, K window 30) | 43.1% | 38.8% | 64.2% | 34.9% | 0.4900 |
 | BonusCast 1.0 (logistic) | 43.1% | 38.9% | 64.2% | 34.6% | 0.4917 |
-| LightGBM | 41.2% | 36.7% | 62.1% | 33.6% | 0.4948 |
-| Main event first | **44.2%** | 33.0% | 57.9% | 28.0% | 0.5048 |
-| Card position | 44.2% | 36.1% | 59.1% | 33.0% | 0.4958 |
-| Highest combined finish rate | 38.3% | 35.9% | 61.2% | 32.3% | 0.5036 |
-| Equal shares | 21.5% | 21.8% | 39.3% | 22.6% | 0.5156 |
+| LightGBM | 41.2% | 36.7% | 62.1% | 33.6% | 0.4947 |
+| Main event first | **44.2%** | 33.0% | 57.9% | 28.0% | 0.5047 |
+| Card position | 44.2% | 36.1% | 59.1% | 33.0% | 0.4957 |
+| Highest combined finish rate | 38.3% | 35.9% | 61.2% | 32.3% | 0.5035 |
+| Equal shares | 21.5% | 21.8% | 39.3% | 22.6% | 0.5155 |
 
 Honest reading: the card slot carries most of the signal. BonusCast beats "main event always FOTN" by about 3 points
 of top-1 (28.9% vs 25.6%) and the card-position baseline by 0.006 in log loss; for POTN its #1 pick is no better than
 simply naming the main event (43.1% vs 44.2%), and its gain is in ranking the rest of the card (top-2 precision 38.8%
 vs 33.0-36.1%). Version 1.5 mostly improves the POTN probabilities (log loss 0.4917 -> 0.4900, the weight-miss rule
-and the 2026 K); the rankings barely move (FOTN top-1 +0.5 points = about two cards, POTN top-2 precision -0.1). By
+and the 2026 K); the rankings barely move (FOTN top-1 +0.5 points = about two cards, POTN top-2 precision -0.1).
+Version 2.0 changes only K, so every ranking is the same as 1.5's and only the probabilities move, slightly (log loss
+FOTN 0.22272 -> 0.22261, POTN 0.49000 -> 0.48987; Brier 0.05876 -> 0.05875 and 0.15805 -> 0.15798). By
 year FOTN top-1 ranges from 18% (2018) to 38% (2022); POTN top-2 precision from 29% (2013) to 46% (2026). Calibration
 is good below 45%; the few POTN chances above 45% (mostly main events) came in 47% of the time against 53% predicted. Report: `data/artifacts/bonuscast_backtest.json` (+ a per-bout CSV), rewritten
 only by a full run.

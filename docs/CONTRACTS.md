@@ -451,7 +451,7 @@ Probabilities are 0..1; on a card the `p_fotn` add up to the expected number of 
 ```ts
 // data/bonuses/index.json
 {
-  model: { name: "BonusCast"; label: string };            // label e.g. "BonusCast 1.5"
+  model: { name: "BonusCast"; label: string };            // label e.g. "BonusCast 2.0"
   as_of: string;                                          // YYYY-MM-DD
   evaluation: Evaluation | null;                          // null before the first backtest
   events: { event_id: string; name: string; date: string; bouts: number; top_fotn: string | null }[];
@@ -461,7 +461,8 @@ Probabilities are 0..1; on a card the `p_fotn` add up to the expected number of 
   event: { event_id: string; name: string; date: string; path: string | null };   // path: /predictions/<slug>
   as_of: string;
   model: { name: "BonusCast"; label: string };
-  expected: { fotn: number; potn: number };               // expected awarded bouts (mean of the last 30 cards of the bonus regime)
+  expected: { fotn: number; potn: number };               // expected awarded bouts (mean of the last 20/30/50/80 cards of the
+                                                          // bonus regime; the window chosen per award from the 3 previous years)
   bouts: { fighter1: { fighter_id: string | null; name: string }; fighter2: { fighter_id: string | null; name: string };
            is_main_event: boolean; card_position: number;  // 0 = main event
            title_fight: boolean; weight_class: string | null;
@@ -479,9 +480,27 @@ type Evaluation = { years: [number, number]; n_cards: number;
   potn: { /* same keys */ } };
 ```
 
-The BonusCast 2.0 candidates tested on 2026-11-19 (ranking status, ESPN card segments, highlight-finish history;
-METHODOLOGY section 13) were not adopted: they are computed internally but not exported, so this shape is unchanged
-and the label stays "BonusCast 1.5".
+The first BonusCast 2.0 candidates tested on 2026-11-19 (ranking status, ESPN card segments, highlight-finish history;
+METHODOLOGY section 13) were not adopted: they are computed internally but not exported.
+
+**BonusCast 2.0** (internal version 3, 2026-11-19): only the window behind `expected` changed - it is chosen per award
+and per year among 20 / 30 / 50 / 80 earlier cards from the three years before (was a fixed 30); the bout
+probabilities on a card still add up to `expected`, and no ranking changed. The shape above is unchanged (no field
+added or removed), so older readers keep working; only `model.label` now reads "BonusCast 2.0". Backtest, 2012-2026,
+578 cards, log loss per bout against 1.5 (card-bootstrap 95% interval of the difference):
+
+| | FOTN top-1 | FOTN top-2 prec. / hit | FOTN log loss | POTN top-1 | POTN top-2 prec. / hit | POTN log loss |
+|---|---|---|---|---|---|---|
+| BonusCast 1.5 (window 30) | 28.9% | 21.6% / 43.0% | 0.22272 | 43.1% | 38.8% / 64.2% | 0.49000 |
+| **BonusCast 2.0** (window chosen per year) | 28.9% | 21.6% / 43.0% | **0.22261** (lower in 10 of 15 years; -0.00029 to +0.00004) | 43.1% | 38.8% / 64.2% | **0.48987** (7 of 15; -0.00059 to +0.00034) |
+
+Rejected for 2.0 (METHODOLOGY section 13 has every row): a tuned scorer chosen inside each training window - the
+logistic regression's C, LightGBM (45 settings, and a 2-3 leaf version), logistic + boosted trees, within-card centred
+inputs, one pool of logistic and LightGBM - with the 1.5 inputs, with each switched-off group (ranking, card segments,
+highlight finishes) and with all three, plus a per-group penalty; none gave a clear gain (closest, POTN only:
+highlight finishes with a tuned C, 0.48950 but lower in only 7 of 15 years, interval -0.00198 to +0.00100, POTN top-1
+42.1% vs 43.1%). For K: a decay half-life (FOTN 0.22263, POTN 0.49001), and windows fixed on the test years (not a
+fair test).
 
 `data/pages/event/<slug>.json` (upcoming events) gains `bonuses: { model; intro; fotn: { fight; p; line }[]; potn:
 { fight; p; line }[] }` and `data/pages/fight/<slug>.json` gains `bonus: { model; p_fotn; p_potn; line; reasons: string[] }`
