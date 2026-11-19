@@ -152,6 +152,7 @@ def _k_world(seed=0, shift_year=None):
             fot = rng.permutation(8) == 0
             for j in range(8):
                 r = {f: float(rng.normal()) for f in BC.FEATURES}
+                r.update({c: 0.0 for c in BC.STYLE_INPUTS})
                 r.update(card=f"{y}-{c}", date=d, fotn=int(fot[j]), potn=int(pot[j]), main_event=float(j == 0),
                          miss_a=0.0, miss_b=0.0, a_fin=0.2, b_fin=0.2)
                 rows.append(r)
@@ -304,7 +305,7 @@ def test_highlight_history_is_point_in_time(tmp_db):
 
 def test_tested_inputs_are_switched_off():
     for a in ("fotn", "potn"):
-        assert not set(BC.EXTRA_INPUTS) & set(BC.AWARD_FEATURES[a])
+        assert not set(BC.RANK_INPUTS + BC.SEGMENT_INPUTS + BC.HIGHLIGHT_INPUTS) & set(BC.AWARD_FEATURES[a])
 
 
 def test_potn_eligibility_rule():
@@ -374,7 +375,7 @@ def test_export_shape_and_page_text():
 def test_model_names():
     from ufcpredictor import model_names
 
-    assert model_names.label("bonus") == "BonusCast 2.0"
+    assert model_names.label("bonus") == "BonusCast 2.5"
     assert model_names.all_models()["bonus"]["name"] == "BonusCast"
 
 
@@ -422,6 +423,7 @@ def test_train_live_log_and_score(tmp_db):
     D = BC.training_rows()
     assert D.loc[D["bout_id"] == b0["bout_id"], "miss_n"].tolist() == [1.0] and D["miss_n"].sum() == 1
     assert D["card"].nunique() == 130 and set(D["fotn"].unique()) == {0, 1}
+    assert D["sty_pace"].notna().mean() > 0.5 and D["sty_unknown"].max() == 2      # styles from earlier bouts only
     assert (D.groupby("card")["fotn"].sum() == 1).all()
     T = w["events"][100]["date"]
     before = D[D["date"] < T].reset_index(drop=True)
