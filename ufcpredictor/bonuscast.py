@@ -23,7 +23,7 @@ log-odds score ``s``. Bonuses are awarded per card, so the probabilities are nor
 
     p_i = sigmoid(s_i + c),   c chosen so that  sum_i p_i = K
 
-where ``K`` is the expected number of awarded bouts for the card - the mean over the ``K_WINDOW`` previous cards
+where ``K`` is the expected number of awarded bouts for the card - the mean over a window of previous cards
 (FOTN ~1, POTN ~2-3 depending on the era). This is the conditional-logit idea of MatchCast / CardCast extended to
 several winners per card: the scores only decide how the card's expected awards are shared out.
 
@@ -34,6 +34,12 @@ official weigh-ins is not eligible for bonus money, so the bout's POTN score is 
 REGIME_MIN_CARDS of them. Tested and left out (docs/METHODOLOGY.md section 13): closeness from the pre-fight line, a
 card-level K from the expected finishes, and "entertainment history" features. Tested for 2.0 and left out (computed,
 not used - ``extra_inputs``): ranking status, ESPN's card segments, and each fighter's highlight-finish history.
+
+BonusCast 2.0 (internal version 3) chooses the length of K's window (20, 30, 50 or 80 cards) per award and per year
+from the three years before it (``choose_k_window``: the window whose predictions of those years had the lowest log
+loss, each year predicted by scorers fitted before it), instead of a fixed 30 cards. Tested for 2.0 and left out: a
+tuned scorer (the logistic regression's C, LightGBM's settings, a logistic + boosted-trees hybrid, a within-card
+centred fit, chosen the same way inside each training window), with or without the three input groups above.
 
 Evaluation
 ----------
@@ -62,10 +68,19 @@ from .logging_setup import get_logger
 
 log = get_logger("bonuscast")
 
-MODEL_VERSION = 2            # internal version -> public "BonusCast 1.5" (model_names.py); 2: weight misses, 2026 K
+# internal version -> public name (model_names.py): 2 = BonusCast 1.5 (weight misses, 2026 K); 3 = BonusCast 2.0 (the K
+# window chosen from the cards before each year, ``choose_k_window``)
+MODEL_VERSION = 3
 TRAIN_START = "2006-01-01"   # bonus sections exist from 2006 (UFC 58 onwards)
 FIRST_TEST_YEAR = 2012
-K_WINDOW = 30                # expected awards per card: mean of the previous 30 cards with bonus data
+# expected awards per card K: the mean of the previous K_WINDOW cards with bonus data. From BonusCast 2.0 the window is
+# chosen per year and award among K_WINDOWS: the one with the lowest bout log loss over the K_SELECT_YEARS years before
+# (each of those years predicted by scorers fitted before it), so the choice only ever sees earlier cards. K_WINDOW is
+# the fallback while there are too few earlier years.
+K_WINDOW = 30
+K_WINDOWS = (20, 30, 50, 80)
+K_SELECT_YEARS = 3
+K_SELECT_MIN_CARDS = 20      # an inner year counts only when its scorer had at least this many earlier cards
 DEFAULT_K = {"fotn": 1.0, "potn": 2.5}
 # bonus regimes: from UFC 324 (24 January 2026) FOTN / POTN pay $100k and every other finish $25k; cards since then award
 # a different mix (more finishes, fewer POTN bouts), so K is taken from the regime's own cards once there are enough
@@ -587,16 +602,77 @@ def expected_awards(D: pd.DataFrame, window: int = K_WINDOW) -> pd.DataFrame:
     return pd.DataFrame(out, index=cards.index)
 
 
-def live_k(D: pd.DataFrame | None = None, window: int = K_WINDOW, when: str | None = None) -> dict[str, float]:
+def live_k(D: pd.DataFrame | None = None, window: int | dict[str, int] = K_WINDOW, when: str | None = None
+           ) -> dict[str, float]:
     """Expected FOTN / POTN bouts of the next card: the mean of the last ``window`` cards with bonus data (of the
-    current bonus regime once it has REGIME_MIN_CARDS cards)."""
+    current bonus regime once it has REGIME_MIN_CARDS cards). ``window`` may be one per award (``choose_k_window``)."""
     if D is None or D.empty:
         return dict(DEFAULT_K)
     cards = D.groupby("card").agg(date=("date", "first"), fotn=("fotn", "sum"), potn=("potn", "sum")).sort_values("date")
     dates = cards["date"].to_numpy().astype(str)
     when = when or date.today().isoformat()
-    return {a: _k_from(cards[a].to_numpy(dtype=float), dates, len(cards), max(when, dates[-1]), window, DEFAULT_K[a])
+    win = window if isinstance(window, dict) else {"fotn": window, "potn": window}
+    return {a: _k_from(cards[a].to_numpy(dtype=float), dates, len(cards), max(when, dates[-1]), int(win[a]), DEFAULT_K[a])
             for a in ("fotn", "potn")}
+
+
+def year_scores(D: pd.DataFrame, award: str, years) -> dict[int, pd.Series]:
+    """BonusCast's log-odds scores (logistic scorer, ``AWARD_FEATURES``, the POTN eligibility rule) of the cards of
+    each year in ``years``, each from a scorer fitted on the cards before 1 January of that year (index = rows of D).
+    Years without cards or with fewer than K_SELECT_MIN_CARDS earlier cards are left out."""
+    out: dict[int, pd.Series] = {}
+    for X in years:
+        tr = D[D["date"] < f"{X}-01-01"]
+        te = D[D["date"].str.startswith(str(X))]
+        if te.empty or tr["card"].nunique() < K_SELECT_MIN_CARDS:
+            continue
+        m = Scorer("logit", AWARD_FEATURES[award]).fit(tr, tr[award])
+        out[int(X)] = pd.Series(card_scores(m, te, award), index=te.index)
+    return out
+
+
+def choose_k_window(D: pd.DataFrame, year: int, scores: dict[str, dict[int, pd.Series]] | None = None,
+                    ks: dict[int, pd.DataFrame] | None = None) -> dict[str, int]:
+    """The K window for the cards of ``year``, per award: the one of K_WINDOWS whose normalised predictions had the
+    lowest bout log loss over the K_SELECT_YEARS years before ``year`` (K_WINDOW when none of them can be scored or on a
+    tie). Only cards before 1 January ``year`` are used: the frame is cut there, the
+    scores of those years come from scorers fitted before each of them (``year_scores``; precomputed ``scores`` for
+    any years may be passed, only the inner years are read) and each card's K uses only earlier cards
+    (``expected_awards``; precomputed ``ks`` per window may be passed for the same reason)."""
+    D = D[D["date"] < f"{int(year)}-01-01"]
+    inner = list(range(int(year) - K_SELECT_YEARS, int(year)))
+    out = {a: K_WINDOW for a in ("fotn", "potn")}
+    if D.empty:
+        return out
+    ks = ks or {w: expected_awards(D, w) for w in K_WINDOWS}
+    for a in ("fotn", "potn"):
+        sc = scores[a] if scores is not None else year_scores(D, a, inner)
+        parts = [sc[X] for X in inner if X in sc]
+        if not parts:
+            continue
+        s = pd.concat(parts)
+        T = D.loc[s.index]                     # KeyError if a score belonged to a card of ``year`` or later
+        y = T[a].to_numpy(dtype=float)
+        card = T["card"].to_numpy()
+        loss = {}
+        for w in K_WINDOWS:
+            p = np.clip(normalise(s.to_numpy(), card, ks[w][f"k_{a}"]), 1e-6, 1 - 1e-6)
+            loss[w] = round(float(-np.mean(y * np.log(p) + (1 - y) * np.log(1 - p))), 12)
+        out[a] = min(K_WINDOWS, key=lambda w: (loss[w], w != K_WINDOW, K_WINDOWS.index(w)))
+    return out
+
+
+def selected_k(D: pd.DataFrame, choices: dict[int, dict[str, int]], ks: dict[int, pd.DataFrame] | None = None
+               ) -> pd.DataFrame:
+    """Per card, K from the window chosen for the card's year (``choices`` = {year: {award: window}}; K_WINDOW for
+    a year without a choice)."""
+    ks = ks or {w: expected_awards(D, w) for w in K_WINDOWS}
+    cards = D.groupby("card")["date"].first()
+    out = {}
+    for a in ("fotn", "potn"):
+        out[f"k_{a}"] = [float(ks[(choices.get(int(d[:4])) or {}).get(a, K_WINDOW)].loc[c, f"k_{a}"])
+                         for c, d in cards.items()]
+    return pd.DataFrame(out, index=cards.index)
 
 
 # =============================================================================================== scorer
@@ -719,8 +795,14 @@ def backtest(D: pd.DataFrame, first_year: int = FIRST_TEST_YEAR, progress: Calla
              ) -> dict[str, Any]:
     """Rolling origin by year: cards of year Y predicted by scorers fitted on all cards before 1 January Y."""
     progress = progress or (lambda p, m: None)
-    K = expected_awards(D)
     years = sorted({int(d[:4]) for d in D["date"] if int(d[:4]) >= first_year})
+    # K per card: the window chosen for each test year from the K_SELECT_YEARS years before it (choose_k_window); the
+    # logistic scores of every year (each from a scorer fitted before it) serve both the choice and the logit model
+    ks = {w: expected_awards(D, w) for w in K_WINDOWS}
+    all_years = sorted({int(d[:4]) for d in D["date"]})
+    lscores = {a: year_scores(D, a, [y for y in all_years if y >= first_year - K_SELECT_YEARS]) for a in ("fotn", "potn")}
+    choices = {Y: choose_k_window(D, Y, lscores, ks) for Y in years}
+    K = selected_k(D, choices, ks)
     names = list(KINDS) + list(BASELINES)
     preds: dict[str, dict[str, list[np.ndarray]]] = {a: {n: [] for n in names} for a in ("fotn", "potn")}
     test_parts = []
@@ -732,7 +814,11 @@ def backtest(D: pd.DataFrame, first_year: int = FIRST_TEST_YEAR, progress: Calla
         test_parts.append(te[["card", "date", "bout_id", "fotn", "potn", "main_event"]])
         for a in ("fotn", "potn"):
             for kind in KINDS:
-                preds[a][kind].append(_fit_predict(kind, None, tr, te, a, K))
+                if kind == "logit" and Y in lscores[a]:     # the same fit as year_scores: reuse it
+                    preds[a][kind].append(normalise(lscores[a][Y].loc[te.index].to_numpy(), te["card"].to_numpy(),
+                                                    K["k_" + a]))
+                else:
+                    preds[a][kind].append(_fit_predict(kind, None, tr, te, a, K))
             for bname, feats in BASELINES.items():
                 p = _fit_predict("logit", feats, tr, te, a, K)
                 if bname == "main_event":
@@ -744,7 +830,8 @@ def backtest(D: pd.DataFrame, first_year: int = FIRST_TEST_YEAR, progress: Calla
     T = pd.concat(test_parts, ignore_index=True)
     T["year"] = T["date"].str[:4].astype(int)
     out: dict[str, Any] = {"available": True, "years": [int(T["year"].min()), int(T["year"].max())],
-                           "n_cards": int(T["card"].nunique()), "n_bouts": int(len(T))}
+                           "n_cards": int(T["card"].nunique()), "n_bouts": int(len(T)),
+                           "k_windows": {int(Y): c for Y, c in choices.items() if Y in set(T["year"])}}
     per_bout = T.copy()
     for a in ("fotn", "potn"):
         comp = []
@@ -830,6 +917,17 @@ def train(progress: Callable[[float, str], None] | None = None, with_backtest: b
     else:
         bt, per_bout = old.get("backtest"), None
         kinds = old.get("kinds") or {"fotn": DEFAULT_KIND, "potn": DEFAULT_KIND}
+    # the K window of the live cards: chosen like a backtest year, from the K_SELECT_YEARS years before this one
+    year = int(date.today().isoformat()[:4])
+    before = D[D["date"] < f"{year}-01-01"]
+    k_key = f"{year}:{before['card'].nunique()}:{int(before['fotn'].sum())}:{int(before['potn'].sum())}"
+    if with_backtest:
+        k_windows = (bt or {}).get("k_windows", {}).get(year)
+    else:       # the daily run: the earlier years' cards are unchanged -> the stored choice holds
+        k_windows = (old or {}).get("k_windows") if (old or {}).get("k_windows_key") == k_key else None
+    if k_windows is None:
+        progress(0.86, "Choosing the BonusCast K window")
+        k_windows = choose_k_window(D, year)
     progress(0.9, f"Fitting the production BonusCast scorers ({kinds})")
     models = {a: Scorer(kinds[a], AWARD_FEATURES[a]).fit(D, D[a]) for a in ("fotn", "potn")}
     explain = {a: (models[a] if kinds[a] == "logit" else Scorer("logit", AWARD_FEATURES[a]).fit(D, D[a]))
@@ -837,7 +935,8 @@ def train(progress: Callable[[float, str], None] | None = None, with_backtest: b
     from .bonuses import coverage
 
     bundle = {"models": models, "explain": explain, "kinds": kinds, "version": MODEL_VERSION, "backtest": bt,
-              "evaluation": public_evaluation(bt), "k": live_k(D), "trained_at": db.utcnow_iso(),
+              "evaluation": public_evaluation(bt), "k": live_k(D, k_windows), "k_windows": k_windows,
+              "k_windows_key": k_key, "trained_at": db.utcnow_iso(),
               "n_cards": int(D["card"].nunique()), "n_bouts": int(len(D)), "data_until": str(D["date"].max()),
               "coverage": coverage(), "medians": D[FEATURES].median().to_dict(),
               "seconds": round(time.time() - t0, 1)}
@@ -855,7 +954,7 @@ def train(progress: Callable[[float, str], None] | None = None, with_backtest: b
             log.warning("could not write the BonusCast backtest report: %s", exc)
     progress(1.0, f"BonusCast trained on {bundle['n_cards']} cards ({kinds})")
     return {"kinds": kinds, "backtest": bt, "n_cards": bundle["n_cards"], "n_bouts": bundle["n_bouts"],
-            "seconds": round(time.time() - t0, 1)}
+            "k_windows": k_windows, "seconds": round(time.time() - t0, 1)}
 
 
 _CACHE: dict[str, Any] = {}

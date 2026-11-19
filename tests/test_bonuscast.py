@@ -138,6 +138,63 @@ def test_expected_awards_restart_at_the_2026_bonus_regime(monkeypatch):
     assert BC.live_k(D, window=30, when="2020-01-31")["potn"] == 1.0      # the last card's regime counts
 
 
+def _k_world(seed=0, shift_year=None):
+    """Synthetic bout rows 2000-2011: 30 cards a year, 8 bouts each, random features; POTN per card is noisy around 2
+    (around 3.5 from ``shift_year`` on), one FOTN."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    for y in range(2000, 2012):
+        for c in range(30):
+            d = f"{y}-{1 + c // 3:02d}-{1 + 9 * (c % 3):02d}"
+            lam = 3.5 if shift_year is not None and y >= shift_year else 2.0
+            n_p = int(min(7, rng.poisson(lam)))
+            pot = rng.permutation(8) < n_p
+            fot = rng.permutation(8) == 0
+            for j in range(8):
+                r = {f: float(rng.normal()) for f in BC.FEATURES}
+                r.update(card=f"{y}-{c}", date=d, fotn=int(fot[j]), potn=int(pot[j]), main_event=float(j == 0),
+                         miss_a=0.0, miss_b=0.0, a_fin=0.2, b_fin=0.2)
+                rows.append(r)
+    return pd.DataFrame(rows)
+
+
+def test_k_window_choice_uses_only_cards_before_the_year():
+    D = _k_world()
+    Y = 2010
+    ch = BC.choose_k_window(D, Y)
+    assert set(ch) == {"fotn", "potn"} and all(w in BC.K_WINDOWS for w in ch.values())
+    # the cards of Y and later are never read: cutting them off or scrambling their outcomes changes nothing
+    assert BC.choose_k_window(D[D["date"] < f"{Y}-01-01"], Y) == ch
+    S = D.copy()
+    late = S["date"] >= f"{Y}-01-01"
+    S.loc[late, "potn"] = 1 - S.loc[late, "potn"]
+    S.loc[late, "fotn"] = 1
+    assert BC.choose_k_window(S, Y) == ch
+    # precomputed scores of later years are ignored; a score of a later card is refused
+    sc = {a: BC.year_scores(D, a, range(2007, 2012)) for a in ("fotn", "potn")}
+    assert BC.choose_k_window(D, Y, sc) == ch
+    bad = {a: {2009: pd.concat([sc[a][2009], sc[a][2010]])} for a in ("fotn", "potn")}
+    try:
+        BC.choose_k_window(D, Y, bad)
+        raise AssertionError("a score of a test-year card was accepted")
+    except KeyError:
+        pass
+    # nothing to choose from: the fixed window
+    assert BC.choose_k_window(D, 2001) == {"fotn": BC.K_WINDOW, "potn": BC.K_WINDOW}
+
+
+def test_k_window_choice_follows_the_earlier_years():
+    # a stable rate favours the longest window, a level shift in the earlier years a shorter one
+    stable, shifted = BC.choose_k_window(_k_world(1), 2010), BC.choose_k_window(_k_world(1, shift_year=2007), 2010)
+    assert stable["potn"] == max(BC.K_WINDOWS) and shifted["potn"] < stable["potn"]
+    assert stable["fotn"] == BC.K_WINDOW         # one FOTN on every card: all windows tie -> the default
+    D = _k_world(2)
+    K = BC.selected_k(D, {2010: {"fotn": 80, "potn": 20}})
+    k80, k20, k30 = BC.expected_awards(D, 80), BC.expected_awards(D, 20), BC.expected_awards(D, 30)
+    assert K.loc["2010-5", "k_fotn"] == k80.loc["2010-5", "k_fotn"] and K.loc["2010-5", "k_potn"] == k20.loc["2010-5", "k_potn"]
+    assert K.loc["2009-5", "k_potn"] == k30.loc["2009-5", "k_potn"]          # no choice for 2009: K_WINDOW
+
+
 def test_bonus_history_is_point_in_time(tmp_db):
     with db.session() as conn:
         for row in (("e1", "b1", None, "fotn", "2020-01-01"), ("e1", "b1", "a", "potn", "2020-01-01"),
@@ -317,7 +374,7 @@ def test_export_shape_and_page_text():
 def test_model_names():
     from ufcpredictor import model_names
 
-    assert model_names.label("bonus") == "BonusCast 1.5"
+    assert model_names.label("bonus") == "BonusCast 2.0"
     assert model_names.all_models()["bonus"]["name"] == "BonusCast"
 
 
@@ -370,6 +427,12 @@ def test_train_live_log_and_score(tmp_db):
     before = D[D["date"] < T].reset_index(drop=True)
     res = BC.train(with_backtest=True)
     assert res["backtest"]["available"] and res["kinds"]["fotn"] in BC.KINDS
+    kw = res["backtest"]["k_windows"]
+    assert kw and all(c[a] in BC.K_WINDOWS for c in kw.values() for a in ("fotn", "potn"))
+    assert res["k_windows"] == BC.choose_k_window(D, date.today().year) == BC.load()["k_windows"]
+    assert BC.load()["k"] == BC.live_k(D, res["k_windows"])
+    res2 = BC.train(with_backtest=False)          # the daily run reuses the stored choice
+    assert res2["k_windows"] == res["k_windows"]
     comp = {c["model"] for c in res["backtest"]["fotn"]["comparison"]}
     assert comp == set(BC.KINDS) | set(BC.BASELINES)
     art = tmp_db / "artifacts" / "bonuscast_backtest.json"
