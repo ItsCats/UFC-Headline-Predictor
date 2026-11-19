@@ -185,13 +185,24 @@ class PoliteFetcher:
         url = PAGEVIEWS_URL.format(project=project, title=quote(title.strip().replace(" ", "_"), safe=""),
                                    start=sm.replace("-", "") + "0100", end=em.replace("-", "") + "0100")
         ttl = FOREVER if em < last_complete_month() else 24 * 3600
+        res = self.get(url, cache_ttl=ttl, accept_status=(200, 404))
+        if res.status == 404:
+            return None
+        try:
+            return P.parse_pageviews_json(res.json())
+        except ValueError as exc:
+            raise ParseError(f"Invalid pageviews JSON for {project}/{title}: {exc}", component=PV_INFO.name) from exc
+
+    def get(self, url: str, params: dict[str, Any] | None = None, cache_ttl: float | None = None,
+            accept_status: tuple[int, ...] = (200,)):
+        """One GET with the polite 429 handling (any Wikimedia endpoint; the access token is sent when set)."""
         for _ in range(50):
             if self.deadline is not None and time.monotonic() > self.deadline:
                 raise BudgetExceeded()
             try:
                 self.n_requests += 1
-                res = self.http.get(url, headers=self.auth or None, cache_ttl=ttl, accept_status=(200, 404),
-                                    allow_stale_on_error=False)
+                res = self.http.get(url, params=params, headers=self.auth or None, cache_ttl=cache_ttl,
+                                    accept_status=accept_status, allow_stale_on_error=False)
             except NetworkError as exc:
                 det = getattr(exc, "details", None) or {}
                 if det.get("status") == 429:
@@ -202,14 +213,8 @@ class PoliteFetcher:
                     continue
                 raise
             self.http.min_interval = max(self.base, self.http.min_interval * 0.9)
-            if res.status == 404:
-                return None
-            try:
-                return P.parse_pageviews_json(res.json())
-            except ValueError as exc:
-                raise ParseError(f"Invalid pageviews JSON for {project}/{title}: {exc}", component=PV_INFO.name) from exc
-        raise NetworkError(f"pageviews for {project}/{title}: still rate-limited after 50 attempts",
-                           component=PV_INFO.name)
+            return res
+        raise NetworkError(f"{url}: still rate-limited after 50 attempts", component=PV_INFO.name)
 
     def close(self) -> None:
         self.http.close()

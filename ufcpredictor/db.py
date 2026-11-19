@@ -560,6 +560,27 @@ CREATE TABLE IF NOT EXISTS fightmatrix_status (   -- completed cards already rea
     fm_event_id TEXT PRIMARY KEY, event_date TEXT, event_id TEXT, n_fighters INTEGER, n_linked INTEGER,
     done_at TEXT, version TEXT
 );
+CREATE TABLE IF NOT EXISTS fighter_bases (        -- Wikipedia infobox "fighting out of", read as of a day before bouts
+    fighter_id TEXT NOT NULL, as_of TEXT NOT NULL,   -- the read day (a bout day of the fighter)
+    revid INTEGER, rev_ts TEXT,        -- the latest revision strictly before as_of (NULL: no article yet)
+    base_raw TEXT,                     -- NULL when that revision had no such field
+    fetched_at TEXT,
+    PRIMARY KEY (fighter_id, as_of)
+);
+CREATE TABLE IF NOT EXISTS nac_weighins (         -- Nevada commission results PDFs: weigh-in weight per contestant (hidden test input)
+    pdf_url TEXT NOT NULL, bout_no INTEGER NOT NULL, side TEXT NOT NULL,
+    event_id TEXT, event_date TEXT, bout_id TEXT, fighter_id TEXT,
+    name TEXT, hometown TEXT,
+    weight_lbs REAL,                   -- official weigh-in weight (the day before the fight)
+    rounds INTEGER, referee TEXT,
+    fetched_at TEXT,
+    PRIMARY KEY (pdf_url, bout_no, side)
+);
+CREATE INDEX IF NOT EXISTS ix_nac_weighins_bout ON nac_weighins(bout_id);
+CREATE TABLE IF NOT EXISTS nac_status (           -- results PDFs already read
+    pdf_url TEXT PRIMARY KEY, event_date TEXT, event_id TEXT, n_bouts INTEGER, n_linked INTEGER, done_at TEXT,
+    version TEXT
+);
 CREATE TABLE IF NOT EXISTS espn_odds_status (     -- historical backfill progress (one row per ESPN event)
     espn_event_id TEXT PRIMARY KEY,
     event_date TEXT, n_competitions INTEGER, n_lines INTEGER, done_at TEXT, version TEXT
