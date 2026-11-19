@@ -98,6 +98,7 @@ class Followers:
         for p in self.by.values():
             for v in p.values():
                 v.sort()
+        self.by = {f: dict(p) for f, p in self.by.items()}      # plain dicts (picklable, no accidental inserts)
         self.n = len(rows)
 
     def log_followers(self, f: str, cutoff: str, notable: float = 1.0) -> float:
