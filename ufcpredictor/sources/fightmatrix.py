@@ -1,0 +1,374 @@
+"""FightMatrix pre-fight division ranks of UFC fighters (www.fightmatrix.com, public HTML pages, no account).
+
+Purpose: a strength signal for fighters with a short UFC record (debuts and the first few UFC fights), for whom the
+UFC statistics say little. FightMatrix rates the whole professional MMA world, regional circuits included, so a
+debutant usually already has a division rank (for example "#212 Lightweight").
+
+Checked 2026-11-19: ``robots.txt`` is ``User-agent: * / Disallow:`` (everything allowed); the Terms and Conditions
+(``/terms-conditions/``, last updated 2018-08-16) contain no clause on automated access or reuse. The site is a
+small independent project, so the reads here are deliberately gentle: one request per UFC event (its card page),
+at least ``MIN_INTERVAL`` seconds apart, completed events cached for good, a time budget per run, and only a
+handful of upcoming-event pages per run. Nothing from FightMatrix is shown on the site or exported; the ranks are a
+hidden input of the fight-pick model.
+
+Pages
+-----
+* ``/past-events-search/?org=UFC``: every UFC event (date, name, FightMatrix event id), one page.
+* ``/event/{name}/{id}/``: the card with, per fighter, ``[#N DIV]`` = "the most recent generated quarterly rating
+  prior to the fight" (the site's own wording on its fighter pages) - a pre-fight value by construction, e.g. UFC
+  Freedom 250 (2026-06-14) lists the winner Justin Gaethje as #4 LW and Ilia Topuria as #1 LW, the order before
+  their fight. The page also shows pre / post-fight ratings of three rating systems, not used here.
+* ``/upcoming-events/UFC/`` and ``/upcoming-events/{name}/{id}/``: upcoming cards with each fighter's current rank
+  (the page also lists prices; those are never read).
+
+Storage (``db.SCHEMA``)
+-----------------------
+* ``fightmatrix_ranks``: one row per (FightMatrix event, fighter): our event / bout / fighter ids when linked, the
+  event date, the division and rank (NULL = unranked), ``capture`` = ``event`` (a completed card) or ``upcoming``.
+* ``fightmatrix_status``: completed events already read (resumable backfill, newest first).
+
+The model (``fight_picks``) uses a row only for the bout it belongs to (a completed card) or, live, the upcoming
+card's row - always a rank dated before the fight.
+"""
+from __future__ import annotations
+
+import html as _html
+import math
+import re
+import time
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Callable
+from urllib.parse import quote
+
+from .. import db
+from ..errors import UFCPError
+from ..http import HttpClient
+from ..ingest.normalize import normalize_name
+from ..logging_setup import get_logger
+
+log = get_logger("sources.fightmatrix")
+
+SOURCE = "fightmatrix"
+BASE = "https://www.fightmatrix.com"
+EVENTS_URL = BASE + "/past-events-search/"
+UPCOMING_URL = BASE + "/upcoming-events/UFC/"
+MIN_INTERVAL = 3.0              # seconds between requests (a small independent site)
+LIST_TTL = 24 * 3600.0          # the event list and upcoming pages: at most once a day / every 12 h
+UPCOMING_TTL = 12 * 3600.0
+MAX_UPCOMING = 6                # upcoming cards read per run
+BACKFILL_FROM = "2005-01-01"    # the fight-pick model's first training year
+STATUS_VERSION = "1"
+DATE_SLACK_DAYS = 1             # FightMatrix lists some events a day off ours (time zones)
+
+ProgressFn = Callable[[float, str], None]
+
+DIV_ABBR = {"HW": "Heavyweight", "LHW": "Light Heavyweight", "MW": "Middleweight", "WW": "Welterweight",
+            "LW": "Lightweight", "FW": "Featherweight", "BW": "Bantamweight", "FLW": "Flyweight", "SW": "Strawweight",
+            "SHW": "Super Heavyweight", "WFW": "Women's Featherweight", "WBW": "Women's Bantamweight",
+            "WFLW": "Women's Flyweight", "WSW": "Women's Strawweight", "WAW": "Women's Atomweight"}
+
+_EVENT_ROW_RE = re.compile(r"<td[^>]*>\s*(\d{4}-\d{2}-\d{2})\s*</td>\s*<td[^>]*>.*?href='(/event/[^']+/(\d+)/)'[^>]*>"
+                           r"([^<]+)</a>", re.S)
+_RANK_RE = re.compile(r"\[#(\d+)\s+([A-Za-z+]+)\]")
+_PROFILE_RE = re.compile(r"href=['\"](?:https?://www\.fightmatrix\.com)?/fighter-profile/([^/'\"]+)/(\d+)/?['\"]")
+_UPCOMING_RE = re.compile(r"href=['\"](/upcoming-events/(?!UFC/)[^'\"]+/(\d+)/)['\"]")
+
+
+# =============================================================================== parsing (pure)
+def parse_event_list(text: str) -> list[dict[str, str]]:
+    """[{"fm_event_id", "date", "name", "path"}] from the UFC past-events page (newest first)."""
+    out, seen = [], set()
+    for d, path, eid, name in _EVENT_ROW_RE.findall(text or ""):
+        if eid in seen:
+            continue
+        seen.add(eid)
+        out.append({"fm_event_id": eid, "date": d, "name": _html.unescape(name).strip(), "path": path})
+    return out
+
+
+_STAT_RE = re.compile(r"LoadCustomData\('stat','([^']*)'\)")
+RATING_KEYS = ("elo_pre", "elo_mod_pre", "glicko_pre")
+
+
+def _pre_ratings(cell: str) -> dict[str, float | None]:
+    """The three pre-fight ratings of a completed card's fighter cell. The tooltip lists, per rating system (Elo
+    K-170, modified Elo, Glicko-1), the value before the fight and (coloured) the value after it; only the values
+    *before* are kept. Upcoming cards carry other tooltips (profile facts): all None."""
+    out = dict.fromkeys(RATING_KEYS)
+    m = list(_STAT_RE.finditer(cell))
+    if not m:
+        return out
+    parts = m[-1].group(1).split("|")
+    if "<span" not in m[-1].group(1):
+        return out
+    vals = []
+    for p in parts[1:]:
+        if p.startswith("<span"):
+            continue                      # post-fight value
+        try:
+            vals.append(float(p))
+        except ValueError:
+            pass
+    for k, v in zip(RATING_KEYS, vals[:3]):
+        out[k] = v
+    return out
+
+
+def _fighter_cells(text: str) -> list[dict[str, Any]]:
+    """Fighters in page order: name, FightMatrix id and the ``[#N DIV]`` rank written just before the profile link
+    (``rank`` None = unranked)."""
+    out = []
+    last = 0
+    for m in _PROFILE_RE.finditer(text or ""):
+        seg = text[last:m.start()]
+        last = m.end()
+        # the rank tag sits in the same table cell, before the link; only look back to the cell start
+        cell = seg[seg.rfind("<td"):] if "<td" in seg else seg[-600:]
+        rk = _RANK_RE.findall(cell)
+        name_m = re.match(r"[^>]*>(?:\s*<[^>]+>)*\s*([^<]+)", text[m.end():m.end() + 400])
+        name = _html.unescape(name_m.group(1)).strip() if name_m else _html.unescape(m.group(1).replace("%20", " "))
+        rank, div = (int(rk[-1][0]), rk[-1][1]) if rk else (None, None)
+        out.append({"fm_fighter_id": m.group(2), "name": name, "rank": rank, "division": DIV_ABBR.get(div or "", div),
+                    "unranked": int("[NR]" in cell), **_pre_ratings(cell)})
+    return out
+
+
+def parse_card(text: str) -> list[dict[str, Any]]:
+    """Fighters listed on a FightMatrix card page (completed or upcoming), de-duplicated by FightMatrix id.
+
+    Only the card table is read (from the first ``tblRank`` table), so the site's menus and side lists never count."""
+    if not text:
+        return []
+    i = text.find("tblRank")
+    body = text[i:] if i >= 0 else text
+    j = body.find("id=\"comments\"")
+    body = body[:j] if j > 0 else body
+    seen, out = set(), []
+    for f in _fighter_cells(body):
+        if f["fm_fighter_id"] in seen:
+            continue
+        seen.add(f["fm_fighter_id"])
+        out.append(f)
+    return out
+
+
+def parse_upcoming_list(text: str) -> list[dict[str, str]]:
+    out, seen = [], set()
+    for path, eid in _UPCOMING_RE.findall(text or ""):
+        if eid not in seen:
+            seen.add(eid)
+            out.append({"fm_event_id": "u" + eid, "path": path})
+    return out
+
+
+_UPCOMING_DATE_RE = re.compile(r"(January|February|March|April|May|June|July|August|September|October|November|"
+                               r"December)\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})")
+
+
+def parse_upcoming_date(text: str) -> str | None:
+    m = _UPCOMING_DATE_RE.search(re.sub(r"<[^>]+>", " ", text or ""))
+    if not m:
+        return None
+    try:
+        return datetime.strptime(f"{m.group(1)} {m.group(2)} {m.group(3)}", "%B %d %Y").date().isoformat()
+    except ValueError:
+        return None
+
+
+# =============================================================================== linking to our ids
+def _event_bouts(event_id: str) -> list[dict]:
+    return db.query("SELECT bout_id, fighter1_id, fighter2_id, fighter1_name, fighter2_name FROM bouts WHERE event_id=?",
+                    (event_id,))
+
+
+def _scheduled_bouts(event_id: str) -> list[dict]:
+    try:
+        return db.query("SELECT NULL AS bout_id, fighter1_id, fighter2_id, fighter1_name, fighter2_name "
+                        "FROM scheduled_bouts WHERE event_id=?", (event_id,))
+    except Exception:
+        return []
+
+
+def _our_event(day: str, upcoming: bool = False) -> str | None:
+    d0 = date.fromisoformat(day)
+    lo = (d0 - timedelta(days=DATE_SLACK_DAYS)).isoformat()
+    hi = (d0 + timedelta(days=DATE_SLACK_DAYS)).isoformat()
+    rows = db.query("SELECT event_id, date FROM events WHERE date BETWEEN ? AND ?" +
+                    ("" if upcoming else " AND status='completed'"), (lo, hi))
+    rows.sort(key=lambda r: (r["date"] != day, r["date"]))
+    return rows[0]["event_id"] if rows else None
+
+
+def link_fighters(cells: list[dict], bouts: list[dict]) -> list[dict]:
+    """Our fighter / bout id per FightMatrix fighter: full normalised name, else a unique surname on the card."""
+    names: dict[str, tuple[str, str | None]] = {}
+    last: dict[str, list[tuple[str, str | None]]] = {}
+    for b in bouts:
+        for k in ("1", "2"):
+            fid, nm = b.get(f"fighter{k}_id"), b.get(f"fighter{k}_name")
+            if not fid:
+                continue
+            n = normalize_name(nm)
+            names[n] = (fid, b.get("bout_id"))
+            if n:
+                last.setdefault(n.split()[-1], []).append((fid, b.get("bout_id")))
+    out = []
+    for c in cells:
+        n = normalize_name(c["name"])
+        hit = names.get(n)
+        if hit is None and n:
+            cand = last.get(n.split()[-1], [])
+            hit = cand[0] if len(cand) == 1 else None
+        if hit is None and n:     # names written without spaces ("Sean OMalley")
+            squash = {k.replace(" ", ""): v for k, v in names.items()}
+            hit = squash.get(n.replace(" ", ""))
+        out.append({**c, "fighter_id": hit[0] if hit else None, "bout_id": hit[1] if hit else None})
+    return out
+
+
+# =============================================================================== fetching
+def _client(http: HttpClient | None = None) -> HttpClient:
+    return http or HttpClient(SOURCE, min_interval=MIN_INTERVAL)
+
+
+def _store(fm_event_id: str, event_id: str | None, day: str, rows: list[dict], capture: str) -> int:
+    now = db.utcnow_iso()
+    with db.session() as conn:
+        if capture == "upcoming":
+            conn.execute("DELETE FROM fightmatrix_ranks WHERE fm_event_id=?", (fm_event_id,))
+        for r in rows:
+            conn.execute("INSERT OR REPLACE INTO fightmatrix_ranks(fm_event_id, fm_fighter_id, event_id, bout_id, "
+                         "fighter_id, event_date, name, division, rank, unranked, elo_pre, elo_mod_pre, glicko_pre, "
+                         "capture, fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                         (fm_event_id, r["fm_fighter_id"], event_id, r.get("bout_id"), r.get("fighter_id"), day,
+                          r["name"], r.get("division"), r.get("rank"), r.get("unranked", 0), r.get("elo_pre"),
+                          r.get("elo_mod_pre"), r.get("glicko_pre"), capture, now))
+    return sum(1 for r in rows if r.get("fighter_id"))
+
+
+def backfill(max_minutes: float = 10.0, http: HttpClient | None = None, since: str = BACKFILL_FROM,
+             progress: ProgressFn | None = None, now: datetime | None = None) -> dict[str, Any]:
+    """Completed UFC cards since ``since``, newest first, resumable (``fightmatrix_status``), at most
+    ``max_minutes`` per run. Cards of the last two days are left for the next run (results still being entered)."""
+    http = _client(http)
+    now = now or datetime.now(timezone.utc)
+    settle = (now - timedelta(days=2)).date().isoformat()
+    out = {"listed": 0, "todo": 0, "events": 0, "fighters": 0, "linked": 0, "failed": 0, "stopped_early": False}
+    try:
+        lst = parse_event_list(http.get(EVENTS_URL, params={"org": "UFC"}, cache_ttl=LIST_TTL).text)
+    except UFCPError as exc:
+        log.warning("FightMatrix event list unavailable: %s", exc)
+        out["error"] = str(exc)
+        return out
+    done = {r["fm_event_id"] for r in db.query("SELECT fm_event_id FROM fightmatrix_status WHERE version=?",
+                                               (STATUS_VERSION,))}
+    todo = [e for e in lst if since <= e["date"] < settle and e["fm_event_id"] not in done]
+    out.update(listed=len(lst), todo=len(todo))
+    t0 = time.monotonic()
+    for k, ev in enumerate(todo):
+        if time.monotonic() - t0 > max_minutes * 60:
+            out["stopped_early"] = True
+            log.info("FightMatrix backfill: %.0f min budget used after %d/%d cards; the rest continue next run",
+                     max_minutes, k, len(todo))
+            break
+        if progress and k % 10 == 0:
+            progress(k / max(1, len(todo)), f"FightMatrix ranks {k}/{len(todo)}")
+        event_id = _our_event(ev["date"])
+        n_link = n_cells = 0
+        if event_id is not None:
+            try:
+                path = "/".join(quote(p, safe="%:'.,-()!&+") for p in ev["path"].split("/"))
+                cells = parse_card(http.get(BASE + path, cache_ttl=float("inf")).text)
+            except UFCPError as exc:
+                out["failed"] += 1
+                log.warning("FightMatrix card %s failed: %s", ev["fm_event_id"], exc)
+                continue
+            rows = link_fighters(cells, _event_bouts(event_id))
+            n_cells, n_link = len(rows), _store(ev["fm_event_id"], event_id, ev["date"], rows, "event")
+        with db.session() as conn:
+            conn.execute("INSERT OR REPLACE INTO fightmatrix_status(fm_event_id, event_date, event_id, n_fighters, "
+                         "n_linked, done_at, version) VALUES (?,?,?,?,?,?,?)",
+                         (ev["fm_event_id"], ev["date"], event_id, n_cells, n_link, db.utcnow_iso(), STATUS_VERSION))
+        out["events"] += 1
+        out["fighters"] += n_cells
+        out["linked"] += n_link
+    out["remaining"] = len(todo) - out["events"] - out["failed"]
+    return out
+
+
+def update_upcoming(http: HttpClient | None = None, max_events: int = MAX_UPCOMING) -> dict[str, Any]:
+    """Current ranks of the fighters on the next ``max_events`` UFC cards (each page cached UPCOMING_TTL)."""
+    http = _client(http)
+    out = {"events": 0, "linked": 0}
+    try:
+        lst = parse_upcoming_list(http.get(UPCOMING_URL, cache_ttl=UPCOMING_TTL).text)
+    except UFCPError as exc:
+        log.warning("FightMatrix upcoming list unavailable: %s", exc)
+        return out
+    for ev in lst[:max_events]:
+        try:
+            text = http.get(BASE + ev["path"], cache_ttl=UPCOMING_TTL).text
+        except UFCPError as exc:
+            log.warning("FightMatrix upcoming card %s failed: %s", ev["fm_event_id"], exc)
+            continue
+        day = parse_upcoming_date(text)
+        event_id = _our_event(day, upcoming=True) if day else None
+        if event_id is None:
+            continue
+        rows = link_fighters(parse_card(text), _scheduled_bouts(event_id) or _event_bouts(event_id))
+        out["linked"] += _store(ev["fm_event_id"], event_id, day, rows, "upcoming")
+        out["events"] += 1
+    return out
+
+
+def update(progress: ProgressFn | None = None, max_minutes: float = 10.0) -> dict[str, Any]:
+    """Pipeline step: upcoming cards, then the resumable backfill of completed cards within ``max_minutes``."""
+    out: dict[str, Any] = {"upcoming": update_upcoming()}
+    out["backfill"] = backfill(max_minutes=max_minutes, progress=progress)
+    out["coverage"] = coverage()
+    return out
+
+
+# =============================================================================== API for the model
+def ranks_by_bout() -> dict[tuple[str, str], dict[str, Any]]:
+    """{(bout_id, fighter_id): {"rank", "division", "unranked", "elo_pre", "glicko_pre"}} from completed cards
+    (pre-fight values of that bout)."""
+    try:
+        rows = db.query("SELECT bout_id, fighter_id, rank, division, unranked, elo_pre, glicko_pre FROM fightmatrix_ranks "
+                        "WHERE capture='event' AND bout_id IS NOT NULL AND fighter_id IS NOT NULL")
+    except Exception:
+        return {}
+    return {(r["bout_id"], r["fighter_id"]): r for r in rows}
+
+
+def upcoming_ranks(event_id: str) -> dict[str, dict[str, Any]]:
+    """{fighter_id: row} for an upcoming card (empty when FightMatrix has not listed it). Upcoming pages carry the
+    current rank but not the ratings."""
+    try:
+        rows = db.query("SELECT fighter_id, rank, division, unranked, elo_pre, glicko_pre FROM fightmatrix_ranks "
+                        "WHERE event_id=? AND fighter_id IS NOT NULL ORDER BY capture='upcoming' DESC", (event_id,))
+    except Exception:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        out.setdefault(r["fighter_id"], r)
+    return out
+
+
+def log_rank(rank) -> float:
+    """log(rank) (1 = the division's best); NaN for unranked / unknown."""
+    try:
+        r = float(rank)
+    except (TypeError, ValueError):
+        return math.nan
+    return math.log(r) if r >= 1 else math.nan
+
+
+def coverage() -> dict[str, Any]:
+    try:
+        r = db.query("SELECT COUNT(*) n, SUM(fighter_id IS NOT NULL) linked, SUM(rank IS NOT NULL) ranked, "
+                     "MIN(event_date) first, MAX(event_date) last FROM fightmatrix_ranks WHERE capture='event'")[0]
+        r["cards"] = db.query("SELECT COUNT(*) n FROM fightmatrix_status")[0]["n"]
+        return r
+    except Exception:
+        return {}
