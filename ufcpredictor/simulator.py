@@ -61,7 +61,8 @@ def export_model(bundle: dict | None = None) -> dict[str, Any] | None:
     m: F.FightPickModel = bundle["model"]
     if set(m.cols) & set(F.MARKET_COLS):
         raise ValueError("the simulator needs the stats-only fight-pick model (no betting-market columns)")
-    if set(m.cols) & F.group_columns(("style", "cards", "fm", "fm_all", "age2")):
+    carried = {f"{s}_{c}" for c in F.SIM_SIDE_COLS for s in "abd"}
+    if set(m.cols) & (F.group_columns(("style", "cards", "fm", "fm_rank", "fm_all", "age2")) - carried):
         raise ValueError("the simulator's fighter snapshots do not carry the v8 test columns the model reads")
     forests = []
     for est in m.outcomes:
@@ -141,6 +142,11 @@ def fighter_snapshots(ctx=None) -> dict[str, dict[str, Any]]:
         # which the browser model does not implement, is exactly zero)
         for c in F.FIGHT_WEEK_SIDE:
             A[c] = 0.0
+        if F.SIM_FM_SIDE:       # FightMatrix rating / rank as the fighter stood at the snapshot date
+            fm = F.fm_current(ids, when)
+            for c, v in F.fm_values([fm.get(f) for f in ids], A["n_fights"].to_numpy(dtype=float)).items():
+                if c in F.SIM_FM_SIDE:
+                    A[c] = v
         A = A.reindex(columns=F.SIM_SIDE_COLS)
         vals = A.to_numpy(dtype=float)
         for i, f in enumerate(ids):

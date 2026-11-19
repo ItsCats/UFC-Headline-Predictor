@@ -112,7 +112,10 @@ SIDE_COLS = (BASE_SIDE + EXTRA_SIDE + STATS2 + REPL_SIDE + FIGHT_WEEK_SIDE + PAC
 V8_SIDE = STYLE_SIDE + CARD_SIDE + FM_SIDE + FM_ALL_SIDE + AGE2_SIDE
 # the side columns the Fight Simulator's fighter snapshots carry: the v8 test columns stay out (the stats-only model
 # does not read them, and the snapshots would only grow)
-SIM_SIDE_COLS = [c for c in SIDE_COLS if c not in V8_SIDE]
+# (FightMatrix's all-fighter columns are the exception: the snapshots carry each fighter's rating after the last card
+# before the snapshot date, ``fightmatrix.current_ratings``)
+SIM_FM_SIDE = list(FM_ALL_SIDE)
+SIM_SIDE_COLS = [c for c in SIDE_COLS if c not in V8_SIDE] + SIM_FM_SIDE
 # the betting market (ufcpredictor/sources/espn_odds.py): the no-vig pre-fight probability that corner A wins, its
 # log-odds (what the market blend uses) and whether a line exists. NaN / 0 without a line (ESPN has lines from 2019).
 MARKET_COLS = ["market_p_a", "market_logit_a", "has_market"]
@@ -163,9 +166,14 @@ GROUPS: dict[str, list[str]] = {
 # (round-by-round pace and chin wear) -0.0004 (-0.0023 to +0.0015), home_crowd (home x live crowd) +0.0003 (-0.0008
 # to +0.0013); none adopted. props (total-rounds / method / opening lines) never feed the trees or the regression,
 # only the with-market variant's method pool (PROPS_METHOD).
+# v8 tests (5,831 bouts 2015-2026; outcome log loss, stats only, against v7): fm_all (FightMatrix pre-fight rating
+# and division rank of every fighter) -0.0126 (-0.0169 to -0.0086), winner +1.46 points (+0.46 to +2.45), better in
+# all 12 test years: ADOPTED (KnockoutCast 4.5). Left out: style (fighting style + match-ups) -0.0008 (-0.0027 to
+# +0.0013); age2 (age curve) -0.0008 (-0.0024 to +0.0008); cards (judges' round scores) +0.0003 (-0.0012 to +0.0016)
+# with winner -0.51 points (-0.94 to -0.07); fm (early-career fighters only) -0.0047, superseded by fm_all; fm_rank is
+# a sub-group of fm.
 EXCLUDED_GROUPS: tuple[str, ...] = ("venue", "adjusted", "glicko", "replacement", "fight_week", "market", "cage",
-                                    "pace", "home_crowd", "props", "style", "cards", "fm", "fm_rank", "fm_all",
-                                    "age2")
+                                    "pace", "home_crowd", "props", "style", "cards", "fm", "fm_rank", "age2")
 PRE_UFC_MAX_UFC_FIGHTS = 4      # pre-UFC record used for a fighter's first 3 UFC fights
 
 
@@ -174,7 +182,8 @@ def feature_signature() -> str:
     # v5: two variants in the bundle - stats only and with the betting market ("+market")
     # v6: fight week - short-notice replacements (Wikipedia event articles) shift the winner probability
     # v7: the with-market variant pools its method with the total-rounds / method-of-victory odds ("+props")
-    return "v7:" + ",".join(sorted(set(GROUPS) - set(EXCLUDED_GROUPS))) + "+market+fightweek" + (
+    # v8: FightMatrix pre-fight rating and division rank of every fighter (group fm_all)
+    return "v8:" + ",".join(sorted(set(GROUPS) - set(EXCLUDED_GROUPS))) + "+market+fightweek" + (
         "+props" if PROPS_METHOD else "")
 
 
@@ -2044,6 +2053,9 @@ FACTORS: list[tuple[str, str, tuple[str, ...], tuple[str, str, str]]] = [
                                           "pre_ufc_sub_rate", "pre_ufc_streak", "pro_fights"), ("pre_ufc_win_rate", "pct", " pre-UFC win rate")),
     ("adjusted", "Opponent-adjusted stats", ("adj_strike_off", "adj_strike_def", "adj_td_off", "adj_td_def"), ("adj_strike_off", "dec2", "")),
     ("glicko", "Rating certainty", ("glicko", "glicko_rd", "glicko_win_prob"), ("glicko", "int", "")),
+    # v8: FightMatrix's rating / rank (hidden input): the detail says who rates higher, never a number or the source
+    ("wider_mma", "Record across all of MMA", ("fm_elo_all", "fm_lrank_all", "fm_elo", "fm_glicko", "fm_lrank", "fm_nr"),
+     ("fm_elo_all", "wider", "")),
     # with-market variant only; the detail names the favourite, never a price
     ("market", "Betting favourite", ("market",), ("market", "favourite", "")),
 ]
@@ -2201,6 +2213,15 @@ def explain_picks(model, X: pd.DataFrame, A: pd.DataFrame, B: pd.DataFrame, name
                         return "original booking"
                     return f"stepped in on {d:.0f} days' notice" if not math.isnan(d) else "stepped in on short notice"
                 va, vb = notice(A), notice(B)
+            elif kind == "wider":
+                ea = float(A["fm_elo_all"][i]) if "fm_elo_all" in A else math.nan
+                eb = float(B["fm_elo_all"][i]) if "fm_elo_all" in B else math.nan
+                if math.isnan(ea) or math.isnan(eb):
+                    continue
+                better = names_a[i] if ea > eb else names_b[i]
+                items.append({"key": fk, "label": label, "impact": round(imp, 4),
+                              "detail": f"{better} has the stronger record counting fights outside the UFC too."})
+                continue
             else:
                 va = _fmt(float(A[disp][i]), kind) if disp in A else "—"
                 vb = _fmt(float(B[disp][i]), kind) if disp in B else "—"
@@ -2626,6 +2647,16 @@ def _live_v8(ctx) -> tuple["_styles.StyleStats", "_scorecards.CardStats"]:
         _V8.clear()
         _V8[key] = (_styles.StyleStats(ctx), _scorecards.CardStats(ctx))
     return _V8[key]
+
+
+def fm_current(fighter_ids, when: str) -> dict:
+    """FightMatrix ratings fighters carry into a bout after ``when`` (``fightmatrix.current_ratings``)."""
+    try:
+        from .sources import fightmatrix
+
+        return fightmatrix.current_ratings(fighter_ids, when)
+    except Exception:
+        return {}
 
 
 def _upcoming_fm(event_id: str | None, fighter_ids=(), when: str | None = None) -> dict:
