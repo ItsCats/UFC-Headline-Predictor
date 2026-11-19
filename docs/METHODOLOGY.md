@@ -189,6 +189,10 @@ Walk-forward backtest, quick mode (conditional logit + LightGBM ranker + their e
 | without the new data | 13.1% | 19.0% | 24.2% | 4.460 | 36.2% | 5.8% / 4.870 |
 | **CardCast 6.0 (ties + cancellations)** | 12.6% | 20.0% | 23.8% | **4.401** | **38.3%** | **6.4% / 4.817** |
 
+The full backtest of CardCast 6.0 (all eight models, the production recipe) selects the ensemble again: top-1 12.8%,
+top-3 20.0%, top-5 24.4%, log loss **4.390**, fighter top-5 39.0%; not yet announced 60 days ahead (360 events): top-5
+6.9%, log loss 4.791.
+
 Log loss improves at every horizon (30 / 60 / 90 / 120 / 150 days: 4.136 → 4.076, 4.460 → 4.401, 4.553 → 4.485,
 4.608 → 4.539, 4.547 → 4.502) and for each model on its own (conditional logit 4.549 → 4.487, LightGBM ranker
 4.848 → 4.712); pair top-1 moves by 3 of 541 events, within noise. Adopted: regional ties and cancelled pairings
