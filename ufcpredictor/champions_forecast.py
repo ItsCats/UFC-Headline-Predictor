@@ -272,6 +272,13 @@ CHAMPION_STATE_FEATURES = ["div_vacant", "div_interim", "champ_age", "champ_days
 BELT_OPEN_INACTIVE_DAYS = 365   # a champion without a UFC bout for this long counts as "belt open"
 QUEUE_FEATURES = ["div_former_champs", "booked_vs_champ", "champ_booked_other", "lost_to_champ", "beat_champ"]
 MOVE_FEATURES = ["n_divisions", "moved_division", "former_champ_other_div"]
+# CrownCast 3.0 candidates (fighter-frame columns, see features/builder.py PROMO_FIGHTER_FEATURES): a billed
+# title-eliminator win in the fighter's last bout, promotional push (fight-night bonuses), dated social-media
+# follower counts and UFC contract status.
+ELIMINATOR_FEATURES = ["won_eliminator"]
+PROMO_FEATURES = ["bonus_career", "bonus_2y", "bonus_per_fight"]
+FOLLOWER_FEATURES = ["followers_log"]
+CONTRACT_FEATURES = ["contract_last_fight", "contract_resigned", "contract_free_agent"]
 
 
 def _title_picture(ctx, snap: str, ff: pd.DataFrame, rates: dict | None) -> pd.DataFrame:

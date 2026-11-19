@@ -27,7 +27,8 @@ from .. import db
 from ..config import ModelConfig, get_settings
 from ..errors import InsufficientDataError
 from ..logging_setup import get_logger
-from .builder import EventSpec, FeatureContext, article_for_features, pair_feature_columns, stage_a_matrix
+from .builder import (PROMO_PAIR_GROUPS, EventSpec, FeatureContext, article_for_features, pair_feature_columns,
+                      stage_a_matrix)
 from .candidates import FighterScorer, generate_pairs
 
 log = get_logger("features.dataset")
@@ -119,7 +120,11 @@ def fingerprint(cfg: ModelConfig) -> str:
                 "SELECT COUNT(*), SUM(status IN ('ok','missing')) FROM wiki_pageviews_fetch",
                 "SELECT COUNT(*) FROM wiki_pageviews", "SELECT COUNT(*), COUNT(qid) FROM wikidata_fighters",
                 "SELECT COUNT(*), COUNT(country) FROM wikidata_places",
-                "SELECT (SELECT COUNT(*) FROM bout_cancellations), (SELECT COUNT(*) FROM bout_billing)"):
+                "SELECT (SELECT COUNT(*) FROM bout_cancellations), (SELECT COUNT(*) FROM bout_billing)",
+                # batch-3 inputs: bonuses, follower counts, venue capacity, contract status
+                "SELECT (SELECT COUNT(*) FROM bonus_awards), (SELECT COUNT(*) FROM wikidata_followers), "
+                "(SELECT COUNT(*) FROM event_venues), (SELECT COUNT(capacity) FROM venue_capacity), "
+                "(SELECT COUNT(visible_from) FROM contract_notes)"):
         with db.reader() as conn:
             parts.append(str(tuple(conn.execute(sql).fetchone())))
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:16]
@@ -131,9 +136,12 @@ def fingerprint(cfg: ModelConfig) -> str:
 # CardCast 6.0 (f11, 2026-11-18): the regional-tie and cancelled-pairing columns are used; the title-eliminator columns
 # did not help in the ablation (docs/METHODOLOGY.md "Wikidata, multi-language pageviews and booking notes"), and the
 # all-language pageview columns stay out until a backtest with full pageview coverage has tested them.
+# Batch-3 data (2026-11-19: bonuses, follower counts, venue capacity, contract status - PROMO_PAIR_GROUPS) did not
+# help in the conditional-logit ablation either (METHODOLOGY "Batch-3 data"): computed and stored, not used.
 EXCLUDED_PAIR_FEATURES = ("roster_off_count", "recent_setback_count",
                           "pv_all_3m_max", "pv_all_3m_min", "pv_intl_3m_max", "pv_intl_3m_min", "pv_local_3m_max",
-                          "pv_local_3m_min", "won_eliminator_count", "eliminator_x_title")
+                          "pv_local_3m_min", "won_eliminator_count", "eliminator_x_title",
+                          *(c for cols in PROMO_PAIR_GROUPS.values() for c in cols))
 
 
 class ProblemStore:

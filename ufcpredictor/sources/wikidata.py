@@ -109,7 +109,72 @@ def parse_entity(e: dict | None) -> dict[str, Any] | None:
         "citizenships": _claim_ids(claims, "P27"),
         "sport_country": (_claim_ids(claims, "P1532") or [None])[0],
         "sitelinks": sl,
+        "followers": parse_followers(e),
     }
+
+
+# P8687 "social media followers": the qualifier that names the account says which platform the count is for
+FOLLOWER_PLATFORMS = {"P6552": "x", "P2002": "x", "P2003": "instagram", "P2397": "youtube", "P7085": "tiktok",
+                      "P2013": "facebook", "P4033": "mastodon", "P11892": "threads", "P12361": "bluesky"}
+
+
+def _time_end(v: dict | None) -> str | None:
+    """Last day a Wikidata time value can refer to (day precision: that day; month: its last day; year: 31 Dec), so a
+    value is never used before the moment it could have been measured. Coarser than a year: None."""
+    if not isinstance(v, dict) or not isinstance(v.get("time"), str):
+        return None
+    t, prec = v["time"], int(v.get("precision") or 0)
+    try:
+        y, m, d = int(t[1:5]) if t[0] in "+-" else int(t[:4]), int(t[6:8]), int(t[9:11])
+    except ValueError:
+        return None
+    if t.startswith("-") or y < 1990:
+        return None
+    try:
+        if prec >= 11 and m and d:
+            return date(y, m, d).isoformat()
+        if prec == 10 and m:
+            nxt = date(y + (m == 12), m % 12 + 1, 1)
+            return (nxt - timedelta(days=1)).isoformat()
+        if prec == 9:
+            return date(y, 12, 31).isoformat()
+    except ValueError:
+        return None
+    return None
+
+
+def parse_followers(e: dict | None) -> list[dict[str, Any]]:
+    """Dated follower counts of one item: ``[{"platform", "account", "point_in_time", "followers"}]`` from P8687
+    statements with a P585 point-in-time qualifier (deprecated statements and undated counts are skipped)."""
+    if not isinstance(e, dict) or "missing" in e:
+        return []
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    for s in (e.get("claims") or {}).get("P8687") or []:
+        if s.get("rank") == "deprecated":
+            continue
+        v = ((s.get("mainsnak") or {}).get("datavalue") or {}).get("value")
+        try:
+            n = int(round(float(str((v or {}).get("amount", "")).lstrip("+"))))
+        except (TypeError, ValueError):
+            continue
+        if n < 0:
+            continue
+        q = s.get("qualifiers") or {}
+        when = None
+        for qs in q.get("P585") or []:
+            when = _time_end((qs.get("datavalue") or {}).get("value"))
+            if when:
+                break
+        if not when:
+            continue
+        platform, account = "other", None
+        for p, name in FOLLOWER_PLATFORMS.items():
+            if q.get(p):
+                platform = name
+                account = str(((q[p][0].get("datavalue") or {}).get("value")) or "") or None
+                break
+        out[(platform, when)] = {"platform": platform, "account": account, "point_in_time": when, "followers": n}
+    return sorted(out.values(), key=lambda r: (r["platform"], r["point_in_time"]))
 
 
 def place_country(e: dict | None) -> str | None:
@@ -265,6 +330,19 @@ class WikidataClient:
                 out[t] = hit
         return out
 
+    def entities(self, qids: list[str]) -> dict[str, dict[str, Any] | None]:
+        """{qid: parse_entity(item) | None} for item ids (BATCH per request)."""
+        out: dict[str, dict[str, Any] | None] = {}
+        qids = list(dict.fromkeys(q for q in qids if q))
+        for i in range(0, len(qids), BATCH):
+            chunk = qids[i:i + BATCH]
+            data = self._api({"action": "wbgetentities", "ids": "|".join(chunk), "props": "claims|labels",
+                              "languages": "en"})
+            ents = data.get("entities") or {}
+            for q in chunk:
+                out[q] = parse_entity(ents.get(q))
+        return out
+
     def places(self, qids: list[str]) -> dict[str, dict[str, Any]]:
         """{qid: {"label", "country_qid"}} of place items (claims are large: PLACE_BATCH items per request)."""
         out: dict[str, dict[str, Any]] = {}
@@ -352,7 +430,7 @@ def update_profiles(client: WikidataClient | None = None, progress: Callable[[fl
         except UFCPError as exc:
             log.warning("wikidata batch failed: %s", exc)
             continue
-        out_rows, links = [], []
+        out_rows, links, foll = [], [], {}
         for t in chunk:
             hit = res.get(t)
             for r in by_title[t]:
@@ -379,11 +457,13 @@ def update_profiles(client: WikidataClient | None = None, progress: Callable[[fl
                                  "checked_at": date.today().isoformat()})
                 links += [{"fighter_id": r["fighter_id"], "lang": lang, "title": title, "qid": hit_r["qid"]}
                           for lang, title in hit_r["sitelinks"].items()]
+                foll[r["fighter_id"]] = (hit_r["qid"], hit_r.get("followers") or [])
         with db.session() as conn:
             conn.executemany("DELETE FROM wiki_sitelinks WHERE fighter_id=?", [(r["fighter_id"],) for r in out_rows])
             db.upsert_many(conn, "wikidata_fighters", out_rows, ["fighter_id"])
             if links:
                 db.upsert_many(conn, "wiki_sitelinks", links, ["fighter_id", "lang"])
+            _store_followers(conn, foll)
         stored += len(out_rows)
         progress(0.05 + 0.6 * (i + len(chunk)) / max(1, len(titles)), f"Wikidata: {stored}/{len(todo)} fighters")
     # places (birthplaces, residences) -> countries; citizenships are countries already
@@ -439,6 +519,70 @@ def update_profiles(client: WikidataClient | None = None, progress: Callable[[fl
     progress(1.0, note)
     return {"looked_up": stored, "matched": matched, "missing": missing, "rejected_namesakes": not_mma,
             "ambiguous": ambiguous, "places": n_places, "stopped_early": stopped, **cov}
+
+
+def _store_followers(conn, foll: dict[str, tuple[str, list[dict[str, Any]]]]) -> None:
+    """Replace the stored follower counts of the given fighters ({fighter_id: (qid, parse_followers rows)})."""
+    if not foll:
+        return
+    conn.executemany("DELETE FROM wikidata_followers WHERE fighter_id=?", [(f,) for f in foll])
+    rows = [{"fighter_id": f, "qid": q, **v} for f, (q, vals) in foll.items() for v in vals]
+    if rows:
+        db.upsert_many(conn, "wikidata_followers", rows, ["fighter_id", "platform", "point_in_time"])
+    db.upsert_many(conn, "wikidata_followers_state",
+                   [{"fighter_id": f, "qid": q, "checked_at": date.today().isoformat(), "n_values": len(vals)}
+                    for f, (q, vals) in foll.items()], ["fighter_id"])
+
+
+def update_followers(client: WikidataClient | None = None, progress: Callable[[float, str], None] | None = None,
+                     max_minutes: float = 5.0) -> dict[str, Any]:
+    """Dated social-media follower counts (P8687) of every matched fighter whose item was never read for them (the
+    90-day profile re-check keeps them current afterwards: ``update_profiles`` stores them from the same request).
+    About 35 requests the first time (50 items each), none afterwards."""
+    progress = progress or (lambda p, m: log.info("[%3.0f%%] %s", 100 * p, m))
+    db.init_db()
+    client = client or WikidataClient()
+    t0 = time.monotonic()
+    todo = db.query("""SELECT w.fighter_id, w.qid FROM wikidata_fighters w
+                       LEFT JOIN wikidata_followers_state s ON s.fighter_id = w.fighter_id
+                       WHERE w.qid IS NOT NULL AND s.fighter_id IS NULL ORDER BY w.fighter_id""")
+    by_q: dict[str, list[str]] = {}
+    for r in todo:
+        by_q.setdefault(r["qid"], []).append(r["fighter_id"])
+    qids = list(by_q)
+    done = values = 0
+    stopped = False
+    for i in range(0, len(qids), BATCH):
+        if (time.monotonic() - t0) / 60 > max_minutes:
+            stopped = True
+            break
+        chunk = qids[i:i + BATCH]
+        try:
+            ents = client.entities(chunk)
+        except UFCPError as exc:
+            log.warning("wikidata followers batch failed: %s", exc)
+            continue
+        foll = {f: (q, (ents.get(q) or {}).get("followers") or []) for q in chunk if ents.get(q) is not None
+                for f in by_q[q]}
+        with db.session() as conn:
+            _store_followers(conn, foll)
+        done += len(foll)
+        values += sum(len(v) for _, v in foll.values())
+        progress((i + len(chunk)) / max(1, len(qids)), f"Wikidata followers: {done}/{len(todo)} fighters")
+    cov = followers_coverage()
+    note = (f"follower counts: {cov['fighters_with_counts']} of {cov['checked']} matched fighters have a dated count "
+            f"({cov['values']} values, first {cov['first']}); this run read {done}")
+    progress(1.0, note)
+    return {"read": done, "values": values, "stopped_early": stopped, **cov}
+
+
+def followers_coverage() -> dict[str, Any]:
+    r = db.query("""SELECT (SELECT COUNT(*) FROM wikidata_followers_state) checked,
+                           (SELECT COUNT(DISTINCT fighter_id) FROM wikidata_followers) fighters_with_counts,
+                           (SELECT COUNT(*) FROM wikidata_followers) n_values,
+                           (SELECT MIN(point_in_time) FROM wikidata_followers) first""")[0]
+    return {"checked": int(r["checked"] or 0), "fighters_with_counts": int(r["fighters_with_counts"] or 0),
+            "values": int(r["n_values"] or 0), "first": r["first"]}
 
 
 def coverage() -> dict[str, int]:
@@ -536,4 +680,5 @@ def update_pageviews(fetcher: PoliteFetcher | None = None, progress: Callable[[f
 
 
 __all__ = ["INFO", "PV_INFO", "PV_LANGS", "WikidataClient", "PoliteFetcher", "BudgetExceeded", "parse_entity",
+           "parse_followers", "update_followers", "followers_coverage",
            "place_country", "country_name", "update_profiles", "update_pageviews", "coverage", "pageview_titles"]

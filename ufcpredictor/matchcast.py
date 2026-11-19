@@ -112,10 +112,20 @@ FEATURES = [
 # Feature groups added in MatchCast 1.5 (ablation in docs/METHODOLOGY.md section 12). Also tested and left out:
 # Wikidata regional ties of both fighters to cards held 0-45 days ahead (worse log loss) and all-language pageviews
 # (not testable yet: the pageview backfill had not reached the 95% coverage gate).
-NEW_FEATURE_GROUPS = {
+ADOPTED_1_5_GROUPS = {
     "cancelled_pairing": ["cancel_before", "cancel_days_since", "cancel_main"],
     "title_eliminator": ["f_won_elim", "x_won_elim", "elim_title_pair"],
 }
+# Batch-3 candidates (features/promo_signals.py, sources/contract_status.py; docs/METHODOLOGY.md section 12):
+# promotional push (fight-night bonuses incl. the 2026 $25k finish bonus), dated social-media follower counts, UFC
+# contract status. None helped in the rolling backtest, so the model does not use them: pair_features computes every
+# column of CANDIDATE_FEATURES and returns only FEATURES (set FEATURES[:] = CANDIDATE_FEATURES to re-measure).
+NEW_FEATURE_GROUPS = {
+    "promo_push": ["f_bonus_2y", "x_bonus_2y", "x_bonus_per_fight", "both_bonus_2y"],
+    "social_followers": ["f_followers", "x_followers", "followers_gap"],
+    "contract_status": ["f_contract_last", "x_contract_last", "x_contract_resigned"],
+}
+CANDIDATE_FEATURES = FEATURES + [c for g in NEW_FEATURE_GROUPS.values() for c in g if c not in FEATURES]
 
 DISCLAIMER = ("MatchCast estimates who each fighter is most likely to face next from rankings, ratings, form, "
               "activity, history and news notes. The UFC books fights for many reasons it does not publish "
@@ -539,6 +549,19 @@ def pair_features(data: MatchCastData, ff: pd.DataFrame, fa: np.ndarray, xa: np.
     P["elim_title_pair"] = np.where(np.isnan(we[fa]) & np.isnan(we[xa]), np.nan,
                                     ((np.nan_to_num(we[fa]) > 0) & champ[xa] & same_div) |
                                     ((np.nan_to_num(we[xa]) > 0) & champ[fa] & same_div)).astype(float)
+    # batch-3 data (NEW_FEATURE_GROUPS)
+    def opt(c: str) -> np.ndarray:
+        return _col(ff, c) if c in ff.columns else np.full(len(ff), np.nan)
+
+    b2, bpf = opt("bonus_2y"), opt("bonus_per_fight")
+    P["f_bonus_2y"], P["x_bonus_2y"], P["x_bonus_per_fight"] = b2[fa], b2[xa], bpf[xa]
+    P["both_bonus_2y"] = np.where(np.isnan(b2[fa]) | np.isnan(b2[xa]), np.nan,
+                                  ((np.nan_to_num(b2[fa]) > 0) & (np.nan_to_num(b2[xa]) > 0)).astype(float))
+    fl = opt("followers_log")
+    P["f_followers"], P["x_followers"] = fl[fa], fl[xa]
+    P["followers_gap"] = np.abs(fl[fa] - fl[xa])
+    cl, cr = opt("contract_last_fight"), opt("contract_resigned")
+    P["f_contract_last"], P["x_contract_last"], P["x_contract_resigned"] = cl[fa], cl[xa], cr[xa]
 
     nfi, ten, age = _col(ff, "n_fights"), _col(ff, "tenure_years"), _col(ff, "age")
     P["f_n_fights"], P["x_n_fights"] = nfi[fa], nfi[xa]
