@@ -41,6 +41,12 @@ loss, each year predicted by scorers fitted before it), instead of a fixed 30 ca
 tuned scorer (the logistic regression's C, LightGBM's settings, a logistic + boosted-trees hybrid, a within-card
 centred fit, chosen the same way inside each training window), with or without the three input groups above.
 
+BonusCast 2.5 (internal version 4) adds both fighters' fighting styles (``styles.py``: style axes and labels from each
+fighter's own UFCStats bouts before the event; ``style_inputs``) to the FOTN scorer: the striking volume of the two,
+striker vs striker, two high-volume strikers, grapplers in the bout, the submission threat, striker vs grappler and
+grappling x striking. They lowered the FOTN log loss in 13 of 15 test years; for POTN they did not help and are left
+out of that scorer.
+
 Evaluation
 ----------
 Rolling origin by year (``backtest``): every card of year Y is predicted by scorers trained on cards before
@@ -69,8 +75,9 @@ from .logging_setup import get_logger
 log = get_logger("bonuscast")
 
 # internal version -> public name (model_names.py): 2 = BonusCast 1.5 (weight misses, 2026 K); 3 = BonusCast 2.0 (the K
-# window chosen from the cards before each year, ``choose_k_window``)
-MODEL_VERSION = 3
+# window chosen from the cards before each year, ``choose_k_window``); 4 = BonusCast 2.5 (fighting styles in the FOTN
+# scorer, ``STYLE_INPUTS``)
+MODEL_VERSION = 4
 TRAIN_START = "2006-01-01"   # bonus sections exist from 2006 (UFC 58 onwards)
 FIRST_TEST_YEAR = 2012
 # expected awards per card K: the mean of the previous K_WINDOW cards with bonus data. From BonusCast 2.0 the window is
@@ -119,8 +126,18 @@ FEATURES = [
     # fight week (v2): fighters of the bout who missed weight at the official weigh-ins (0 / 1 / 2)
     "miss_n",
 ]
-# features of each award's scorer: POTN handles missed weight with the eligibility rule (potn_offset), not a feature
-AWARD_FEATURES = {"fotn": FEATURES, "potn": [c for c in FEATURES if c != "miss_n"]}
+# fighting styles (batch 4d): each fighter's style axes and label from ``styles.py`` as of the event (own UFCStats
+# bouts strictly before the event day), combined symmetrically per bout (``style_inputs``)
+STYLE_INPUTS = ["sty_pace", "sty_strikers", "sty_high_pace", "sty_grapplers", "sty_sub_threat", "sty_mixed",
+                "sty_grap_vs_strk", "sty_unknown"]
+STRIKER_LABELS = ("striker", "pressure striker", "counter striker")
+GRAPPLER_LABELS = ("wrestler", "submission grappler")
+HIGH_PACE = 10.0             # significant strikes attempted per minute (about the top quarter of 2022-2025 fighters)
+STYLE_REASON_PACE = 20.0     # reason lines only: "high-volume styles" from 20 attempts per minute between the two
+STYLE_REASON_SUB = 2.5       # ... and "submission threats" from 2.5 attempts per 15 minutes between the two
+# features of each award's scorer: POTN handles missed weight with the eligibility rule (potn_offset), not a feature.
+# From BonusCast 2.5 the FOTN scorer also reads both fighters' fighting styles (tested for POTN too and left out there)
+AWARD_FEATURES = {"fotn": FEATURES + STYLE_INPUTS, "potn": [c for c in FEATURES if c != "miss_n"]}
 # a fighter who misses weight is ineligible for bonus money: on the bonus data (2012-2026) such a fighter won a
 # Performance of the Night after a finish win 2.9% of the time against 42.7% normally, i.e. about 7% of the usual chance
 MISS_POTN_FACTOR = 0.07
@@ -139,6 +156,7 @@ FACTOR_GROUPS = {
     "close": ["elo_close", "elo_gap"],
     "experience": ["n_fights_min", "n_fights_sum", "debuts", "main_events_sum", "title_fights_sum", "elo_mean"],
     "division": ["weight_lbs", "womens"],
+    "style": list(STYLE_INPUTS),
 }
 # career rates are shrunk toward these typical UFC values by SHRINK_FIGHTS pseudo-fights (bout_features)
 SHRINK_FIGHTS = 3.0
@@ -267,20 +285,14 @@ def potn_offset(miss_a, miss_b, fin_a, fin_b) -> np.ndarray:
 
 
 # =============================================================================================== tested inputs (off)
-# Computed for every training row and every live bout, but no scorer uses them (AWARD_FEATURES): each was tested in the
-# year-by-year backtest and did not clearly help (docs/METHODOLOGY.md section 13, "BonusCast 2.0 candidates"). To try
-# one again, add its columns to AWARD_FEATURES.
+# Computed for every training row and every live bout. The ranking, segment and highlight inputs are used by no scorer
+# (AWARD_FEATURES): each was tested in the year-by-year backtest and did not clearly help (docs/METHODOLOGY.md section
+# 13, "BonusCast 2.0 candidates"); to try one again, add its columns to AWARD_FEATURES. The style inputs are used by the
+# FOTN scorer only (BonusCast 2.5, "batch 4d").
 RANK_INPUTS = ["rank_n", "rank_best", "rank_worst", "rank_both", "rank_p4p", "title_shot"]       # research item #36
 SEGMENT_INPUTS = ["main_card", "early_prelims", "segment_pos", "segment_from_bottom", "featured_prelim",
                   "main_card_opener"]                                                            # research item #38
 HIGHLIGHT_INPUTS = ["highlight_sum", "highlight_max", "highlight_n", "head_kick_sum", "spin_fly_sum"]   # item #37
-# fighting styles (batch 4d): each fighter's style axes and label from ``styles.py`` as of the event (own UFCStats
-# bouts strictly before the event day), combined symmetrically per bout (``style_inputs``)
-STYLE_INPUTS = ["sty_pace", "sty_strikers", "sty_high_pace", "sty_grapplers", "sty_sub_threat", "sty_mixed",
-                "sty_grap_vs_strk", "sty_unknown"]
-STRIKER_LABELS = ("striker", "pressure striker", "counter striker")
-GRAPPLER_LABELS = ("wrestler", "submission grappler")
-HIGH_PACE = 10.0             # significant strikes attempted per minute (about the top quarter of 2022-2025 fighters)
 EXTRA_INPUTS = RANK_INPUTS + SEGMENT_INPUTS + HIGHLIGHT_INPUTS + STYLE_INPUTS
 UNRANKED = 16                # rank value of a fighter outside the top 15 (0 = champion)
 TITLE_SHOT_RANK = 5          # non-title bout between two top-5 fighters of the same division
@@ -1091,6 +1103,23 @@ def reason(group: str, award: str, row: pd.Series, a: dict, b: dict) -> str | No
         if deb:
             return f"{' and '.join(deb)} {'make' if len(deb) > 1 else 'makes'} the UFC debut"
         return None
+    if group == "style":
+        pa, pb = a.get("att_pm", math.nan), b.get("att_pm", math.nan)
+        if row.get("sty_high_pace") == 1 and pa == pa and pb == pb:
+            return f"Two high-volume strikers: {A} and {B} throw {pa:.0f} and {pb:.0f} significant strikes a minute"
+        if row.get("sty_strikers") == 1:
+            return f"Striker vs striker: {A} and {B} both do most of their work on the feet"
+        pace = row.get("sty_pace", math.nan)
+        if pace == pace and pace >= STYLE_REASON_PACE:
+            return f"High-volume styles: {pace:.0f} significant strikes thrown per minute between them"
+        if row.get("sty_mixed") == 1:
+            st_ = a if a.get("style") in STRIKER_LABELS else b
+            gr_ = b if st_ is a else a
+            return f"Striker vs grappler: {st_['name']} ({st_['style']}) against {gr_['name']} ({gr_['style']})"
+        sub = row.get("sty_sub_threat", math.nan)
+        if sub == sub and sub >= STYLE_REASON_SUB:
+            return f"Submission threats: {sub:.1f} submission attempts per 15 minutes between them"
+        return None
     if group == "division":
         wc = row["weight_lbs"]
         if wc == wc and wc >= 205:
@@ -1172,21 +1201,26 @@ def predict_card(event: dict, bundle: dict | None = None, ctx=None, picks: dict 
     ctx_rows["miss_n"] = miss_a + miss_b
     X = bout_features(A, B, ctx_rows, ha, hb)
     X["miss_a"], X["miss_b"], X["a_fin"], X["b_fin"] = miss_a, miss_b, side_finish(A), side_finish(B)
+    style = _style_stats()
     E = extra_inputs(getattr(ctx, "ranks", None), HighlightHistory(), event.get("event_id"), ids_a, ids_b, when, titles,
-                     _style_stats())
-    for c in EXTRA_INPUTS:          # tested inputs: no scorer uses them unless AWARD_FEATURES lists them
+                     style)
+    for c in EXTRA_INPUTS:          # every tested input; a scorer uses only those AWARD_FEATURES lists
         X[c] = E[c].to_numpy()
     k = bundle.get("k") or DEFAULT_K
     p = {a: normalise_card(card_scores(bundle["models"][a], X, a), k[a]) for a in ("fotn", "potn")}
     names_a = [ctx.names.get(f, r["fighter1_name"]) if f else r["fighter1_name"] for f, r in zip(ids_a, card)]
     names_b = [ctx.names.get(f, r["fighter2_name"]) if f else r["fighter2_name"] for f, r in zip(ids_b, card)]
 
-    def side(F, i, nm, h):
+    from .styles import STYLE_AXES, style_label
+
+    def side(F, i, nm, h, f):
+        ax = style.at(f, when) if style is not None and f else [math.nan] * len(STYLE_AXES)
         return {"name": nm, "n_fights": float(np.nan_to_num(F["n_fights"].iloc[i])), "ko_rate": F["ko_rate"].iloc[i],
                 "sub_rate": F["sub_rate"].iloc[i], "finished_rate": F["finished_rate"].iloc[i],
-                "bonuses": float(h[i, 0] + h[i, 1])}
+                "bonuses": float(h[i, 0] + h[i, 1]), "style": style_label(ax),
+                "att_pm": float(ax[STYLE_AXES.index("sty_att_pm")])}
 
-    sides = [(side(A, i, names_a[i], ha), side(B, i, names_b[i], hb)) for i in range(n)]
+    sides = [(side(A, i, names_a[i], ha, ids_a[i]), side(B, i, names_b[i], hb, ids_b[i])) for i in range(n)]
     reasons = {}
     for a in ("fotn", "potn"):
         ex = bundle.get("explain", {}).get(a) or bundle["models"][a]
