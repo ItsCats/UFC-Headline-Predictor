@@ -265,9 +265,10 @@ def test_first_revision_with_binary_search():
 def test_pipeline_wires_the_new_steps_with_budgets():
     from ufcpredictor.ingest import pipeline as P
 
+    # Not adopted by any model, so they stay out of the daily run (runnable by hand with --steps <name>).
     for name in ("venues", "contract_status"):
-        assert name in P.STEP_ORDER and name in P.STEPS and P.STEP_SOURCE[name] == "wikipedia"
-        assert P.STEP_ORDER.index(name) < P.STEP_ORDER.index("finalize")
+        assert name in P.STEPS and P.STEP_SOURCE[name] == "wikipedia"
+        assert name not in P.STEP_ORDER
     for name in ("youtube_views", "hidden_benchmark"):          # the existing log-only steps stay
         assert name in P.STEP_ORDER
 
