@@ -12,19 +12,21 @@ A sentence may only be used from the moment it was on Wikipedia, never from toda
 works in two stages, both within a per-run budget (``update(max_minutes=...)``) and resumable:
 
 1. **scan**: the current article of every fighter with a UFC bout since 2014 (20 articles per request; re-read
-   monthly for fighters with a bout in the last 3 years) - finds the candidate sentences. Today's text is used only to know *which* sentences to date, never as a feature.
+   monthly for fighters with a bout in the last 3 years) - finds the candidate sentences. Today's text is used only
+   to know *which* sentences to date, never as a feature.
 2. **date**: for every sentence found, the first revision that contains it, by a 20-ary search over the article's
-   revision history (one revision-list request per 500 revisions, then one request per 20 revisions read: about
-   three requests per sentence; revisions are cached forever). ``visible_from`` is that revision's timestamp; the feature uses a sentence only when
+   revision history from ``INDEX_FLOOR`` (one revision-list request per 500 revisions, shared by the article's
+   sentences, then one request per 20 revisions read: about three requests per sentence; revisions are cached
+   forever). ``visible_from`` is that revision's timestamp; the feature uses a sentence only when
    ``visible_from`` < cutoff. A sentence present at some cutoff but deleted from today's article is missed (a lost
-   signal, not a leak); a sentence added, removed and re-added is dated by the search's boundary revision,
-   which really contained it.
+   signal, not a leak); a sentence added, removed and re-added is dated by the search's boundary revision, which
+   really contained it; one that is not found at all is dated to the day it was read.
 
-Cost: the first scan of ~2,000 articles is ~100 requests; dating is ~3 requests per sentence. With the Wikimedia
-access token (~5,000 requests per hour) a full backfill takes one or two daily runs of the 10-minute budget; without
-it (about one request per minute from a shared IP after a burst) it is not feasible in one run, so the step stops at
-its budget and resumes the next day. Wikipedia text is CC BY-SA 4.0; only the matched sentences (for review) and their
-dates are stored.
+Cost (measured 2026-11-19): the first scan of the 1,300 articles was 65 requests and dating 224 sentences about 720
+(~3.2 per sentence). With the Wikimedia access token (~5,000 requests per hour) that is two daily runs of the
+8-minute budget; anonymously the shared development IP was answered at 2-7 requests per minute (HTTP 429 with
+``Retry-After``), so the step stops at its budget and resumes the next day. Wikipedia text is CC BY-SA 4.0; only the
+matched sentences (for review) and their dates are stored.
 """
 from __future__ import annotations
 

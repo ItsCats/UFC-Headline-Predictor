@@ -240,17 +240,27 @@ version on the same rows; CrownCast results in §10). Every input is dated befor
    (UFC 326: 25 days), i.e. usually after a 60-day cutoff.
 4. **Contract status (#9)** (`sources/contract_status.py`) - sentences of the fighters' English articles about
    their UFC contract: last fight of the contract / fought out the contract / not re-signed, re-signed or signed a new
-   contract, became a free agent (rumours, other promotions and other sports skipped). The current article only
-   says *which* sentences exist; each sentence is dated by the first revision that contains it (a 20-ary search over
-   the revision history, ~3 requests per sentence) and used only when that revision predates the cutoff. Coverage
-   of a first scan: TBD_CONTRACT. Dating needs ~3 requests per sentence; anonymously the shared IP was answered at
-   about one request per minute after a burst, so a full backfill was not feasible here and the step runs in the
-   daily pipeline with an 8-minute budget, resuming where it stopped (with the access token: one or two runs).
-   Because the evaluation database has no dated sentence, contract status is **not testable yet**; its columns are
-   computed (all zero) and switched off.
+   contract, became a free agent (rumours, other promotions and other sports skipped). Today's article only says
+   *which* sentences exist; each sentence is dated by the first revision that contains it (a 20-ary search over the
+   revision history from 2016, about 3 requests per sentence) and used only when that revision predates the cutoff.
+   A sentence that cannot be found in the history is dated to the day it was read (never earlier). Features (NaN
+   before 2017, when every fighter of a 3-year candidate pool is in the scanned set - fighters with a UFC bout since
+   2014 - so that being scanned never depends on fighting again): the fighter's last bout was the last of his
+   contract / he became a free agent (no later re-signing), re-signed in the last 365 days.
+   Coverage: a sample of the 466 fighter articles already in the HTTP cache (mostly revisions from around the UFC
+   debut) found only 2 fighters with such a sentence, but today's articles of the 1,300 fighters with an article and
+   a UFC bout since 2014 have 224 sentences for 182 fighters (14%): 101 last fight / contract ended, 109 re-signed, 14
+   free agent; 126 give a date. All 224 were dated (1 not found in the history: dated to the reading day); a
+   sentence first appeared a median 21 days after the date it gives. Cost here: 65 requests for the scan and ~3.2
+   per sentence for the dating (948 successful requests in all, including two slower first versions of the search;
+   147 HTTP 429 answers with `Retry-After` 30-55 s, i.e. 2-7 requests per minute anonymously). In the daily pipeline
+   (`contract_status` step, 8-minute budget, resumes where it stopped) the first backfill is about 800 requests -
+   two runs with the access token - and afterwards a monthly re-read of active fighters' articles (~30 requests)
+   plus ~3 requests per new sentence.
 
 None of these are stage-A inputs, so the ablation compares models on identical candidate sets. CardCast,
-conditional-logit ablation (§7 recipe, test years 2017-2026, 60 days ahead, 413 events, the same store; Δ log loss
+conditional-logit ablation (§7 recipe, test years 2017-2026, 60 days ahead, 413 events; the contract rows come from a
+second store built after the sentences were dated, with identical candidates and an identical baseline; Δ log loss
 against CardCast 6.0 with a 90% bootstrap interval over events):
 
 | Variant | Top-1 | Top-3 | Top-5 | Log loss | Δ log loss [90%] | Numbered (126): log loss | Not yet announced (262): log loss |
@@ -261,12 +271,14 @@ against CardCast 6.0 with a 90% bootstrap interval over events):
 | + venue capacity | 14.3% | 21.6% | 23.7% | 4.476 | −0.004 [−0.017, +0.009] | 4.666 (+0.043 [+0.012, +0.076]) | 4.940 |
 | + bonuses + venue capacity | 13.8% | 20.8% | 23.7% | 4.470 | −0.010 [−0.030, +0.010] | 4.664 | 4.938 |
 | + bonuses + followers | 12.8% | 19.4% | 22.5% | 4.518 | +0.038 | 4.675 | 4.954 |
-| all batch-3 columns | 12.6% | 19.1% | 22.3% | 4.512 | +0.032 | 4.711 | 4.942 |
-TBD_CONTRACT_CC
+| all batch-3 columns (before the contract dating) | 12.6% | 19.1% | 22.3% | 4.512 | +0.032 | 4.711 | 4.942 |
+| + contract status | 14.3% | 21.6% | 24.0% | 4.487 | +0.006 [−0.001, +0.015] | 4.637 | 4.952 |
+| + bonuses + venue + contract | 13.8% | 20.8% | 23.5% | 4.476 | −0.005 [−0.026, +0.018] | 4.680 | 4.941 |
 
 Not adopted: bonuses lower the log loss a little but cost 4 top-1 hits, the interval includes zero and the
 year-by-year changes go both ways (−0.057 to +0.070); venue capacity helps Fight Nights but makes numbered events
-clearly worse; follower counts make everything worse (sparse, and missing for most fighters after 2023). The 6.0
+clearly worse; follower counts make everything worse (sparse, and missing for most fighters after 2023); contract
+status is worse in 7 of the 8 test years where it exists (2019-2026; interval over years +0.001 to +0.012). The 6.0
 baseline reproduced the published ablation exactly (top-1 14.5%, log loss 4.481). The batch-3 columns are computed
 and stored but excluded (`EXCLUDED_PAIR_FEATURES`); `FEATURE_VERSION` stays f11 (CardCast 6.0). No walk-forward
 backtest was run, since nothing was adopted.
@@ -402,9 +414,9 @@ custom/hypothetical predictions and the job controls.
 * Cancelled bouts and eliminator billing come from the current event article, dated by the sources each sentence
   cites; a sentence edited after the event that cites only pre-event sources would still be read as pre-event.
 * Debuts and returning legends (e.g. a champion coming back after 3+ years) are mostly "other".
-* Contract status (fighters' articles) is collected but not yet usable: dating each sentence by its first revision
-  costs ~3 requests, and the anonymous development IP could not finish the backfill (§4 batch-3). Broadcast slots
-  (CBS vs Paramount+) are not modelled: too few 2026 cards, usually decided after the 60-day horizon.
+* Contract status is read from Wikipedia prose (14% of fighters have a sentence) and tested without gain; contract
+  lengths, bout counts left and negotiations are not public. Broadcast slots (CBS vs Paramount+) are not modelled:
+  too few 2026 cards, usually decided after the 60-day horizon.
 
 ## 10. Future Champions forecast (1-10 years)
 
@@ -514,14 +526,17 @@ custom/hypothetical predictions and the job controls.
   | Promotional push: bonuses (career, last 2 years, per UFC fight) | 96% (47% at least one) | +0.0013 [+0.0002, +0.0026] / +0.0014 [+0.0001, +0.0029] / +0.0028 [+0.0014, +0.0044] / +0.0022 [+0.0008, +0.0037] | +0.0008 / +0.0010 / +0.0022 / +0.0023 / +0.0020 / +0.0013 |
   | the same, bonuses in the last 2 years × log horizon | 96% | +0.0009 / +0.0012 / +0.0029 [+0.0015, +0.0045] / +0.0028 [+0.0010, +0.0043] | +0.0004 / +0.0008 / +0.0023 / +0.0030 / +0.0028 / +0.0030 |
   | Social-media followers (log10, dated before the snapshot) | 901 (snapshots 2019-2026 only) | +0.0001 / −0.0001 / 0.0000 / −0.0001 (intervals ±0.0003) | +0.0001 / −0.0001 / 0.0000 / −0.0001 / 0.0000 / 0.0000 |
-  | Contract status | not testable: no dated contract sentence in the evaluation database (§4) | | |
+  | Contract status (last fight of the contract, re-signed, free agent; snapshots from 2017) | 61% (2017+); 0.5% / 0.6% / 0.1% set | +0.0005 / +0.0004 / +0.0005 / +0.0013 [−0.0001, +0.0034] | +0.0006 / +0.0005 / +0.0006 / +0.0015 / +0.0021 / 0.0000 |
+  | contract: last fight / free agent only | 61% | −0.0001 / −0.0001 / 0.0000 / +0.0007 | −0.0001 / −0.0001 / 0.0000 / +0.0008 / +0.0013 / 0.0000 |
 
   The 21 eliminator winners are too few to move anything and the effect is slightly negative (the model already
   knows their rank and recent wins: 7 of them won a title within 3 years). Bonuses made the 1-5 year forecasts
   worse, intervals above zero; only the 7 / 10-year log loss over all years improved (−0.0038 / −0.0189, intervals
   including zero) and that gain disappears on the forecasts made since 2012 - bonus-heavy fighters are finishers and
   brawlers, which the finish and striking rates already describe. Follower counts exist only for 2019+ snapshots
-  (901 rows, mostly stars) and changed nothing. The columns stay in the panel (`ELIMINATOR_FEATURES`,
+  (901 rows, mostly stars) and changed nothing. Contract status is set for very few fighters on 1 January (a
+  "last fight of the contract" within the year before) and did not help (neutral at 1-3 years, worse at 5-7). The
+  columns stay in the panel (`ELIMINATOR_FEATURES`,
   `PROMO_FEATURES`, `FOLLOWER_FEATURES`, `CONTRACT_FEATURES`) for re-measurement; `CHAMPIONS_VERSION` stays 4.
 * **Calibration**: the per-horizon Platt step, fitted the nested way (only on earlier snapshots' forecasts whose
   outcome was known), made the hazard model worse at every horizon where it could be fitted (with caps: Brier
@@ -1031,11 +1046,13 @@ rolling backtest and choice sets (11,830 examples, 9,317 predictions), LightGBM 
 | **MatchCast 1.5 features (current)** | 12.7% | **28.7%** | **39.0%** | 3.202 |
 | + promotional push | 12.2% | 28.3% | 38.1% | 3.206 |
 | + social-media followers | 12.8% | 28.6% | 38.8% | 3.202 (−0.0003) |
-| all batch-3 columns | 12.5% | 28.2% | 38.7% | 3.203 |
-TBD_CONTRACT_MC
+| all batch-3 columns (before the contract dating) | 12.5% | 28.2% | 38.7% | 3.203 |
+| + contract status | 12.6% | 28.7% | 38.6% | 3.201 (−0.0011) |
 
 The 1.5 baseline reproduced the published numbers exactly. Bonuses made every metric worse; follower counts moved
-the log loss by 0.0003 with top-3 / top-5 slightly lower - noise, not a clear gain. The columns are computed in
+the log loss by 0.0003 with top-3 / top-5 slightly lower - noise, not a clear gain; contract status lowered the
+log loss by 0.0011 but top-5 fell by 0.5 points (the sentences cover 14% of fighters, and a "last fight of the
+contract" is mostly written after the fact), so it is not adopted either. The columns are computed in
 `pair_features` (`CANDIDATE_FEATURES`, groups in `NEW_FEATURE_GROUPS`) but not given to the model; `MODEL_VERSION`
 stays 2.
 
