@@ -137,6 +137,12 @@ of 127).
   "known" carried the future (raw travel: winner log loss −0.0014, −0.0028 to −0.0001). Unknown values are now filled
   neutrally, as the v3 rule does for physical data (`docs/METHODOLOGY.md` section 11, "Travel, grappling positions,
   officials, Nevada weigh-ins and camp").
+- Update (leak audit, 2026-11-19, MEASURED on a copy of the production database): the pre-UFC record and the home
+  inputs were checked for the same survivorship leak. In production 97.4% of the fighter-bouts the record is used
+  for have one (ESPN logs; 99.2% in 2015-2026), and the "record known" flag alone is worth nothing (outcome log loss
+  +0.0004, −0.0007 to +0.0014, against no record), while a random known record for the unknown ones keeps the whole
+  gain (−0.0003, −0.0013 to +0.0008). The home inputs: flag −0.0001 / neutral fill −0.0013, both inside noise. No
+  leak; KnockoutCast 4.5 and its published accuracy are unchanged (`docs/METHODOLOGY.md` §6d).
 
 **Unused columns already in the database:** control time, strike targets (head/body/leg), strike positions
 (distance/clinch/ground), knockdowns absorbed, reversals, per-round stats, referee, scorecard details.
@@ -156,6 +162,14 @@ All figures here are MEASURED from the feature store, the backtest JSON and cond
   Night top-1 is 2.7%.
 - **Popularity features are silently off.** Pageviews exist for 79 of 1,303 fighters (6%), so the pipeline disables
   them. The "without popularity" ablation is identical to "all features".
+  - Update (2026-11-19, MEASURED on a copy of the production database): the backfill finished (pageviews for all
+    1,303 articles), so the gate is now open and the English popularity columns are live in CardCast and MatchCast.
+    A pageview exists only if the article exists today, and articles follow careers (10% of one-bout fighters have
+    one, 98% of fighters with eleven or more bouts). Survivorship check (`docs/METHODOLOGY.md` §6d): giving fighters
+    without an article a random article-holder's views keeps the whole gain (CardCast conditional logit −0.0008,
+    −0.0022 to +0.0005; full quick backtest +0.0039, −0.0132 to +0.0205; MatchCast +0.0018 and −0.0022 for two
+    draws), so the live models do not use the leak. The Wikidata regional ties of CardCast 6.0 pass the same test
+    (the "has a Wikidata item" flag alone: +0.0015, nothing; neutral fill −0.0031). No change.
 - **Candidate misses at 60 days:** 2.8% a headliner not in the pool, 8.3% in the pool but not retrieved, 11.9% both
   retrieved but the pair not generated or capped. Recall is 71.6% for Fight Nights and 91.4% for numbered events.
 - **Calibration is unstable but pooling does not fix it.** The "other" probability swings from 0.08 to 0.62 by year

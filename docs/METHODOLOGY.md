@@ -208,7 +208,9 @@ only about 230 of 1,302 articles when this was measured - anonymous requests fro
 answered at roughly one per minute (HTTP 429 with `Retry-After`) - so the 95% coverage gate kept both the English and
 the all-language popularity features off, and they could not be tested. The columns stay in the feature store but out
 of the model (`EXCLUDED_PAIR_FEATURES`) until a backtest with full coverage supports them; with the access token the
-daily pipeline uses, the backfill completes in about three daily runs.
+daily pipeline uses, the backfill completes in about three daily runs. (It did: on 2026-11-19 the production database had pageviews for
+all 1,303 articles, so the English popularity columns, which are not in `EXCLUDED_PAIR_FEATURES`, are now live in
+CardCast and MatchCast; the survivorship check of them is in §6d.)
 
 ### Batch-3 data: bonuses, follower counts, venue capacity, contract status (2026-11-19)
 
@@ -380,6 +382,116 @@ What this does **not** fix: two adjacent cards still share favourites. 60 days o
 is also the top pick of another card within 6 weeks, and those shared picks rarely headline either card (6% the
 event, 4% the other card). The model cannot tell such cards apart from what is known two months ahead; spreading
 the favourites over the cards by force made the probabilities worse.
+
+## 6d. Leak audit of Wikipedia-derived inputs (2026-11-19)
+
+The batch-3 fight-pick tests (§11, "Travel, grappling positions, officials ...") found that a value read from a
+fighter's Wikipedia article can only exist if the article still exists **today**, and articles of fighters whose
+careers stalled get deleted or are never written, so "is this value known?" can carry the future (survivorship).
+Every input the live models take from Wikipedia / Wikidata, or whose availability is decided by data collected
+today, was checked the same way. Each input group was measured three ways with the models' own honest backtests:
+**(a)** as used now; **(b)** a control that keeps only the "known" flag (the values replaced by known 1/0);
+**(c)** a neutral fill: every unknown value replaced by the value of a random fighter of the same cutoff whose value
+is known, with no missing indicator left. A leak shows as (b) capturing most of the group's gain and (c) losing it.
+
+**Data.** The tests use a copy of the production database (the daily pipeline's `data-backup`, 2026-11-19), not the
+development copies: production has far wider coverage (ESPN pre-UFC fight logs back to 1994 debuts; English
+pageviews for all 1,303 resolved articles), and that is what the live models train on. Two checks of the coverage
+first (fighters with a UFC bout since 2005):
+
+* **English article today** (the 1,984 fighters the pageview step looked up, i.e. active since 2014): 10% of those
+  with one UFC bout, 23% with two, 55-62% with three to five, 82% with six to ten and 98% with eleven or more.
+  Wikidata items follow the same pattern. "Has an article today" is a strong proxy for the career that *followed*
+  the cutoff.
+* **Pre-UFC record** (fighters with fewer than 4 UFC bouts, the only ones the group is used for): known for 97.4% of
+  the 7,804 fighter-bouts since 2005 (ESPN logs 97.2%, Wikipedia record tables 0.2%) and 99.2% of the test years
+  2015-2026. The 206 unknown fighter-bouts won 30% of the time and their fighters had 2.7 more UFC bouts on average
+  (5.8 for the known ones): the leak exists in principle, but almost no row carries it any more. The development copy
+  the published KnockoutCast 4.5 numbers were measured on had the ESPN logs for 2015+ debuts only (66% known, with
+  Wikipedia filling 12%), so it was tested too.
+* **Stored nationality**: known for 63% of the 2005-2016 debutants with fewer than five UFC bouts against 84% of
+  those with five or more (the f6 audit, §6b, already turned "unknown" into "not from the host country").
+* **CrownCast** reads nothing from Wikipedia or Wikidata (its origins come from ESPN cards and UFCStats, its ranks
+  from dated revisions of the rankings page, which exists for every era), so it was not tested.
+
+**KnockoutCast** (walk-forward 2015-2026, 5,831 bouts, harness that reproduces KnockoutCast 4.5 exactly; Δ = paired
+bootstrap of the per-bout log loss, 2,000 resamples, 95% interval; negative = better):
+
+| Input group | Variant | Stats only: winner / Δ outcome log loss | With betting odds: winner / Δ outcome log loss |
+|---|---|---|---|
+| - | (a) KnockoutCast 4.5 on the production data | 63.93%, outcome log loss 1.5722 | 65.67%, 1.5519 |
+| pre-UFC record | group switched off | −0.43 pts; +0.0110 (+0.0070 to +0.0150) | −0.26 pts; +0.0084 (+0.0046 to +0.0122) |
+| pre-UFC record | (b) "record known" flag only, against off | +0.31 pts; +0.0004 (−0.0007 to +0.0014) | +0.17 pts; +0.0002 (−0.0007 to +0.0012) |
+| pre-UFC record | (c) random known record, against (a) | +0.12 pts; −0.0003 (−0.0013 to +0.0008) | +0.21 pts; −0.0008 (−0.0018 to +0.0002) |
+| pre-UFC record, development copy | (b) flag only, against off | ±0.00 pts; −0.0004 (−0.0021 to +0.0013) | −0.07 pts; −0.0000 (−0.0016 to +0.0016) |
+| pre-UFC record, development copy | (c) random known record, against (a) | −0.14 pts; +0.0007 (−0.0014 to +0.0027) | +0.14 pts; +0.0005 (−0.0014 to +0.0025) |
+| home (nationality) | group switched off | −0.09 pts; −0.0006 (−0.0023 to +0.0012) | −0.21 pts; −0.0006 (−0.0022 to +0.0011) |
+| home (nationality) | (b) "nationality known" flag only, against off | +0.12 pts; −0.0001 (−0.0016 to +0.0012) | +0.38 pts; −0.0001 (−0.0015 to +0.0012) |
+| home (nationality) | (c) home of a random fighter with a known nationality on the same card, against (a) | ±0.00 pts; −0.0013 (−0.0026 to +0.0001) | −0.03 pts; −0.0008 (−0.0020 to +0.0004) |
+
+The pre-UFC record is worth 0.011 of outcome log loss, the flag alone none of it, and the neutral fill keeps all of
+it: the gain is the record, not its availability. **No leak.** The home inputs carry nothing either way. (Both
+neutral fills together scored −0.0016, −0.0032 to −0.0001, in both variants - a hint that the zero-filled unknowns
+add a little noise, not a leak; not adopted.)
+
+**CardCast.** Two findings first. (1) The English pageview gate (95% coverage, §4) **is on in production**: the
+daily pipeline reached 100% coverage with its access token, so the `Popularity` columns (stage A and the pair
+columns `pv_3m_max` ...) are live although the CardCast 6.0 numbers above were measured with them off. (2) The
+conditional-logit ablation (§7 recipe, 2017-2026, 60 days, 413 events) on the production data:
+
+| Input group | Variant | Top-1 | Log loss | Δ log loss (95% interval) |
+|---|---|---|---|---|
+| - | (a) CardCast 6.0 columns, popularity on | 15.7% | 4.4813 | - |
+| English pageviews | switched off | 15.0% | 4.4882 | +0.0069 (−0.0080 to +0.0225) against (a) |
+| English pageviews | (b) "article today" flag only | 15.3% | 4.4834 | −0.0049 (−0.0076 to −0.0022) against off |
+| English pageviews | (c) fighters without an article get a random article-holder's views | 16.0% | 4.4806 | −0.0008 (−0.0022 to +0.0005) against (a) |
+| Wikidata regional ties | switched off | 15.3% | 4.5321 | +0.0508 (+0.0295 to +0.0731) against (a), worse in 10/10 years |
+| Wikidata regional ties | (b) "notable and has a Wikidata item" flag only | 14.5% | 4.5337 | +0.0015 (−0.0052 to +0.0080) against off |
+| Wikidata regional ties | (c) a notable fighter without an item gets a random notable fighter's Wikidata countries | 15.5% | 4.4783 | −0.0031 (−0.0074 to +0.0014) against (a) |
+| host country (nationality) | switched off | 15.3% | 4.4701 | −0.0113 (−0.0204 to −0.0022) against (a) |
+| host country (nationality) | (b) "nationality known" flag only | 15.5% | 4.4731 | +0.0030 (−0.0005 to +0.0067) against off |
+| host country (nationality) | (c) unknown nationality = a random known one of the same frame | 15.7% | 4.4797 | +0.0097 (+0.0023 to +0.0174) against off |
+
+The "notable at the cutoff" rule is enough for the regional ties: whether a fighter *has* a Wikidata item is worth
+nothing on its own (the flag scores like no ties at all), and the neutral fill keeps the whole gain. For the
+pageviews the "article today" flag does carry information (−0.0049), but the neutral fill keeps everything the
+views give, also in the full walk-forward backtest (quick mode, 2014-2026, 541 events at 60 days): ensemble top-1
+13.1% → 12.9%, log loss 4.4405 → 4.4443 (+0.0039, −0.0132 to +0.0205), conditional logit −0.0010 (−0.0022 to
+−0.0000), LightGBM ranker 4.810 → 4.772 (−0.038, −0.085 to +0.012). The tree model, the one that could single out
+"0 views because no article today", gets better without that information, not worse. **No leak in the live model.**
+The host-country columns carry no survivorship gain either, but they score worse than leaving them out (−0.0113 in
+this ablation); that is a feature-selection question for a future CardCast version, not a leak, and nothing changes
+here.
+
+**MatchCast** (rolling backtest 2015-2026, 9,339 predictions 60 days ahead, LightGBM - the selected scorer; Δ =
+paired bootstrap over predictions):
+
+| Input group | Variant | Top-1 / top-3 / top-5 | Log loss | Δ log loss (95% interval) |
+|---|---|---|---|---|
+| - | (a) MatchCast 1.5 on the production data (as published by the pipeline) | 12.3% / 28.7% / 38.8% | 3.2010 | - |
+| popularity (`f_pv`, `x_pv`, `pv_gap`) | switched off | 12.6% / 28.5% / 38.6% | 3.2050 | +0.0040 (−0.0013 to +0.0099) against (a) |
+| popularity | (b) "article today" flag only | 12.5% / 28.5% / 38.7% | 3.1991 | −0.0058 (−0.0105 to −0.0014) against off |
+| popularity | (c) neutral fill, draw 1 | 12.5% / 28.4% / 38.4% | 3.2028 | +0.0018 (−0.0030 to +0.0066) against (a) |
+| popularity | (c) neutral fill, draw 2 (implemented in `MatchCastData.frame`) | 12.4% / 28.6% / 38.5% | 3.1988 | −0.0022 (−0.0065 to +0.0022) against (a) |
+| geography (nationality) | switched off | 12.6% / 28.8% / 38.7% | 3.2000 | −0.0010 (−0.0060 to +0.0043) against (a) |
+| geography | (b) "nationality known" flags only | 12.3% / 28.6% / 38.6% | 3.1936 | −0.0064 (−0.0115 to −0.0014) against off |
+| geography | (c) unknown nationality = a random known one of the same frame | 12.4% / 28.8% / 38.5% | 3.2014 | +0.0005 (−0.0039 to +0.0050) against (a) |
+
+Here the flags alone are informative - more than the inputs themselves: a fighter who will keep fighting is a
+likelier next opponent, and he is also the one who keeps (or later gets) an article and a stored nationality. But
+the production columns do not pass it on: the two neutral-fill draws of the pageviews move the log loss by +0.0018
+and −0.0022 (average −0.0002), and the neutral nationality by +0.0005, all inside their intervals. **No measurable
+leak.** A neutral pageview fill for MatchCast was implemented and then reverted (commit history of this audit), as
+it changes nothing measurable; it is the fix to apply if a later model starts reading the flag (for example a
+popularity column the trees can match exactly against 0).
+
+**Verdict: no Wikipedia / Wikidata survivorship leak in KnockoutCast, CardCast, MatchCast or CrownCast as they run
+today; no model, input or version changes.** The published accuracy numbers stand. Caveats: one random draw per
+neutral fill (two for MatchCast's pageviews; the draw-to-draw spread there was about 0.004 of log loss, larger than
+any effect measured), CardCast stage A (retrieval) was not re-tested (it reads the same pageview and host-country
+values), and the Wikipedia deletion log could not be sampled to say how many "no article today" fighters had an
+article that was later deleted (the API rate-limited this IP). Scripts: the audit's scratch harnesses (`harness_leak.py`,
+`cc_build.py` / `cc_leak.py` / `cc_bt.py`, `mc_leak.py`), not part of the package.
 
 ## 7b. Live accuracy (prospective track record)
 
@@ -1163,6 +1275,11 @@ with each unknown value replaced by the values of a random known fighter-bout, w
 mass point to find: the travel gain disappears too (−0.0001, −0.0008 to +0.0004). It was the flag, not the
 distance or the time zones.
 
+The same question for the inputs the live model already uses (the pre-UFC record, whose availability depends on
+ESPN logs and Wikipedia record tables, and the home inputs, whose nationality depends on later sources) is answered
+in §6d: neither carries a survivorship gain (the "known" flag alone is worth nothing, a neutral fill keeps the whole
+gain), so KnockoutCast 4.5 is unchanged.
+
 Results (Δ = paired bootstrap against v8 of the same variant, 2,000 resamples, 95% interval, negative = better;
 "method" = method of the true winner; "years" = test years with a lower outcome log loss):
 
@@ -1375,6 +1492,11 @@ changed). When a bout first appears in `scheduled_bouts`, a "called it" (`nextfi
 `first_seen_at` (and after that fighter's previous bout). The static export writes `data/nextfight/` (see
 `docs/CONTRACTS.md` §8); factors are the model's per-feature contributions (TreeSHAP) grouped into plain-language
 reasons.
+
+**Survivorship check (2026-11-19, §6d).** The pageview and nationality inputs depend on an article / a nationality
+existing today, and both "known" flags alone predict the next opponent (a fighter who keeps fighting keeps his
+article). The production columns do not pass that on: neutral fills of either move the log loss by less than the
+draw-to-draw noise (pageviews +0.0018 and −0.0022, nationality +0.0005). The model stays MatchCast 1.5.
 
 ## 13. Fight-night bonuses (BonusCast, `ufcpredictor/bonuscast.py`)
 
