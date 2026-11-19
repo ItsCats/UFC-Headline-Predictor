@@ -41,6 +41,11 @@ women's bout.
   ``espn_odds.props_by_bout``). Only who wins is unchanged by it; no odds leave this module. Round-by-round pace and
   chin wear (PaceStats), cage size (UFC Apex), the home fighter in front of a live crowd, the total in the round
   model and the opening-to-closing move were tested and left out.
+* v8 (KnockoutCast 4.5): FightMatrix's pre-fight rating and division rank of every fighter (``sources/fightmatrix.py``,
+  group "fm_all"; they count the fights outside the UFC too), in both variants. Fighting styles and match-ups
+  (``styles.py``), the judges' round scores of earlier decisions (``sources/scorecards.py``), an age curve and the
+  line move as a tree input or round signal were tested and left out (groups style / cards / age2, CARDS_DEC,
+  MOVE_FEATURES).
 
 These are statistical estimates from public fight data, not inside information or betting advice.
 """

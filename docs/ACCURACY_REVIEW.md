@@ -113,6 +113,17 @@ Replacements stepping in within 30 days won 33.6% (n=274) and within 7 days 25.4
 **Pre-UFC records help but barely exist.** On leak-free data the group lifts debut accuracy from 60.07% to 62.22%. Only
 181 of about 1,470 debutants since 2014 have a record (49 of 648 for 2021–26), and many were never looked up (2023: 42
 of 127).
+- Update (v8, 2026-11-19, MEASURED, 5,831 bouts 2015-2026): FightMatrix's pre-fight rating and division rank, which
+  count every professional fight, cover 93.6% of debutants (and 96.9% of all fighters). Read for every fighter they
+  lift the stats-only winner accuracy from 62.44% to 63.90% (+1.46 points, +0.46 to +2.45; outcome log loss −0.0126,
+  −0.0169 to −0.0086, lower in all 12 test years) and the with-betting-odds variant from 64.84% to 65.34% (outcome log
+  loss −0.0066, −0.0100 to −0.0034). On the 1,163 bouts with a debutant: stats only 61.4% → 65.7% (+4.30 points, +1.98
+  to +6.71). Adopted as KnockoutCast 4.5. Tested in the same run and not adopted: fighting-style profiles and
+  style-vs-style match-ups (−0.0008, −0.0027 to +0.0013), judges' round-by-round scorecards (nlbair/ufc-data; winner
+  −0.51 points, −0.94 to −0.07, in the trees; −0.0004, −0.0015 to +0.0006, as a decision shift), an age curve by
+  division with wear and activity (−0.0008, −0.0024 to +0.0008), and the opening-to-closing line move as a tree input
+  (+0.0024, −0.0000 to +0.0048, 2024-2026) or a round signal (round log loss +0.0085, +0.0025 to +0.0143)
+  (`docs/METHODOLOGY.md` section 11, "Style, judges' cards, FightMatrix, age curve and line movement").
 
 **Unused columns already in the database:** control time, strike targets (head/body/leg), strike positions
 (distance/clinch/ground), knockdowns absorbed, reversals, per-round stats, referee, scorecard details.
@@ -407,4 +418,6 @@ unverified; Kaggle was unreachable. Low priority.
 - Red-corner effect: https://www.stat.cmu.edu/capstoneresearch/fall2024/315files_f24/team11.html , https://agentmma.com/mma-lab/ufc-red-corner-advantage
 - Wikimedia API access and rate limits: https://www.mediawiki.org/wiki/Wikimedia_APIs/Access_policy , https://doc.wikimedia.org/generated-data-platform/aqs/analytics-api/documentation/access-policy.html
 - Kaggle datasets (via mirrors): https://baselight.app/u/kaggle/dataset/martj42_ufc_rankings , https://k8sapi.openml.org/d/43464
+- FightMatrix (pre-fight ratings and ranks; robots.txt and Terms and Conditions checked 2026-11-19): https://www.fightmatrix.com/robots.txt , https://www.fightmatrix.com/terms-conditions/ , https://www.fightmatrix.com/past-events-search/?org=UFC
+- Judges' round-by-round scorecards: Noah Bair, "UFC Data: scorecards, round statistics, and betting odds, 2013 to 2026", version 0.1.1, doi:10.5281/zenodo.23458636, CC BY 4.0, https://github.com/nlbair/ufc-data (round scores from MMA Decisions, https://mmadecisions.com ; fights from UFCStats)
 - Margin removal (Shin and alternatives): https://search.r-project.org/CRAN/packages/implied/vignettes/introduction.html , https://link.springer.com/article/10.1007/s10479-022-04722-3

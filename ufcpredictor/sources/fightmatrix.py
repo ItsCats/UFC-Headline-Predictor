@@ -1,34 +1,38 @@
-"""FightMatrix pre-fight division ranks of UFC fighters (www.fightmatrix.com, public HTML pages, no account).
+"""FightMatrix pre-fight ratings and division ranks of UFC fighters (www.fightmatrix.com, public HTML, no account).
 
-Purpose: a strength signal for fighters with a short UFC record (debuts and the first few UFC fights), for whom the
-UFC statistics say little. FightMatrix rates the whole professional MMA world, regional circuits included, so a
-debutant usually already has a division rank (for example "#212 Lightweight").
+Purpose: a strength signal that counts every professional fight, regional circuits included (KnockoutCast 4.5,
+fight-pick group "fm_all"). It matters most for debutants and fighters with a short UFC record, for whom the UFC
+statistics say little: a debutant usually already has a rating and a division rank (for example "#212 Lightweight").
 
 Checked 2026-11-19: ``robots.txt`` is ``User-agent: * / Disallow:`` (everything allowed); the Terms and Conditions
 (``/terms-conditions/``, last updated 2018-08-16) contain no clause on automated access or reuse. The site is a
-small independent project, so the reads here are deliberately gentle: one request per UFC event (its card page),
-at least ``MIN_INTERVAL`` seconds apart, completed events cached for good, a time budget per run, and only a
-handful of upcoming-event pages per run. Nothing from FightMatrix is shown on the site or exported; the ranks are a
-hidden input of the fight-pick model.
+small independent project, so the reads are deliberately gentle: one request per UFC event (its card page), at
+least ``MIN_INTERVAL`` seconds apart (the shared HTTP client also honours robots.txt), completed cards cached for
+good, a time budget per run, a handful of upcoming cards and at most ``MAX_PROFILES`` fighter profiles per run. No
+FightMatrix value is shown on the site or exported; the "why" list only says which fighter has the stronger record
+counting fights outside the UFC.
 
 Pages
 -----
 * ``/past-events-search/?org=UFC``: every UFC event (date, name, FightMatrix event id), one page.
 * ``/event/{name}/{id}/``: the card with, per fighter, ``[#N DIV]`` = "the most recent generated quarterly rating
-  prior to the fight" (the site's own wording on its fighter pages) - a pre-fight value by construction, e.g. UFC
-  Freedom 250 (2026-06-14) lists the winner Justin Gaethje as #4 LW and Ilia Topuria as #1 LW, the order before
-  their fight. The page also shows pre / post-fight ratings of three rating systems, not used here.
+  prior to the fight" (the site's own wording; ``[NR]`` = not ranked) - e.g. UFC Freedom 250 (2026-06-14) lists the
+  winner Justin Gaethje as #4 LW and Ilia Topuria as #1 LW, the order before their fight - and, per rating system
+  (Elo K-170, modified Elo, Glicko-1), the rating before and after the fight.
 * ``/upcoming-events/UFC/`` and ``/upcoming-events/{name}/{id}/``: upcoming cards with each fighter's current rank
   (the page also lists prices; those are never read).
+* ``/fighter-profile/{name}/{id}/``: the fight history with the same before / after ratings; read only for
+  fighters on upcoming cards with fewer than 3 UFC fights (their latest fights are not on UFC cards).
 
 Storage (``db.SCHEMA``)
 -----------------------
 * ``fightmatrix_ranks``: one row per (FightMatrix event, fighter): our event / bout / fighter ids when linked, the
-  event date, the division and rank (NULL = unranked), ``capture`` = ``event`` (a completed card) or ``upcoming``.
-* ``fightmatrix_status``: completed events already read (resumable backfill, newest first).
+  event date, division, rank (NULL = unranked), the ratings before (``*_pre``) and after (``*_post``) the fight,
+  ``capture`` = ``event`` (a completed card) or ``upcoming``.
+* ``fightmatrix_status``: completed cards already read (resumable backfill, newest first).
 
-The model (``fight_picks``) uses a row only for the bout it belongs to (a completed card) or, live, the upcoming
-card's row - always a rank dated before the fight.
+Point in time: a completed bout's inputs are that bout's own *before* values (``ranks_by_bout``). The *after*
+values are only ever used for a later bout (``current_ratings``: upcoming cards and the simulator's snapshots).
 """
 from __future__ import annotations
 
