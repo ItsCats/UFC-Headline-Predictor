@@ -31,8 +31,10 @@ Progress = Callable[[float, str], None]
 STAT_FIELDS = ("kd", "sig_landed", "sig_attempted", "total_landed", "total_attempted", "td_landed", "td_attempted",
                "sub_att", "rev", "ctrl_sec", "head_landed", "body_landed", "leg_landed", "distance_landed",
                "clinch_landed", "ground_landed")
+# "wikipedia_pageviews_intl" (all-language pageviews) is left out of the daily run: the site owner chose not to test
+# those features, so collecting them would only cost CI time. Run it by hand with --steps wikipedia_pageviews_intl.
 STEP_ORDER = ["ufcstats_mirror", "espn", "wikipedia_events", "roster", "wikipedia_rankings", "official_rankings",
-              "wikipedia_pageviews", "wikidata", "wikipedia_pageviews_intl", "pre_ufc_records", "espn_careers", "sherdog",
+              "wikipedia_pageviews", "wikidata", "pre_ufc_records", "espn_careers", "sherdog",
               "ufcstats_direct", "espn_odds", "youtube_views", "hidden_benchmark", "finalize"]
 
 
