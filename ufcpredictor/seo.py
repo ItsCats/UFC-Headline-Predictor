@@ -309,23 +309,31 @@ def bonus_html(sec: dict | None) -> str:
             + "<h3>Performance of the Night</h3><ul>" + "".join(f"<li>{e(x['line'])}</li>" for x in sec["potn"]) + "</ul>")
 
 
-def bonus_bout(bp: dict | None, a: dict, c: dict) -> dict | None:
-    """One fight's bonus chances (fight page): matched by the two fighter ids, else by the two names."""
+def find_bonus_bout(bp: dict | None, a: dict, c: dict) -> dict | None:
+    """The bonus file's entry for one fight: matched by the two fighter ids, else by the two names."""
     if not bp:
         return None
     want = {x for x in (a.get("fighter_id"), c.get("fighter_id")) if x}
     names = {a.get("name"), c.get("name")}
-    n = len(bp.get("bouts") or [])
     for b in bp.get("bouts") or []:
         ids = {x for x in (b["fighter1"].get("fighter_id"), b["fighter2"].get("fighter_id")) if x}
         if (len(want) == 2 and ids == want) or {b["fighter1"]["name"], b["fighter2"]["name"]} == names:
-            line = (f"Fight of the Night: {pct(b['p_fotn'])} (#{b['rank_fotn']} of {n} fights on the card). "
-                    f"Performance of the Night: {pct(b['p_potn'])} (#{b['rank_potn']} of {n}), most likely for "
-                    f"{b['potn_lean']['name']}.")
-            return {"model": (bp.get("model") or {}).get("label") or "BonusCast", "p_fotn": b["p_fotn"],
-                    "p_potn": b["p_potn"], "line": tidy(line),
-                    "reasons": [tidy(r) for r in (b.get("fotn_reason"), b.get("potn_reason")) if r]}
+            return b
     return None
+
+
+def bonus_bout(bp: dict | None, a: dict, c: dict) -> dict | None:
+    """One fight's bonus chances (fight page)."""
+    b = find_bonus_bout(bp, a, c)
+    if not b:
+        return None
+    n = len(bp.get("bouts") or [])
+    line = (f"Fight of the Night: {pct(b['p_fotn'])} (#{b['rank_fotn']} of {n} fights on the card). "
+            f"Performance of the Night: {pct(b['p_potn'])} (#{b['rank_potn']} of {n}), most likely for "
+            f"{b['potn_lean']['name']}.")
+    return {"model": (bp.get("model") or {}).get("label") or "BonusCast", "p_fotn": b["p_fotn"],
+            "p_potn": b["p_potn"], "line": tidy(line),
+            "reasons": [tidy(r) for r in (b.get("fotn_reason"), b.get("potn_reason")) if r]}
 
 
 def bonus_bout_html(bb: dict | None) -> str:

@@ -6,6 +6,8 @@ Called once from ``seo.build`` after the English pages are written, with the sam
 
 * ``/es/predicciones`` (hub), ``/es/predicciones/<event slug>``, ``/es/peleas/<fight slug>``;
 * ``/pt/palpites`` (hub), ``/pt/palpites/<event slug>``, ``/pt/lutas/<fight slug>`` - the same slugs as English;
+* event and fight pages carry the BonusCast Fight / Performance of the Night chances when the event has a bonus
+  file, with the reason lines rebuilt in the page language (``bonus_reason``);
 * past events get a translated "predictions vs results" scorecard (from the page data seo.build wrote), so a
   localized event URL keeps working after fight night, like the English one.
 
@@ -583,6 +585,173 @@ def utc(s: str | None) -> str:
     return (s or "").replace("T", " ").replace("Z", "")
 
 
+# --------------------------------------------------------------------------- BonusCast (fight-night bonuses)
+# The bonus file (data/bonuses/<event>.json) has English reason lines from a fixed set of templates
+# (bonuscast.reason / _reasons and the missed-weight rule). Each is rebuilt here in the page language; a line that
+# matches no template is left out rather than shown in English.
+AWARD = {"es": ("Pelea de la Noche", "Actuación de la Noche"), "pt": ("Luta da Noite", "Performance da Noite")}
+STYLE = {"es": {"striker": "golpeador", "pressure striker": "golpeador de presión", "counter striker": "contragolpeador",
+                "wrestler": "luchador de derribos", "submission grappler": "especialista en sumisiones"},
+         "pt": {"striker": "trocador", "pressure striker": "trocador de pressão", "counter striker": "contra-atacador",
+                "wrestler": "wrestler", "submission grappler": "especialista em finalizações"}}
+_NUM_WORD = {"es": {"five": "cinco", "three": "tres"}, "pt": {"five": "cinco", "three": "três"}}
+
+
+def _style(s: str, lang: str) -> str:
+    return STYLE[lang].get(s, s)
+
+
+def _of(s: str) -> str:
+    return re.sub(r"(\d+) of (\d+)", r"\1 de \2", s)
+
+
+def _debut(m: re.Match, lang: str) -> str:
+    names = m[1].split(" and ")
+    if lang == "es":
+        return f"{join_words(names, lang)} {'debutan' if len(names) > 1 else 'debuta'} en UFC"
+    return f"{join_words(names, lang)} {'estreiam' if len(names) > 1 else 'estreia'} no UFC"
+
+
+_BONUS_REASON: dict[str, list[tuple[str, Any]]] = {
+    "es": [
+        (r"Main event( and title fight)? over (five|three) rounds",
+         lambda m: f"Pelea estelar{' y por el título' if m[1] else ''} a {_NUM_WORD['es'][m[2]]} rounds"),
+        (r"Co-main event(, five rounds)?", lambda m: "Pelea coestelar" + (", a cinco rounds" if m[1] else "")),
+        (r"Five-round fight", "Pelea a cinco rounds"),
+        (r"Finishers: UFC wins by KO or submission - (.+)",
+         lambda m: "Finalizadores: victorias en UFC por nocaut o sumisión - " + _of(m[1])),
+        (r"(.+) has been finished in (\d+) of (\d+) UFC fights", r"\1 perdió antes del límite \2 de sus \3 peleas en UFC"),
+        (r"High-output matchup: ([\d.]+) significant strikes landed per minute between them",
+         r"Combate de alto volumen: entre los dos conectan \1 golpes significativos por minuto"),
+        (r"Earlier fight-night bonuses: (.+)", r"Bonos de la noche ganados antes: \1"),
+        (r"Evenly matched by Elo rating", "Rivales parejos según el rating Elo"),
+        (r"(.+) makes? the UFC debut", lambda m: _debut(m, "es")),
+        (r"Two high-volume strikers: (.+) and (.+) throw (\d+) and (\d+) significant strikes a minute",
+         lambda m: f"Dos golpeadores de alto volumen: {join_words([m[1], m[2]], 'es')} lanzan {m[3]} y {m[4]} "
+                   f"golpes significativos por minuto"),
+        (r"Striker vs striker: (.+) and (.+) both do most of their work on the feet",
+         lambda m: f"Golpeador contra golpeador: {join_words([m[1], m[2]], 'es')} hacen casi todo su trabajo de pie"),
+        (r"High-volume styles: (\d+) significant strikes thrown per minute between them",
+         r"Estilos de alto volumen: entre los dos lanzan \1 golpes significativos por minuto"),
+        (r"Striker vs grappler: (.+) \(([a-z ]+)\) against (.+) \(([a-z ]+)\)",
+         lambda m: f"Golpeador contra especialista en el suelo: {m[1]} ({_style(m[2], 'es')}) frente a {m[3]} "
+                   f"({_style(m[4], 'es')})"),
+        (r"Submission threats: ([\d.]+) submission attempts per 15 minutes between them",
+         r"Amenaza de sumisión: entre los dos suman \1 intentos de sumisión cada 15 minutos"),
+        (r"Heavier division: the big weight classes finish fights more often",
+         "Categoría pesada: en las categorías de más peso las peleas terminan antes del límite más a menudo"),
+        (r"Lighter division: fast-paced fights go the distance more often",
+         "Categoría ligera: peleas de ritmo alto que llegan más a menudo a la decisión"),
+        (r"Main-card slot", "Pelea de la cartelera principal"),
+        (r"Its share comes mostly from the card's expected bonuses - no standout signal",
+         "Su probabilidad viene sobre todo de los bonos esperados en la cartelera, sin una señal destacada"),
+        (r"Both fighters missed weight - neither is eligible for a bonus",
+         "Los dos peleadores no dieron el peso: ninguno puede recibir un bono"),
+        (r"(.+) missed weight - not eligible for a bonus", r"\1 no dio el peso: no puede recibir un bono"),
+    ],
+    "pt": [
+        (r"Main event( and title fight)? over (five|three) rounds",
+         lambda m: f"Luta principal{' e disputa de cinturão' if m[1] else ''} em {_NUM_WORD['pt'][m[2]]} rounds"),
+        (r"Co-main event(, five rounds)?", lambda m: "Luta coprincipal" + (", em cinco rounds" if m[1] else "")),
+        (r"Five-round fight", "Luta de cinco rounds"),
+        (r"Finishers: UFC wins by KO or submission - (.+)",
+         lambda m: "Finalizadores: vitórias no UFC por nocaute ou finalização - " + _of(m[1])),
+        (r"(.+) has been finished in (\d+) of (\d+) UFC fights", r"\1 perdeu antes do fim \2 de suas \3 lutas no UFC"),
+        (r"High-output matchup: ([\d.]+) significant strikes landed per minute between them",
+         r"Confronto de alto volume: juntos, os dois acertam \1 golpes significativos por minuto"),
+        (r"Earlier fight-night bonuses: (.+)", r"Bônus da noite já conquistados: \1"),
+        (r"Evenly matched by Elo rating", "Adversários equilibrados pelo rating Elo"),
+        (r"(.+) makes? the UFC debut", lambda m: _debut(m, "pt")),
+        (r"Two high-volume strikers: (.+) and (.+) throw (\d+) and (\d+) significant strikes a minute",
+         lambda m: f"Dois trocadores de alto volume: {m[1]} e {m[2]} lançam {m[3]} e {m[4]} golpes significativos por minuto"),
+        (r"Striker vs striker: (.+) and (.+) both do most of their work on the feet",
+         r"Trocador contra trocador: \1 e \2 fazem quase todo o trabalho em pé"),
+        (r"High-volume styles: (\d+) significant strikes thrown per minute between them",
+         r"Estilos de alto volume: juntos, os dois lançam \1 golpes significativos por minuto"),
+        (r"Striker vs grappler: (.+) \(([a-z ]+)\) against (.+) \(([a-z ]+)\)",
+         lambda m: f"Trocador contra especialista no chão: {m[1]} ({_style(m[2], 'pt')}) contra {m[3]} ({_style(m[4], 'pt')})"),
+        (r"Submission threats: ([\d.]+) submission attempts per 15 minutes between them",
+         r"Ameaça de finalização: juntos, os dois somam \1 tentativas de finalização a cada 15 minutos"),
+        (r"Heavier division: the big weight classes finish fights more often",
+         "Categoria pesada: nas categorias mais pesadas as lutas terminam antes do tempo com mais frequência"),
+        (r"Lighter division: fast-paced fights go the distance more often",
+         "Categoria leve: lutas de ritmo alto que vão mais vezes para a decisão"),
+        (r"Main-card slot", "Luta do card principal"),
+        (r"Its share comes mostly from the card's expected bonuses - no standout signal",
+         "A chance vem principalmente dos bônus esperados no card, sem um sinal de destaque"),
+        (r"Both fighters missed weight - neither is eligible for a bonus",
+         "Os dois lutadores não bateram o peso: nenhum pode receber bônus"),
+        (r"(.+) missed weight - not eligible for a bonus", r"\1 não bateu o peso: não pode receber bônus"),
+    ],
+}
+
+
+def bonus_reason(s: str | None, lang: str) -> str | None:
+    """An English BonusCast reason line in the page language, or None when it matches no known template."""
+    s = (s or "").strip()
+    for pat, rep in _BONUS_REASON[lang]:
+        m = re.fullmatch(pat, s)
+        if m:
+            return _numbers(rep(m) if callable(rep) else m.expand(rep), lang)
+    return None
+
+
+def _fight_label(fight: str, lang: str) -> str:
+    parts = fight.split(" vs. ")
+    return vs(parts[0], parts[1], lang) if len(parts) == 2 else fight
+
+
+def bonus_section_html(bp: dict | None, lang: str) -> str:
+    """Event page: the fights most likely to earn Fight / Performance of the Night (the English page's "Bonus picks")."""
+    if not bp or not bp.get("bouts"):
+        return ""
+    fo, po = AWARD[lang]
+    ex = bp.get("expected") or {}
+    nf, np_ = max(1, round(ex.get("fotn") or 1)), max(1, round(ex.get("potn") or 2))
+    model = (bp.get("model") or {}).get("label") or "BonusCast"
+
+    def line(x: dict, potn: bool) -> str:
+        s = f"{_fight_label(x['fight'], lang)} - {pct(x['p'], lang)}"
+        if potn and x.get("lean"):
+            s += f", sobre todo para {x['lean']}" if lang == "es" else f", principalmente para {x['lean']}"
+        r = bonus_reason(x.get("reason"), lang)
+        return tidy(s + (f": {r}" if r else ""))
+
+    if lang == "es":
+        h2 = "Bonos de la noche"
+        intro = (f"{model} estima la probabilidad de que cada pelea reciba un bono de la noche. Premios esperados en una "
+                 f"cartelera como esta: {nf} de {fo} y {np_} de {po}. {T[lang]['note']}")
+    else:
+        h2 = "Bônus da noite"
+        intro = (f"{model} estima a chance de cada luta receber um bônus da noite. Prêmios esperados num card como este: "
+                 f"{nf} de {fo} e {np_} de {po}. {T[lang]['note']}")
+    return (f"<h2>{e(h2)}</h2><p>{e(intro)}</p>"
+            + f"<h3>{e(fo)}</h3><ul>" + "".join(f"<li>{e(line(x, False))}</li>" for x in bp.get("top_fotn") or []) + "</ul>"
+            + f"<h3>{e(po)}</h3><ul>" + "".join(f"<li>{e(line(x, True))}</li>" for x in bp.get("top_potn") or []) + "</ul>")
+
+
+def bonus_bout_html(bp: dict | None, bout: dict, lang: str) -> str:
+    """Fight page: this fight's Fight / Performance of the Night chances (the English page's "Bonus chances")."""
+    x = seo.find_bonus_bout(bp, bout["fighter1"], bout["fighter2"])
+    if not x:
+        return ""
+    fo, po = AWARD[lang]
+    n = len(bp.get("bouts") or [])
+    model = (bp.get("model") or {}).get("label") or "BonusCast"
+    lean = (x.get("potn_lean") or {}).get("name")
+    if lang == "es":
+        h2 = "Probabilidad de bono"
+        s = (f"{fo}: {pct(x['p_fotn'], lang)} (n.º {x['rank_fotn']} de {n} peleas de la cartelera). {po}: "
+             f"{pct(x['p_potn'], lang)} (n.º {x['rank_potn']} de {n})" + (f", sobre todo para {lean}." if lean else "."))
+    else:
+        h2 = "Chance de bônus"
+        s = (f"{fo}: {pct(x['p_fotn'], lang)} ({x['rank_fotn']}ª de {n} lutas do card). {po}: "
+             f"{pct(x['p_potn'], lang)} ({x['rank_potn']}ª de {n})" + (f", principalmente para {lean}." if lean else "."))
+    reasons = [r for r in (bonus_reason(x.get(k), lang) for k in ("fotn_reason", "potn_reason")) if r]
+    return (f"<h2>{e(h2)}</h2><p>{e(model)} - {e(tidy(s))}</p>"
+            + ("<ul>" + "".join(f"<li>{e(r)}</li>" for r in dict.fromkeys(reasons)) + "</ul>" if reasons else ""))
+
+
 # --------------------------------------------------------------------------- fight pages
 def fight_page(fd: dict, ev: dict, f: dict, lang: str) -> LocalizedPage:
     b, slug = fd["bout"], fd["slug"]
@@ -675,6 +844,7 @@ def fight_page(fd: dict, ev: dict, f: dict, lang: str) -> LocalizedPage:
         body.append(f"<h2>{e(t['why_h2'])}</h2>" + (f"<p>{e(summary)}</p>" if summary else "") + f"<p>{e(why_p)}</p><ul>" + "".join(
             f"<li><strong>{e(factor_label(x, lang))}</strong> ({seo.factor_points(x['impact'], pk['p_win']):+d} pts): "
             f"{e(factor_detail(x.get('detail') or '', (a, c), lang))}</li>" for x in facs) + "</ul>")
+    body.append(bonus_bout_html(ev.get("bonus"), b, lang))
     body.append(faq_html(faq, lang))
     body.append(cta(lang, alts["en"]))
     body.append(f"<p>{links}</p>")
@@ -827,6 +997,7 @@ def event_page(ev: dict, events: list[dict], f: dict, lang: str) -> LocalizedPag
             if s:
                 b = fd["bout"]
                 parts.append(f'<p><a href="{fight_path(lang, fd["slug"])}">{e(vs(b["fighter1"]["name"], b["fighter2"]["name"], lang))}</a>: {e(s)}</p>')
+        parts.append(bonus_section_html(ev.get("bonus"), lang))
     if matchups and not (main and v):
         rows = "".join(f"<tr><td>{m['rank']}</td><td>{e(vs(m['fighter1']['name'], m['fighter2']['name'], lang))}</td>"
                        f"<td>{e(cap(weight(m.get('division'), lang)))}</td><td>{pct(m['probability'], lang, 1)}</td></tr>"

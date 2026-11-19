@@ -185,3 +185,87 @@ def test_past_scorecard():
     assert "acertaron 1 de 2 ganadores (50%)" in es.intro and "Decisión unánime" in es.body and "Fallo" in es.body
     pt = I.past_page(p, {}, "pt")
     assert "aconteceu no sábado, 14 de novembro de 2026" in pt.intro and "Finalização" in pt.body and "Acertou" in pt.body
+
+
+def _bonus_file(out: Path) -> None:
+    """A BonusCast file for the test card (data/bonuses/espn_1.json), with English reason lines as bonuscast writes them."""
+    import json
+    d = out / "data" / "bonuses"
+    d.mkdir(parents=True, exist_ok=True)
+    f1 = {"name": "Charles Oliveira", "fighter_id": "oli"}
+    f2 = {"name": "Diego Lopes", "fighter_id": "lop"}
+    g1, g2 = {"name": "Jiří Procházka", "fighter_id": "pro"}, {"name": "Navajo Stirling", "fighter_id": "sti"}
+    bouts = [{"fighter1": f1, "fighter2": f2, "p_fotn": 0.31, "p_potn": 0.42, "rank_fotn": 1, "rank_potn": 1,
+              "potn_lean": f1, "fotn_reason": "Main event and title fight over five rounds",
+              "potn_reason": "Finishers: UFC wins by KO or submission - Charles Oliveira 20 of 24, Diego Lopes 5 of 7"},
+             {"fighter1": g1, "fighter2": g2, "p_fotn": 0.12, "p_potn": 0.25, "rank_fotn": 2, "rank_potn": 2,
+              "potn_lean": g1, "fotn_reason": "High-output matchup: 12.4 significant strikes landed per minute between them",
+              "potn_reason": "Navajo Stirling missed weight - not eligible for a bonus"}]
+    (d / "espn_1.json").write_text(json.dumps({
+        "model": {"name": "BonusCast", "label": "BonusCast 2.5"}, "expected": {"fotn": 1.1, "potn": 2.2}, "bouts": bouts,
+        "top_fotn": [{"fight": "Charles Oliveira vs. Diego Lopes", "p": 0.31, "reason": bouts[0]["fotn_reason"]},
+                     {"fight": "Jiří Procházka vs. Navajo Stirling", "p": 0.12, "reason": "Some new reason nobody translated"}],
+        "top_potn": [{"fight": "Charles Oliveira vs. Diego Lopes", "p": 0.42, "lean": "Charles Oliveira",
+                      "reason": bouts[0]["potn_reason"]}]}))
+
+
+def test_bonus_sections(tmp_db, tmp_path):
+    out = _site(tmp_path)
+    _bonus_file(out)
+    seo.build(out, [])
+    es_ev, pt_ev = _text(_read(out, GROUPS["event"][1])), _text(_read(out, GROUPS["event"][2]))
+    assert "Bonos de la noche" in es_ev and "Pelea de la Noche" in es_ev and "Actuación de la Noche" in es_ev
+    assert "1 de Pelea de la Noche y 2 de Actuación de la Noche" in es_ev
+    assert "Charles Oliveira vs. Diego Lopes - 31%: Pelea estelar y por el título a cinco rounds" in es_ev
+    assert ("Charles Oliveira vs. Diego Lopes - 42%, sobre todo para Charles Oliveira: Finalizadores: victorias en UFC "
+            "por nocaut o sumisión - Charles Oliveira 20 de 24, Diego Lopes 5 de 7") in es_ev
+    assert "Jiří Procházka vs. Navajo Stirling - 12%" in es_ev and "nobody translated" not in es_ev   # unknown: left out
+    assert "Bônus da noite" in pt_ev and "Luta da Noite" in pt_ev and "Performance da Noite" in pt_ev
+    assert "Luta principal e disputa de cinturão em cinco rounds" in pt_ev
+    assert "não são dicas de apostas" in pt_ev and "no son consejos de apuestas" in es_ev
+    es_f, pt_f = _text(_read(out, f"/es/peleas/jiri-prochazka-vs-navajo-stirling-ufc-335")), \
+        _text(_read(out, f"/pt/lutas/jiri-prochazka-vs-navajo-stirling-ufc-335"))
+    assert "Probabilidad de bono" in es_f and "Pelea de la Noche: 12% (n.º 2 de 2 peleas de la cartelera)" in es_f
+    assert "entre los dos conectan 12,4 golpes significativos por minuto" in es_f
+    assert "Navajo Stirling no dio el peso: no puede recibir un bono" in es_f
+    assert "Chance de bônus" in pt_f and "Performance da Noite: 25% (2ª de 2), principalmente para Jiří Procházka." in pt_f
+    assert "Navajo Stirling não bateu o peso: não pode receber bônus" in pt_f
+    for p in (es_ev, pt_ev, es_f, pt_f):
+        assert not re.search(r"\b(Fight of the Night|Performance of the Night|Bonus|missed weight|significant strikes)\b", p)
+        m = ENGLISH.search(p.replace("MMA Predictor", ""))
+        assert not m, m.group(0)
+
+
+def test_every_bonus_reason_template_is_translated():
+    """Every line bonuscast.reason / _reasons can write has a Spanish and a Portuguese version (so a new or changed
+    English template fails here instead of silently dropping from the localized pages)."""
+    import math
+    import pandas as pd
+    from ufcpredictor import bonuscast as BC
+    nan = math.nan
+    base = {"main_event": 0, "title": 0, "five_rounds": 0, "co_main": 0, "slpm_sum": 12.34, "elo_close": 0.05,
+            "sty_high_pace": 0, "sty_strikers": 0, "sty_pace": nan, "sty_mixed": 0, "sty_sub_threat": nan,
+            "weight_lbs": 265, "bout_order": 1}
+    A = {"name": "Ana Uno", "n_fights": 10, "ko_rate": 0.3, "sub_rate": 0.2, "finished_rate": 0.3, "bonuses": 3,
+         "att_pm": 12.0, "style": "pressure striker"}
+    B = {**A, "name": "Iker Dos", "bonuses": 1, "style": "submission grappler"}
+    deb = {**B, "n_fights": 0}
+    cases = [("slot", {"main_event": 1, "title": 1, "five_rounds": 1}, A, B), ("slot", {"main_event": 1}, A, B),
+             ("slot", {"co_main": 1, "five_rounds": 1}, A, B), ("slot", {"co_main": 1}, A, B),
+             ("slot", {"five_rounds": 1}, A, B), ("finishers", {}, A, B), ("durability", {}, A, B), ("pace", {}, A, B),
+             ("bonus_history", {}, A, B), ("close", {}, A, B), ("experience", {}, A, deb), ("experience", {}, deb, deb),
+             ("style", {"sty_high_pace": 1}, A, B), ("style", {"sty_strikers": 1}, A, B),
+             ("style", {"sty_pace": 25.0}, A, B), ("style", {"sty_mixed": 1}, A, B),
+             ("style", {"sty_sub_threat": 9.9}, A, B), ("division", {}, A, B), ("division", {"weight_lbs": 125}, A, B)]
+    lines = [BC.reason(g, "fotn", pd.Series({**base, **kw}), a, b) for g, kw, a, b in cases]
+    assert all(lines), [c for c, x in zip(cases, lines) if not x]
+    lines += ["Main-card slot", "Its share comes mostly from the card's expected bonuses - no standout signal",
+              "Both fighters missed weight - neither is eligible for a bonus", "Ana Uno missed weight - not eligible for a bonus"]
+    for s in lines:
+        for lang in ("es", "pt"):
+            t = I.bonus_reason(s, lang)
+            assert t, (lang, s)
+            assert not re.search(r"\b(of|and|the|per|between|fights?|rounds? over|makes?|vs)\b", t), (lang, s, t)
+    assert I.bonus_reason("Ana Uno and Iker Dos make the UFC debut", "es") == "Ana Uno e Iker Dos debutan en UFC"
+    assert I.bonus_reason("High-output matchup: 12.3 significant strikes landed per minute between them", "pt") == \
+        "Confronto de alto volume: juntos, os dois acertam 12,3 golpes significativos por minuto"
