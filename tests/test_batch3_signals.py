@@ -191,6 +191,10 @@ def test_parse_contract_notes_keeps_ufc_sentences_only():
     assert notes["free_agent"]["event_date"] == "2023-08-01"
     assert "Bellator" not in " ".join(n["sentence"] for n in notes.values())
     assert CS.sentence_date("In late 2019 he left.") == "2019-01-01"
+    assert CS.classify("It was reported that Basharat completed his fight contract and was not re-signed by the UFC.") == "last_fight"
+    assert CS.classify("The fight was the last bout of his contract, and he decided to re-sign with the UFC.") == "resigned"
+    assert CS.classify("Jones had fought out his contract and elected not to re-sign with the organization.") == "last_fight"
+    assert CS.classify("He won the fight by knockout.") is None
     assert CS.sentence_date("no date here") is None
 
 
@@ -222,7 +226,7 @@ class FakeHistory:
     """Revision history where the target sentence appears from revision index 5 on."""
 
     def __init__(self, n=13, first=5):
-        self.revs = [(f"2023-01-{i + 1:02d}T00:00:00Z", 100 + i) for i in range(n)]
+        self.revs = [(f"2024-01-{i + 1:02d}T00:00:00Z", 100 + i) for i in range(n)]
         self.first = first
         self.reads = 0
 
@@ -235,13 +239,53 @@ class FakeHistory:
         text = ARTICLE if i >= self.first else ARTICLE.replace("The bout was the last fight of his contract.", "")
         return {"revid": revid, "wikitext": text}
 
+    def revisions_by_ids(self, revids, batch=20):
+        self.requests = getattr(self, "requests", 0) + -(-len(revids) // batch)
+        return {r: self.revision_by_id(r) for r in revids}
+
 
 def test_first_revision_with_binary_search():
     import time
 
-    h = FakeHistory()
     target = next(n for n in CS.parse_contract_notes(ARTICLE) if n["kind"] == "last_fight")
-    hit = CS.first_revision_with(h, "Jo Doe", target, time.monotonic() + 60)
-    assert hit == ("2023-01-06T00:00:00Z", 105) and h.reads <= 5
+    for n, first in ((13, 5), (13, 0), (13, 12), (900, 437), (900, 899)):
+        h = FakeHistory(n=n, first=first)
+        h.revs = [(f"2024-01-01T{i // 60:02d}:{i % 60:02d}:00Z", 100 + i) for i in range(n)]
+        hit = CS.first_revision_with(h, "Jo Doe", target, time.monotonic() + 60)
+        assert hit == h.revs[first]
+        assert h.requests <= 4                                   # 20-ary search: ~log20(n) + 1 requests
     h2 = FakeHistory(first=99)
     assert CS.first_revision_with(h2, "Jo Doe", target, time.monotonic() + 60) is None
+
+
+def test_pipeline_wires_the_new_steps_with_budgets():
+    from ufcpredictor.ingest import pipeline as P
+
+    for name in ("venues", "contract_status"):
+        assert name in P.STEP_ORDER and name in P.STEPS and P.STEP_SOURCE[name] == "wikipedia"
+        assert P.STEP_ORDER.index(name) < P.STEP_ORDER.index("finalize")
+    for name in ("youtube_views", "hidden_benchmark"):          # the existing log-only steps stay
+        assert name in P.STEP_ORDER
+
+
+def test_contract_update_scans_then_dates_within_budget(tmp_db):
+    from datetime import date
+
+    with db.session() as conn:
+        conn.execute("INSERT INTO events(event_id, name, date, event_type, status) "
+                     "VALUES ('e1', 'UFC 1', ?, 'numbered', 'completed')", (date.today().isoformat(),))
+        conn.execute("INSERT INTO bouts(bout_id, event_id, bout_order, fighter1_id, fighter2_id, fighter1_name, "
+                     "fighter2_name) VALUES ('b1', 'e1', 0, 'jd', 'ar', 'Jo Doe', 'Al Roe')")
+        conn.execute("INSERT INTO wiki_titles(fighter_id, wiki_title) VALUES ('jd', 'Jo Doe')")
+
+    class Client(FakeHistory):
+        def _api(self, params, cache_ttl=None):
+            return {"query": {"pages": [{"title": "Jo Doe", "revisions": [
+                {"revid": 112, "slots": {"main": {"content": ARTICLE}}}]}]}}
+
+    res = CS.update(client=Client(), max_minutes=1.0)
+    assert res["scanned"] == 1 and res["found"] == 3 and res["dated"] == 3 and res["coverage"]["dated"] == 3
+    rows = {r["kind"]: r for r in db.query("SELECT kind, visible_from FROM contract_notes")}
+    assert rows["last_fight"]["visible_from"] == "2024-01-06T00:00:00Z"
+    again = CS.update(client=Client(), max_minutes=1.0)
+    assert again["scanned"] == 0 and again["dated"] == 0

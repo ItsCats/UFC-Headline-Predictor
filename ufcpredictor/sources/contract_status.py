@@ -11,16 +11,16 @@ Point in time
 A sentence may only be used from the moment it was on Wikipedia, never from today's text. The collector therefore
 works in two stages, both within a per-run budget (``update(max_minutes=...)``) and resumable:
 
-1. **scan**: the current article of every fighter with a UFC bout in the last 3 years (20 articles per request) -
-   finds the candidate sentences. Today's text is used only to know *which* sentences to date, never as a feature.
-2. **date**: for every sentence found, the first revision that contains it, by binary search over the article's
-   revision history (one revision-list request per 500 revisions + about log2(n) single-revision reads, all cached
-   forever). ``visible_from`` is that revision's timestamp; the feature uses a sentence only when
+1. **scan**: the current article of every fighter with a UFC bout since 2014 (20 articles per request; re-read
+   monthly for fighters with a bout in the last 3 years) - finds the candidate sentences. Today's text is used only to know *which* sentences to date, never as a feature.
+2. **date**: for every sentence found, the first revision that contains it, by a 20-ary search over the article's
+   revision history (one revision-list request per 500 revisions, then one request per 20 revisions read: about
+   three requests per sentence; revisions are cached forever). ``visible_from`` is that revision's timestamp; the feature uses a sentence only when
    ``visible_from`` < cutoff. A sentence present at some cutoff but deleted from today's article is missed (a lost
-   signal, not a leak); a sentence added, removed and re-added is dated by the binary search's boundary revision,
+   signal, not a leak); a sentence added, removed and re-added is dated by the search's boundary revision,
    which really contained it.
 
-Cost: the first scan of ~1,400 articles is ~70 requests; dating is ~12 requests per sentence. With the Wikimedia
+Cost: the first scan of ~2,000 articles is ~100 requests; dating is ~3 requests per sentence. With the Wikimedia
 access token (~5,000 requests per hour) a full backfill takes one or two daily runs of the 10-minute budget; without
 it (about one request per minute from a shared IP after a burst) it is not feasible in one run, so the step stops at
 its budget and resumes the next day. Wikipedia text is CC BY-SA 4.0; only the matched sentences (for review) and their
@@ -42,9 +42,10 @@ from . import wiki_parsers as W
 
 log = get_logger("sources.contract_status")
 
-PARSER_VERSION = "1"
-ACTIVE_DAYS = 3 * 365           # scan fighters with a UFC bout this recent
-RESCAN_DAYS = 30                # today's article is re-read after this many days
+PARSER_VERSION = "2"     # 2: "not re-signed" = contract ended; a re-signing beats a "last fight" in one sentence
+SCAN_SINCE = "2014-01-01"       # scan every fighter with a UFC bout since then (the backtest era) once
+ACTIVE_DAYS = 3 * 365           # ... and re-read the articles of fighters with a bout this recent
+RESCAN_DAYS = 30                # ... after this many days
 SCAN_BATCH = 20
 KINDS = ("last_fight", "resigned", "free_agent")
 
@@ -62,7 +63,7 @@ _PATTERNS = {
         r"\bfought\s+out\s+(his|her)\s+([\w-]+\s+){0,2}(contract|deal)\b|"
         r"\b(contract|deal)\s+(with\s+the\s+UFC\s+)?(had\s+)?(expired|ran\s+out|came\s+to\s+an\s+end)\b", re.I),
     "resigned": re.compile(
-        r"\bre-signed\b|\bresigned\s+with\b|"
+        r"\bre-sign(?:ed|s|ing)?\b|\bresigned\s+with\b|"
         r"\b(signed|inked|agreed(\s+to|\s+on)?)\s+(a\s+|an\s+)?(new|fresh)\s+([\w-]+\s+){0,4}(contract|deal|agreement)\b|"
         r"\bcontract\s+extension\b|\bextended\s+(his|her)\s+([\w-]+\s+){0,2}(contract|deal)\b|"
         r"\bsigned\s+an?\s+([\w-]+\s+){0,3}extension\b", re.I),
@@ -133,12 +134,28 @@ def parse_contract_notes(wikitext: str) -> list[dict[str, Any]]:
                 continue
             if not (ufc_section or _UFC.search(s)):
                 continue
-            for kind, rx in _PATTERNS.items():
-                if rx.search(s):
-                    k = sentence_key(s)
-                    out.setdefault(k, {"kind": kind, "event_date": sentence_date(s), "sentence": s[:400], "key": k})
-                    break
+            kind = classify(s)
+            if kind:
+                k = sentence_key(s)
+                out.setdefault(k, {"kind": kind, "event_date": sentence_date(s), "sentence": s[:400], "key": k})
     return list(out.values())
+
+
+_NOT_RESIGNED = re.compile(r"\b(not|never|n't)\s+(been\s+)?(re-?signed|renewed)\b|\bnot\s+to\s+re-?sign\b|"
+                           r"\b(declined|refused)\s+to\s+re-?sign\b|\bwas\s+not\s+renewed\b|\bparted\s+ways\b", re.I)
+
+
+def classify(s: str) -> str | None:
+    """Kind of a contract sentence: a contract that ended without a new one ("fought out his contract and was not
+    re-signed") is ``last_fight``; a real re-signing wins over a "last fight of his contract" in the same sentence
+    ("... the last bout of his contract, and he re-signed with the UFC")."""
+    hits = {k for k, rx in _PATTERNS.items() if rx.search(s)}
+    if _NOT_RESIGNED.search(s):
+        return "last_fight" if hits or re.search(r"contract|deal", s, re.I) else None
+    for k in ("resigned", "free_agent", "last_fight"):
+        if k in hits:
+            return k
+    return None
 
 
 def _contains(notes: list[dict[str, Any]], target: dict[str, Any]) -> bool:
@@ -167,34 +184,54 @@ class _Budget(Exception):
     pass
 
 
+PROBES = 20          # revisions read per request in the search (the API returns up to 50 revisions' text at once)
+
+
 def first_revision_with(client, title: str, target: dict[str, Any], deadline: float,
-                        not_before: str | None = None) -> tuple[str, int] | None:
-    """(timestamp, revid) of the first revision of ``title`` whose notes contain ``target`` (binary search over the
-    revision history from ``not_before``), or None when no listed revision contains it."""
+                        not_before: str | None = None, index: list[tuple[str, int]] | None = None,
+                        probes: int = PROBES) -> tuple[str, int] | None:
+    """(timestamp, revid) of the first revision of ``title`` whose notes contain ``target``, or None when the newest
+    listed revision does not contain it. A ``probes``-ary search over the revision history from ``not_before``: each
+    request reads ``probes`` evenly spaced revisions and narrows the range by that factor, so ~400 revisions cost
+    two requests (plus the revision list, which ``index`` can supply)."""
     if time.monotonic() > deadline:
         raise _Budget()
-    idx = client.revision_index(title, start_iso=not_before)
+    idx = index if index is not None else client.revision_index(title, start_iso=not_before)
     if not idx:
         return None
-    cache: dict[int, bool] = {}
+    seen: dict[int, bool] = {}
 
-    def has(i: int) -> bool:
-        if i not in cache:
-            if time.monotonic() > deadline:
-                raise _Budget()
-            rev = client.revision_by_id(idx[i][1])
-            cache[i] = _contains(parse_contract_notes(rev.get("wikitext") or ""), target)
-        return cache[i]
+    def read(positions: list[int]) -> None:
+        need = [p for p in dict.fromkeys(positions) if p not in seen]
+        if not need:
+            return
+        if time.monotonic() > deadline:
+            raise _Budget()
+        if hasattr(client, "revisions_by_ids"):
+            revs = client.revisions_by_ids([idx[p][1] for p in need], batch=probes)
+        else:
+            revs = {idx[p][1]: client.revision_by_id(idx[p][1]) for p in need}
+        for p in need:
+            r = revs.get(idx[p][1])
+            seen[p] = bool(r) and _contains(parse_contract_notes(r.get("wikitext") or ""), target)
 
-    lo, hi = 0, len(idx) - 1
-    if not has(hi):
+    lo, hi = 0, len(idx) - 1          # invariant: idx[hi] contains the sentence; everything before lo does not
+    read([hi])
+    if not seen[hi]:
         return None
     while lo < hi:
-        mid = (lo + hi) // 2
-        if has(mid):
-            hi = mid
+        n = hi - lo
+        if n < probes:
+            pos = list(range(lo, hi))
         else:
-            lo = mid + 1
+            pos = sorted({lo + (n * k) // probes for k in range(probes)})
+        read(pos)
+        first = next((p for p in pos if seen[p]), None)
+        if first is None:
+            lo = pos[-1] + 1
+        else:
+            prev = [p for p in pos if p < first]
+            hi, lo = first, (prev[-1] + 1 if prev else lo)
     return idx[lo]
 
 
@@ -207,12 +244,15 @@ def update(client=None, progress: Callable[[float, str], None] | None = None, ma
     db.init_db()
     client = client or WikipediaClient()
     deadline = time.monotonic() + max_minutes * 60
-    since = (date.today() - timedelta(days=ACTIVE_DAYS)).isoformat()
-    fighters = _active_fighters(since)
+    fighters = _active_fighters(SCAN_SINCE)
+    active = {r["fighter_id"] for r in _active_fighters((date.today() - timedelta(days=ACTIVE_DAYS)).isoformat())}
     state = {r["fighter_id"]: r for r in db.query("SELECT * FROM contract_state")}
     stale = (date.today() - timedelta(days=RESCAN_DAYS)).isoformat()
     todo = [r for r in fighters if full or r["fighter_id"] not in state
-            or state[r["fighter_id"]]["parser_version"] != PARSER_VERSION or (state[r["fighter_id"]]["checked_at"] or "") < stale]
+            or state[r["fighter_id"]]["parser_version"] != PARSER_VERSION
+            or (r["fighter_id"] in active and (state[r["fighter_id"]]["checked_at"] or "") < stale)]
+    # never-read articles first, then the re-reads (fixed order: resumable across runs)
+    todo.sort(key=lambda r: (r["fighter_id"] in state, r["fighter_id"]))
     # stage 1: scan
     scanned = found = 0
     stopped = False
@@ -258,13 +298,19 @@ def update(client=None, progress: Callable[[float, str], None] | None = None, ma
         und = db.query("""SELECT n.fighter_id, n.kind, n.event_date, n.sentence_key, n.sentence, s.wiki_title
                           FROM contract_notes n JOIN contract_state s ON s.fighter_id = n.fighter_id
                           WHERE n.visible_from IS NULL ORDER BY COALESCE(n.event_date, '9999'), n.fighter_id""")
+        indexes: dict[tuple, list] = {}
         for j, n in enumerate(und):
             target = {"kind": n["kind"], "event_date": n["event_date"], "key": n["sentence_key"]}
             nb = None
             if n["event_date"]:
                 nb = (date.fromisoformat(n["event_date"]) - timedelta(days=31)).isoformat()
             try:
-                hit = first_revision_with(client, n["wiki_title"], target, deadline, not_before=nb)
+                key = (n["wiki_title"], nb)
+                if key not in indexes:
+                    if time.monotonic() > deadline:
+                        raise _Budget()
+                    indexes[key] = client.revision_index(n["wiki_title"], start_iso=nb)
+                hit = first_revision_with(client, n["wiki_title"], target, deadline, not_before=nb, index=indexes[key])
             except _Budget:
                 stopped = True
                 break
@@ -292,7 +338,7 @@ def update(client=None, progress: Callable[[float, str], None] | None = None, ma
     progress(1.0, note)
     S.ensure_registered(INFO)
     return {"scanned": scanned, "found": found, "dated": dated, "undatable": missing, "stopped_early": stopped,
-            "to_scan": len(todo), **cov}
+            "to_scan": len(todo), "coverage": cov}
 
 
 def coverage() -> dict[str, int]:

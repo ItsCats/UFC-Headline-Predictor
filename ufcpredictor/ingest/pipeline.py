@@ -32,7 +32,8 @@ STAT_FIELDS = ("kd", "sig_landed", "sig_attempted", "total_landed", "total_attem
                "sub_att", "rev", "ctrl_sec", "head_landed", "body_landed", "leg_landed", "distance_landed",
                "clinch_landed", "ground_landed")
 STEP_ORDER = ["ufcstats_mirror", "espn", "wikipedia_events", "roster", "wikipedia_rankings", "official_rankings",
-              "wikipedia_pageviews", "wikidata", "wikipedia_pageviews_intl", "pre_ufc_records", "espn_careers", "sherdog",
+              "wikipedia_pageviews", "wikidata", "wikipedia_pageviews_intl", "pre_ufc_records", "venues",
+              "contract_status", "espn_careers", "sherdog",
               "ufcstats_direct", "espn_odds", "youtube_views", "hidden_benchmark", "finalize"]
 
 
@@ -1086,7 +1087,16 @@ def step_wikidata(progress: Progress = _noop, full: bool = False) -> dict[str, A
 
     from ..sources import wikidata
 
-    return wikidata.update_profiles(progress=progress, full=full, max_minutes=1.0 if os.environ.get("UFCP_QUICK") else 10.0)
+    quick = bool(os.environ.get("UFCP_QUICK"))
+    out = wikidata.update_profiles(progress=lambda p, m: progress(0.8 * p, m), full=full, max_minutes=1.0 if quick else 10.0)
+    try:   # dated social-media follower counts (P8687): items never read for them (~35 requests once, then none -
+        # the 90-day profile re-check above stores them from the same request)
+        out["followers"] = wikidata.update_followers(progress=lambda p, m: progress(0.8 + 0.2 * p, m),
+                                                     max_minutes=0.5 if quick else 3.0)
+    except UFCPError as exc:
+        log.warning("wikidata follower counts failed: %s", exc)
+        out["followers"] = {"error": str(exc)}
+    return out
 
 
 def step_wikipedia_pageviews_intl(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
@@ -1262,6 +1272,26 @@ def step_pre_ufc_records(progress: Progress = _noop, full: bool = False) -> dict
     return pre_ufc.update(progress=progress, max_minutes=60.0 if full or have < 1000 else 20.0)
 
 
+def step_venues(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
+    """Venue of every event (from the event articles already downloaded: no request) and the capacity of new venues
+    (20 venue articles per request; ~15 requests the first time, then only new venues). 3-minute budget."""
+    import os
+
+    from ..sources import venues
+
+    return venues.update(progress=progress, max_minutes=0.5 if os.environ.get("UFCP_QUICK") else 3.0)
+
+
+def step_contract_status(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
+    """UFC contract-status sentences of the fighters' Wikipedia articles, dated by the first revision containing them
+    (sources/contract_status.py). 8-minute budget per run; resumes where it stopped (first backfill: a few runs)."""
+    import os
+
+    from ..sources import contract_status
+
+    return contract_status.update(progress=progress, max_minutes=0.5 if os.environ.get("UFCP_QUICK") else 8.0)
+
+
 def step_espn_careers(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
     """ESPN: missing height / reach / stance / date of birth, and pre-UFC fight logs (seeded, then new fighters)."""
     from ..sources import espn_careers
@@ -1313,6 +1343,8 @@ STEPS: dict[str, Callable[..., dict]] = {
     "wikidata": step_wikidata,
     "wikipedia_pageviews_intl": step_wikipedia_pageviews_intl,
     "pre_ufc_records": step_pre_ufc_records,
+    "venues": step_venues,
+    "contract_status": step_contract_status,
     "espn_careers": step_espn_careers,
     "sherdog": step_sherdog,
     "ufcstats_direct": step_ufcstats_direct,
@@ -1323,7 +1355,8 @@ STEPS: dict[str, Callable[..., dict]] = {
 }
 STEP_SOURCE = {"ufcstats_mirror": "ufcstats_mirror", "espn": "espn", "wikipedia_events": "wikipedia", "roster": "wikipedia",
                "wikipedia_rankings": "wikipedia", "official_rankings": None, "wikipedia_pageviews": "wikimedia_pageviews",
-               "wikidata": "wikidata", "wikipedia_pageviews_intl": "wikimedia_pageviews_intl", "pre_ufc_records": "wikipedia", "espn_careers": "espn",
+               "wikidata": "wikidata", "wikipedia_pageviews_intl": "wikimedia_pageviews_intl", "pre_ufc_records": "wikipedia", "venues": "wikipedia",
+               "contract_status": "wikipedia", "espn_careers": "espn",
                "sherdog": "sherdog", "ufcstats_direct": "ufcstats_direct", "espn_odds": "espn", "youtube_views": None,
                "hidden_benchmark": None, "finalize": None}
 
