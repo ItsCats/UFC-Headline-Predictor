@@ -131,6 +131,16 @@ FEATURE_LABELS = {
     "nf_mutual_unresolved": "Booked against each other for a Fight Night that cannot be identified yet",
     "nf_this_rule_top": "Best-ranked bout listed for this event",
     "nf_listed_this": "Next fight listed: this event", "nf_listed_other": "Next fight listed: another event",
+    # multi-language pageviews, Wikidata regional ties, booking notes (candidates for CardCast 6.0)
+    "pv_all_3m_max": "Popularity, all languages (higher)", "pv_all_3m_min": "Popularity, all languages (lower)",
+    "pv_intl_3m_max": "Popularity outside English Wikipedia (higher)", "pv_intl_3m_min": "Popularity outside English Wikipedia (lower)",
+    "pv_local_3m_max": "Popularity in the host country's language (higher)",
+    "pv_local_3m_min": "Popularity in the host country's language (lower)",
+    "wd_host_tie_count": "Fighters born / living in the host country", "affinity_tie_count": "Fighters with a regional tie to the host",
+    "affinity_x_nonus": "Regional ties at an event outside the US",
+    "pair_cancelled": "Booked against each other before, bout fell through", "pair_cancelled_main": "That bout was a main event",
+    "pair_cancel_days": "Days since the cancelled booking", "won_eliminator_count": "Fighters coming off a title-eliminator win",
+    "eliminator_x_title": "Title fight with a title-eliminator winner",
 }
 
 

@@ -127,7 +127,12 @@ def fingerprint(cfg: ModelConfig) -> str:
 # Matchup features that are built (and kept in the store) but not given to the models: measured in the
 # 2026-11-09 backtest, the roster-history counts (no longer listed / recent injury or withdrawal notes) did not help
 # - the conditional-logit ablation scored better without them. Roster status is still used live as a hard rule.
-EXCLUDED_PAIR_FEATURES = ("roster_off_count", "recent_setback_count")
+# CardCast 6.0 (f11, 2026-11-18): the regional-tie and cancelled-pairing columns are used; the title-eliminator columns
+# did not help in the ablation (docs/METHODOLOGY.md "Wikidata, multi-language pageviews and booking notes"), and the
+# all-language pageview columns stay out until a backtest with full pageview coverage has tested them.
+EXCLUDED_PAIR_FEATURES = ("roster_off_count", "recent_setback_count",
+                          "pv_all_3m_max", "pv_all_3m_min", "pv_intl_3m_max", "pv_intl_3m_min", "pv_local_3m_max",
+                          "pv_local_3m_min", "won_eliminator_count", "eliminator_x_title")
 
 
 class ProblemStore:
