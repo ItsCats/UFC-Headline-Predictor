@@ -61,6 +61,8 @@ def export_model(bundle: dict | None = None) -> dict[str, Any] | None:
     m: F.FightPickModel = bundle["model"]
     if set(m.cols) & set(F.MARKET_COLS):
         raise ValueError("the simulator needs the stats-only fight-pick model (no betting-market columns)")
+    if set(m.cols) & F.group_columns(("style", "cards", "fm", "fm_all", "age2")):
+        raise ValueError("the simulator's fighter snapshots do not carry the v8 test columns the model reads")
     forests = []
     for est in m.outcomes:
         dump = est.booster_.dump_model()
@@ -90,7 +92,7 @@ def export_model(bundle: dict | None = None) -> dict[str, Any] | None:
     return {
         "version": MODEL_VERSION, "trained_at": bundle.get("trained_at"), "n_bouts": bundle.get("n_bouts"),
         "feature_signature": bundle.get("feature_signature"),
-        "side_cols": list(F.SIDE_COLS), "cols": list(m.cols), "num_class": 6, "forests": forests,
+        "side_cols": list(F.SIM_SIDE_COLS), "cols": list(m.cols), "num_class": 6, "forests": forests,
         "lr": lr, "lr_weight": float(m.lr_weight if m.lr is not None else 0.0),
         "imputer": None if imp is None else {
             "by_division": list(F.IMPUTE_MEDIAN_BY_DIVISION), "median_cols": list(F.IMPUTE_MEDIAN),
@@ -139,7 +141,7 @@ def fighter_snapshots(ctx=None) -> dict[str, dict[str, Any]]:
         # which the browser model does not implement, is exactly zero)
         for c in F.FIGHT_WEEK_SIDE:
             A[c] = 0.0
-        A = A.reindex(columns=F.SIDE_COLS)
+        A = A.reindex(columns=F.SIM_SIDE_COLS)
         vals = A.to_numpy(dtype=float)
         for i, f in enumerate(ids):
             s = st.loc[f]
@@ -205,7 +207,7 @@ def simulate(fighter_a: dict, snap_a: dict, fighter_b: dict, snap_b: dict, divis
 
     bundle = F.load()
     m = bundle["model"]          # stats only (no betting line for a simulated fight)
-    mj = {"side_cols": list(F.SIDE_COLS), "div_weight": dict(F.DIV_WEIGHT)}
+    mj = {"side_cols": list(F.SIM_SIDE_COLS), "div_weight": dict(F.DIV_WEIGHT)}
     A = pd.DataFrame([side_for_bout(mj, fighter_a, snap_a, division, venue)])
     B = pd.DataFrame([side_for_bout(mj, fighter_b, snap_b, division, venue)])
     X = F.pair_matrix(A, B, [bout_context(mj, division, rounds, title, venue)])

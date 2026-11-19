@@ -109,6 +109,10 @@ FM_MAX_UFC_FIGHTS = 3
 AGE2_SIDE = ["age_x_wt", "age_over30", "age_over34", "ufc_min", "age_wear", "age_layoff", "age_chin"]
 SIDE_COLS = (BASE_SIDE + EXTRA_SIDE + STATS2 + REPL_SIDE + FIGHT_WEEK_SIDE + PACE_SIDE + HOME_CROWD_SIDE + STYLE_SIDE
              + CARD_SIDE + FM_SIDE + FM_ALL_SIDE + AGE2_SIDE)
+V8_SIDE = STYLE_SIDE + CARD_SIDE + FM_SIDE + FM_ALL_SIDE + AGE2_SIDE
+# the side columns the Fight Simulator's fighter snapshots carry: the v8 test columns stay out (the stats-only model
+# does not read them, and the snapshots would only grow)
+SIM_SIDE_COLS = [c for c in SIDE_COLS if c not in V8_SIDE]
 # the betting market (ufcpredictor/sources/espn_odds.py): the no-vig pre-fight probability that corner A wins, its
 # log-odds (what the market blend uses) and whether a line exists. NaN / 0 without a line (ESPN has lines from 2019).
 MARKET_COLS = ["market_p_a", "market_logit_a", "has_market"]
@@ -142,6 +146,7 @@ GROUPS: dict[str, list[str]] = {
     "style": STYLE_SIDE + ["sty_td_edge", "sty_ctrl_edge", "sty_grap_vs_strk"] + _styles.STYLE_CONTEXT,
     "cards": CARD_SIDE,
     "fm": FM_SIDE,
+    "fm_rank": ["fm_lrank", "fm_nr"],         # the rank alone (what the upcoming cards show)
     "fm_all": FM_ALL_SIDE,
     "age2": AGE2_SIDE,
 }
@@ -159,7 +164,8 @@ GROUPS: dict[str, list[str]] = {
 # to +0.0013); none adopted. props (total-rounds / method / opening lines) never feed the trees or the regression,
 # only the with-market variant's method pool (PROPS_METHOD).
 EXCLUDED_GROUPS: tuple[str, ...] = ("venue", "adjusted", "glicko", "replacement", "fight_week", "market", "cage",
-                                    "pace", "home_crowd", "props", "style", "cards", "fm", "fm_all", "age2")
+                                    "pace", "home_crowd", "props", "style", "cards", "fm", "fm_rank", "fm_all",
+                                    "age2")
 PRE_UFC_MAX_UFC_FIGHTS = 4      # pre-UFC record used for a fighter's first 3 UFC fights
 
 
@@ -962,6 +968,8 @@ def pair_matrix(A: pd.DataFrame, B: pd.DataFrame, ctx_rows: list[dict], market=N
 
     ``market``: the betting market's P(A wins) per bout (NaN = no line); None = no lines at all. ``props``: the
     PROP_COLS columns (``prop_columns``); None = no props."""
+    if any(c not in A.columns for c in SIDE_COLS) or any(c not in B.columns for c in SIDE_COLS):
+        A, B = A.reindex(columns=SIDE_COLS), B.reindex(columns=SIDE_COLS)     # e.g. simulator snapshots
     out = {}
     for c in SIDE_COLS:
         a, b = A[c].to_numpy(dtype=float), B[c].to_numpy(dtype=float)

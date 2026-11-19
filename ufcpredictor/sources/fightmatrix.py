@@ -55,6 +55,8 @@ UPCOMING_URL = BASE + "/upcoming-events/UFC/"
 MIN_INTERVAL = 3.0              # seconds between requests (a small independent site)
 LIST_TTL = 24 * 3600.0          # the event list and upcoming pages: at most once a day / every 12 h
 UPCOMING_TTL = 12 * 3600.0
+PROFILE_TTL = 3 * 24 * 3600.0   # an early-career fighter's profile (current rating), re-read at most every 3 days
+MAX_PROFILES = 60               # profile reads per run
 MAX_UPCOMING = 6                # upcoming cards read per run
 BACKFILL_FROM = "2005-01-01"    # the fight-pick model's first training year
 STATUS_VERSION = "1"
@@ -65,11 +67,13 @@ ProgressFn = Callable[[float, str], None]
 DIV_ABBR = {"HW": "Heavyweight", "LHW": "Light Heavyweight", "MW": "Middleweight", "WW": "Welterweight",
             "LW": "Lightweight", "FW": "Featherweight", "BW": "Bantamweight", "FLW": "Flyweight", "SW": "Strawweight",
             "SHW": "Super Heavyweight", "WFW": "Women's Featherweight", "WBW": "Women's Bantamweight",
-            "WFLW": "Women's Flyweight", "WSW": "Women's Strawweight", "WAW": "Women's Atomweight"}
+            "WFLW": "Women's Flyweight", "WSW": "Women's Strawweight", "WAW": "Women's Atomweight",
+            "W105": "Women's Atomweight", "W115": "Women's Strawweight", "W125": "Women's Flyweight",
+            "W135": "Women's Bantamweight", "W145": "Women's Featherweight"}
 
 _EVENT_ROW_RE = re.compile(r"<td[^>]*>\s*(\d{4}-\d{2}-\d{2})\s*</td>\s*<td[^>]*>.*?href='(/event/[^']+/(\d+)/)'[^>]*>"
                            r"([^<]+)</a>", re.S)
-_RANK_RE = re.compile(r"\[#(\d+)\s+([A-Za-z+]+)\]")
+_RANK_RE = re.compile(r"\[#(\d+)\s+([A-Za-z0-9+]+)\]")
 _PROFILE_RE = re.compile(r"href=['\"](?:https?://www\.fightmatrix\.com)?/fighter-profile/([^/'\"]+)/(\d+)/?['\"]")
 _UPCOMING_RE = re.compile(r"href=['\"](/upcoming-events/(?!UFC/)[^'\"]+/(\d+)/)['\"]")
 
@@ -149,6 +153,25 @@ def parse_card(text: str) -> list[dict[str, Any]]:
             continue
         seen.add(f["fm_fighter_id"])
         out.append(f)
+    return out
+
+
+def parse_profile_rating(text: str) -> dict[str, float | None]:
+    """The ratings a fighter carries into the next fight: the values *after* the most recent completed fight on the
+    fighter-profile page (its rows are newest first; each row's tooltip lists, per rating system, the fighter's value
+    before and after, then the opponent's). The same numbers the next card page will show as "before"."""
+    out = dict.fromkeys(RATING_KEYS)
+    i = (text or "").find("Complete Professional MMA Fight History")
+    for m in _STAT_RE.finditer(text[i:] if i >= 0 else (text or "")):
+        parts = m.group(1).split("|")
+        if len(parts) < 18 or "<span" not in m.group(1):
+            continue                          # a scheduled bout (no result yet) or another tooltip
+        vals = parts[6:18]                    # (self before, self after, opponent before, opponent after) x 3
+        try:
+            post = [float(re.sub(r"<[^>]+>", "", vals[k])) for k in (1, 5, 9)]
+        except ValueError:
+            continue
+        return dict(zip(RATING_KEYS, post))
     return out
 
 
@@ -297,9 +320,12 @@ def backfill(max_minutes: float = 10.0, http: HttpClient | None = None, since: s
 
 
 def update_upcoming(http: HttpClient | None = None, max_events: int = MAX_UPCOMING) -> dict[str, Any]:
-    """Current ranks of the fighters on the next ``max_events`` UFC cards (each page cached UPCOMING_TTL)."""
+    """Current ranks of the fighters on the next ``max_events`` UFC cards (each page cached UPCOMING_TTL), and the
+    current ratings of those with fewer than FM_MAX_UFC_FIGHTS UFC fights (their profile pages)."""
+    from ..fight_picks import FM_MAX_UFC_FIGHTS as early_max
+
     http = _client(http)
-    out = {"events": 0, "linked": 0}
+    out = {"events": 0, "linked": 0, "profiles": 0}
     try:
         lst = parse_upcoming_list(http.get(UPCOMING_URL, cache_ttl=UPCOMING_TTL).text)
     except UFCPError as exc:
@@ -307,7 +333,8 @@ def update_upcoming(http: HttpClient | None = None, max_events: int = MAX_UPCOMI
         return out
     for ev in lst[:max_events]:
         try:
-            text = http.get(BASE + ev["path"], cache_ttl=UPCOMING_TTL).text
+            path = "/".join(quote(p, safe="%:'.,-()!&+") for p in ev["path"].split("/"))
+            text = http.get(BASE + path, cache_ttl=UPCOMING_TTL).text
         except UFCPError as exc:
             log.warning("FightMatrix upcoming card %s failed: %s", ev["fm_event_id"], exc)
             continue
@@ -316,9 +343,29 @@ def update_upcoming(http: HttpClient | None = None, max_events: int = MAX_UPCOMI
         if event_id is None:
             continue
         rows = link_fighters(parse_card(text), _scheduled_bouts(event_id) or _event_bouts(event_id))
+        # upcoming cards show the rank, not the ratings: read them from the profile of each fighter with a short UFC
+        # record (the only fighters whose FightMatrix values the model reads)
+        for r in rows:
+            if out["profiles"] >= MAX_PROFILES or not r.get("fighter_id") or \
+                    _ufc_fights(r["fighter_id"], day) >= early_max:
+                continue
+            try:
+                prof = http.get(f"{BASE}/fighter-profile/{quote(r['name'])}/{r['fm_fighter_id']}/",
+                                cache_ttl=PROFILE_TTL)
+            except UFCPError as exc:
+                log.info("FightMatrix profile %s failed: %s", r["fm_fighter_id"], exc)
+                continue
+            r.update(parse_profile_rating(prof.text))
+            out["profiles"] += 1
         out["linked"] += _store(ev["fm_event_id"], event_id, day, rows, "upcoming")
         out["events"] += 1
     return out
+
+
+def _ufc_fights(fighter_id: str, before: str) -> int:
+    rows = db.query("SELECT COUNT(*) n FROM bouts b JOIN events e USING(event_id) WHERE e.date < ? AND "
+                    "(b.fighter1_id = ? OR b.fighter2_id = ?)", (before, fighter_id, fighter_id))
+    return int(rows[0]["n"]) if rows else 0
 
 
 def update(progress: ProgressFn | None = None, max_minutes: float = 10.0) -> dict[str, Any]:

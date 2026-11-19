@@ -229,3 +229,17 @@ def test_fightmatrix_parsing_keeps_only_pre_fight_values(tmp_db):
     assert v["fm_elo"][0] == 1500.0 and v["fm_lrank"][0] == pytest.approx(math.log(212))
     assert math.isnan(v["fm_elo"][1]) and math.isnan(v["fm_nr"][1])
     assert math.isnan(v["fm_elo"][2]) and v["fm_elo_all"][2] == 2100.0
+
+
+PROFILE_HTML = """<h2>Complete Professional MMA Fight History</h2><table>
+<tr onmouseover="LoadCustomData('stat','A|B|NR|NR|A|B|||||'); TagToTip('tip_div')"><td>upcoming</td></tr>
+<tr onmouseover="LoadCustomData('stat','A|C|#9 LW|#4 LW|A|C|1600|<span style=color:green>1650</span>|1700|<span style=color:red>1660</span>|1590|<span style=color:green>1640</span>|1690|<span style=color:red>1655</span>|1610|<span style=color:green>1666</span>|1705|<span style=color:red>1670</span>||'); TagToTip('tip_div')"><td>W</td></tr>
+<tr onmouseover="LoadCustomData('stat','A|D|NR|NR|A|D|1500|<span style=color:green>1600</span>|1400|<span style=color:red>1380</span>|1500|<span style=color:green>1590</span>|1400|<span style=color:red>1390</span>|1500|<span style=color:green>1610</span>|1400|<span style=color:red>1370</span>||'); TagToTip('tip_div')"><td>W</td></tr>
+</table>"""
+
+
+def test_fightmatrix_live_rating_is_the_value_after_the_last_fight():
+    # the rating carried into the next fight = the fighter's own value after the newest completed fight
+    assert FM.parse_profile_rating(PROFILE_HTML) == {"elo_pre": 1650.0, "elo_mod_pre": 1640.0, "glicko_pre": 1666.0}
+    assert FM.parse_profile_rating("<html></html>") == dict.fromkeys(FM.RATING_KEYS)
+    assert FM.parse_upcoming_date("<p>Saturday, November 21st 2026</p>") == "2026-11-21"
