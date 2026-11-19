@@ -92,28 +92,28 @@ def parse_event_list(text: str) -> list[dict[str, str]]:
 
 _STAT_RE = re.compile(r"LoadCustomData\('stat','([^']*)'\)")
 RATING_KEYS = ("elo_pre", "elo_mod_pre", "glicko_pre")
+POST_KEYS = ("elo_post", "elo_mod_post", "glicko_post")
 
 
 def _pre_ratings(cell: str) -> dict[str, float | None]:
-    """The three pre-fight ratings of a completed card's fighter cell. The tooltip lists, per rating system (Elo
-    K-170, modified Elo, Glicko-1), the value before the fight and (coloured) the value after it; only the values
-    *before* are kept. Upcoming cards carry other tooltips (profile facts): all None."""
-    out = dict.fromkeys(RATING_KEYS)
+    """The three ratings of a completed card's fighter cell. The tooltip lists, per rating system (Elo K-170,
+    modified Elo, Glicko-1), the value before the fight and (coloured) the value after it. The values *before* are
+    the bout's inputs; the values *after* (``*_post``) are kept only as the rating the fighter carries into a later
+    bout (``current_ratings``), never for the bout itself. Upcoming cards carry other tooltips: all None."""
+    out = dict.fromkeys(RATING_KEYS + POST_KEYS)
     m = list(_STAT_RE.finditer(cell))
-    if not m:
+    if not m or "<span" not in m[-1].group(1):
         return out
-    parts = m[-1].group(1).split("|")
-    if "<span" not in m[-1].group(1):
-        return out
-    vals = []
-    for p in parts[1:]:
-        if p.startswith("<span"):
-            continue                      # post-fight value
+    pre, post = [], []
+    for p in m[-1].group(1).split("|")[1:]:
         try:
-            vals.append(float(p))
+            v = float(re.sub(r"<[^>]+>", "", p))
         except ValueError:
-            pass
-    for k, v in zip(RATING_KEYS, vals[:3]):
+            continue
+        (post if p.startswith("<span") else pre).append(v)
+    for k, v in zip(RATING_KEYS, pre[:3]):
+        out[k] = v
+    for k, v in zip(POST_KEYS, post[:3]):
         out[k] = v
     return out
 
@@ -262,10 +262,12 @@ def _store(fm_event_id: str, event_id: str | None, day: str, rows: list[dict], c
         for r in rows:
             conn.execute("INSERT OR REPLACE INTO fightmatrix_ranks(fm_event_id, fm_fighter_id, event_id, bout_id, "
                          "fighter_id, event_date, name, division, rank, unranked, elo_pre, elo_mod_pre, glicko_pre, "
-                         "capture, fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                         "elo_post, elo_mod_post, glicko_post, capture, fetched_at) "
+                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                          (fm_event_id, r["fm_fighter_id"], event_id, r.get("bout_id"), r.get("fighter_id"), day,
                           r["name"], r.get("division"), r.get("rank"), r.get("unranked", 0), r.get("elo_pre"),
-                          r.get("elo_mod_pre"), r.get("glicko_pre"), capture, now))
+                          r.get("elo_mod_pre"), r.get("glicko_pre"), r.get("elo_post"), r.get("elo_mod_post"),
+                          r.get("glicko_post"), capture, now))
     return sum(1 for r in rows if r.get("fighter_id"))
 
 
@@ -388,17 +390,44 @@ def ranks_by_bout() -> dict[tuple[str, str], dict[str, Any]]:
     return {(r["bout_id"], r["fighter_id"]): r for r in rows}
 
 
-def upcoming_ranks(event_id: str) -> dict[str, dict[str, Any]]:
-    """{fighter_id: row} for an upcoming card (empty when FightMatrix has not listed it). Upcoming pages carry the
-    current rank but not the ratings."""
+def current_ratings(fighter_ids, when: str) -> dict[str, dict[str, Any]]:
+    """{fighter_id: {"elo_pre", "glicko_pre", "rank", "unranked"}} as a fighter stands before ``when``: the ratings
+    *after* the fighter's last FightMatrix-read UFC card dated before ``when`` (the values the next card shows as
+    "before", unless the fighter fought outside the UFC since) and that card's rank. Used for upcoming bouts and the
+    simulator's snapshots; never for a completed bout (training reads that bout's own pre-fight row)."""
+    ids = [f for f in dict.fromkeys(fighter_ids) if f]
+    if not ids:
+        return {}
     try:
-        rows = db.query("SELECT fighter_id, rank, division, unranked, elo_pre, glicko_pre FROM fightmatrix_ranks "
-                        "WHERE event_id=? AND fighter_id IS NOT NULL ORDER BY capture='upcoming' DESC", (event_id,))
+        rows = db.query("SELECT fighter_id, event_date, rank, unranked, elo_post, glicko_post FROM fightmatrix_ranks "
+                        "WHERE capture='event' AND event_date < ? AND fighter_id IN (%s) ORDER BY event_date"
+                        % ",".join("?" * len(ids)), (when, *ids))
     except Exception:
         return {}
     out: dict[str, dict[str, Any]] = {}
+    for r in rows:                       # ascending: the last row wins
+        out[r["fighter_id"]] = {"elo_pre": r["elo_post"], "glicko_pre": r["glicko_post"], "rank": r["rank"],
+                                "unranked": r["unranked"]}
+    return out
+
+
+def upcoming_ranks(event_id: str, fighter_ids=(), when: str | None = None) -> dict[str, dict[str, Any]]:
+    """{fighter_id: row} for an upcoming card: the card's current rank (when FightMatrix lists the card) and the
+    current ratings - from the fighter's profile when it was read (early-career fighters), else ``current_ratings``."""
+    out: dict[str, dict[str, Any]] = {}
+    if when:
+        out.update(current_ratings(fighter_ids, when))
+    try:
+        rows = db.query("SELECT fighter_id, rank, division, unranked, elo_pre, glicko_pre FROM fightmatrix_ranks "
+                        "WHERE event_id=? AND capture='upcoming' AND fighter_id IS NOT NULL", (event_id,))
+    except Exception:
+        rows = []
     for r in rows:
-        out.setdefault(r["fighter_id"], r)
+        cur = dict(out.get(r["fighter_id"], {}))
+        cur.update(rank=r["rank"], unranked=r["unranked"])
+        if r["elo_pre"] is not None:
+            cur.update(elo_pre=r["elo_pre"], glicko_pre=r["glicko_pre"])
+        out[r["fighter_id"]] = cur
     return out
 
 

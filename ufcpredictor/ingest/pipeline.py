@@ -32,7 +32,7 @@ STAT_FIELDS = ("kd", "sig_landed", "sig_attempted", "total_landed", "total_attem
                "sub_att", "rev", "ctrl_sec", "head_landed", "body_landed", "leg_landed", "distance_landed",
                "clinch_landed", "ground_landed")
 STEP_ORDER = ["ufcstats_mirror", "espn", "wikipedia_events", "roster", "wikipedia_rankings", "official_rankings",
-              "wikipedia_pageviews", "pre_ufc_records", "espn_careers", "sherdog", "ufcstats_direct", "espn_odds", "youtube_views",
+              "wikipedia_pageviews", "pre_ufc_records", "espn_careers", "sherdog", "ufcstats_direct", "espn_odds", "fightmatrix", "youtube_views",
               "hidden_benchmark", "finalize"]
 
 
@@ -1254,6 +1254,26 @@ def step_espn_odds(progress: Progress = _noop, full: bool = False) -> dict[str, 
     return espn_odds.update(progress=progress, max_minutes=1.0 if os.environ.get("UFCP_QUICK") else 20.0)
 
 
+def step_fightmatrix(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
+    """FightMatrix: pre-fight ratings and division ranks of every fighter on UFC cards (a hidden fight-pick input,
+    v8). One card page per event, 3 s apart: the first build (about 770 cards since 2005, ~45 min) runs with a
+    45-minute budget until it is complete; afterwards a run reads the new card(s), the upcoming cards and the
+    profiles of their early-career fighters (a few minutes at most)."""
+    import os
+
+    from ..sources import fightmatrix
+
+    try:
+        have = db.query("SELECT COUNT(*) AS n FROM fightmatrix_status")[0]["n"]
+    except Exception:
+        have = 0
+    if os.environ.get("UFCP_QUICK"):
+        budget = 1.0
+    else:
+        budget = 45.0 if full or have < 700 else 10.0
+    return fightmatrix.update(progress=progress, max_minutes=budget)
+
+
 def step_youtube_views(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
     """Log view / like counts of the official UFC channel's latest videos (one feed request; never fails the run)."""
     from ..sources import youtube_feed
@@ -1282,13 +1302,15 @@ STEPS: dict[str, Callable[..., dict]] = {
     "sherdog": step_sherdog,
     "ufcstats_direct": step_ufcstats_direct,
     "espn_odds": step_espn_odds,
+    "fightmatrix": step_fightmatrix,
     "youtube_views": step_youtube_views,
     "hidden_benchmark": step_hidden_benchmark,
     "finalize": step_finalize,
 }
 STEP_SOURCE = {"ufcstats_mirror": "ufcstats_mirror", "espn": "espn", "wikipedia_events": "wikipedia", "roster": "wikipedia",
                "wikipedia_rankings": "wikipedia", "official_rankings": None, "wikipedia_pageviews": "wikimedia_pageviews", "pre_ufc_records": "wikipedia", "espn_careers": "espn",
-               "sherdog": "sherdog", "ufcstats_direct": "ufcstats_direct", "espn_odds": "espn", "youtube_views": None,
+               "sherdog": "sherdog", "ufcstats_direct": "ufcstats_direct", "espn_odds": "espn", "fightmatrix": None,
+               "youtube_views": None,
                "hidden_benchmark": None, "finalize": None}
 
 

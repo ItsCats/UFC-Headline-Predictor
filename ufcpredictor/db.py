@@ -483,6 +483,7 @@ CREATE TABLE IF NOT EXISTS fightmatrix_ranks (    -- FightMatrix pre-fight divis
     rank INTEGER,                      -- NULL = unranked
     unranked INTEGER,                  -- 1 when the card says [NR]
     elo_pre REAL, elo_mod_pre REAL, glicko_pre REAL,   -- FightMatrix's own ratings *before* this fight
+    elo_post REAL, elo_mod_post REAL, glicko_post REAL,  -- ... after it (only ever used for a LATER bout)
     capture TEXT,                      -- event (completed card) | upcoming
     fetched_at TEXT,
     PRIMARY KEY (fm_event_id, fm_fighter_id)

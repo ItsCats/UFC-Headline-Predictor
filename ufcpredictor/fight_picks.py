@@ -2628,13 +2628,12 @@ def _live_v8(ctx) -> tuple["_styles.StyleStats", "_scorecards.CardStats"]:
     return _V8[key]
 
 
-def _upcoming_fm(event_id: str | None) -> dict:
-    if not event_id:
-        return {}
+def _upcoming_fm(event_id: str | None, fighter_ids=(), when: str | None = None) -> dict:
+    """FightMatrix values of an upcoming card's fighters (``fightmatrix.upcoming_ranks``); empty without."""
     try:
         from .sources import fightmatrix
 
-        return fightmatrix.upcoming_ranks(event_id)
+        return fightmatrix.upcoming_ranks(event_id or "", fighter_ids, when)
     except Exception:
         return {}
 
@@ -2753,7 +2752,7 @@ def predict_card(event: dict) -> dict[str, Any]:
     pace = _live_pace(ctx)
     replacement = repl.live(event, card)
     style, cards = _live_v8(ctx)
-    fm_up = _upcoming_fm(event.get("event_id"))
+    fm_up = _upcoming_fm(event.get("event_id"), ids_a + ids_b, when)
     wl = [DIV_WEIGHT.get((w or "").replace("Women's ", ""), math.nan) for w in wcs]
     for frame, ids_ in ((A, ids_a), (B, ids_b)):
         _attach_sequential(frame, ids_, when, ratings, career, pace=pace)

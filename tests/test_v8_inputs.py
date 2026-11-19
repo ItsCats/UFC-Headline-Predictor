@@ -238,6 +238,59 @@ PROFILE_HTML = """<h2>Complete Professional MMA Fight History</h2><table>
 </table>"""
 
 
+def test_fightmatrix_update_reads_cards_and_respects_robots(tmp_db):
+    import httpx
+
+    from ufcpredictor.http import HttpClient, _Robots
+    from ufcpredictor.ingest import pipeline
+
+    make_world(n_events=6)
+    ev = db.query("SELECT e.event_id, e.date FROM events e ORDER BY e.date LIMIT 1")[0]
+    b = db.query("SELECT fighter1_name, fighter2_name FROM bouts WHERE event_id=? LIMIT 1", (ev["event_id"],))[0]
+    card = CARD_HTML.replace("John O'Doe", b["fighter1_name"]).replace("Max Poe", b["fighter2_name"])
+    listing = (f"<tr><td class='tdRank'>{ev['date']}</td><td class='tdRank'><a class='redLink' "
+               f"href='/event/Card/9001/'>UFC Test</a></td></tr>")
+    seen: list[str] = []
+
+    def handler(robots):
+        def h(request: httpx.Request) -> httpx.Response:
+            seen.append(request.url.path)
+            if request.url.path == "/robots.txt":
+                return httpx.Response(200, text=robots)
+            if request.url.path.startswith("/past-events-search"):
+                return httpx.Response(200, text=listing)
+            if request.url.path == "/event/Card/9001/":
+                return httpx.Response(200, text=card)
+            return httpx.Response(404)
+        return h
+
+    _Robots.clear()
+    http = HttpClient("fightmatrix", min_interval=0.0, max_retries=0,
+                      transport=httpx.MockTransport(handler("User-agent: *\nDisallow:\n")))
+    out = FM.backfill(http=http, since="2000-01-01")
+    assert out["events"] == 1 and out["linked"] == 2
+    rows = db.query("SELECT fighter_id, bout_id, rank, elo_pre, elo_post FROM fightmatrix_ranks ORDER BY rank IS NULL, rank")
+    assert rows[0]["rank"] == 212 and rows[0]["elo_pre"] == 1500.0 and rows[0]["elo_post"] == 1560.0
+    assert all(r["bout_id"] for r in rows)
+    # the next bout of that fighter carries the value after this card, never this card's pre-fight value
+    cur = FM.current_ratings([rows[0]["fighter_id"]], "2100-01-01")
+    assert cur[rows[0]["fighter_id"]]["elo_pre"] == 1560.0
+    assert FM.current_ratings([rows[0]["fighter_id"]], ev["date"]) == {}          # nothing before the card itself
+    assert FM.backfill(http=http, since="2000-01-01")["events"] == 0             # resumable: done cards are skipped
+    # robots.txt disallowing the site: nothing is fetched beyond robots.txt
+    with db.session() as conn:
+        conn.execute("DELETE FROM fightmatrix_status")
+    _Robots.clear()
+    seen.clear()
+    blocked = HttpClient("fightmatrix", min_interval=0.0, max_retries=0, cache_path=tmp_db / "empty_cache.sqlite3",
+                         transport=httpx.MockTransport(handler("User-agent: *\nDisallow: /\n")))
+    assert FM.backfill(http=blocked, since="2000-01-01")["events"] == 0
+    assert set(seen) <= {"/robots.txt"}
+    _Robots.clear()
+    assert pipeline.STEP_ORDER.index("fightmatrix") < pipeline.STEP_ORDER.index("finalize")
+    assert pipeline.STEP_SOURCE["fightmatrix"] is None
+
+
 def test_fightmatrix_live_rating_is_the_value_after_the_last_fight():
     # the rating carried into the next fight = the fighter's own value after the newest completed fight
     assert FM.parse_profile_rating(PROFILE_HTML) == {"elo_pre": 1650.0, "elo_mod_pre": 1640.0, "glicko_pre": 1666.0}
