@@ -556,7 +556,7 @@ def test_predict_card_variants_contract(tmp_db, monkeypatch):
     v = card["variants"]
     assert set(v) == {"default", "market_name", "stats_name", "with_line"}
     assert v["default"] == "market" and v["with_line"] == 2
-    assert v["market_name"] == "KnockoutCast 3.5 (with betting odds)" and v["stats_name"] == "KnockoutCast 3.5 (stats only)"
+    assert v["market_name"] == "KnockoutCast 4.0 (with betting odds)" and v["stats_name"] == "KnockoutCast 4.0 (stats only)"
     keys = {"p_fighter1_wins", "pick", "outcomes", "p_decision", "p_ko", "p_sub", "finish_by_round", "why"}
     fav_bout, pickem, no_line = card["bouts"]
     for b in card["bouts"]:
@@ -584,3 +584,150 @@ def test_predict_card_variants_contract(tmp_db, monkeypatch):
     assert card2["variants"]["default"] == "stats" and card2["variants"]["with_line"] == 2
     assert all(b["variant"] == "stats" and {k: b[k] for k in keys} == b["stats_only"] for b in card2["bouts"])
     assert card2["bouts"][0]["market"] == fav_bout["market"]
+
+
+# --------------------------------------------------------------------------- v7: pace, cage, crowd, props
+def test_pace_stats_are_point_in_time(tmp_db):
+    from .helpers import add_detail_stats
+
+    make_world(n_events=40)
+    add_detail_stats()
+    ctx = _ctx()
+    ps = F.PaceStats(ctx)
+    b = ctx.history.bouts.sort_values(["date", "bout_order"], ascending=[True, False])
+    first = b.iloc[0]
+    assert all(np.isnan(v) for v in ps.at(first["fighter1_id"], first["date"]))        # no earlier bout: unknown
+    f = ctx.history.fb["fighter_id"].value_counts().index[0]
+    mine = b[(b["fighter1_id"] == f) | (b["fighter2_id"] == f)]
+    when = mine.iloc[-1]["date"]
+    # rounds won: share of earlier rounds with more significant strikes landed than the opponent (ties half)
+    rows = db.query("""SELECT s.round, s.sig_landed sig, o.sig_landed osig, e.date FROM bout_round_stats s
+                       JOIN bout_round_stats o ON o.bout_id = s.bout_id AND o.round = s.round AND o.fighter_id != s.fighter_id
+                       JOIN bouts bb ON bb.bout_id = s.bout_id JOIN events e ON e.event_id = bb.event_id
+                       WHERE s.fighter_id = ? AND e.date < ?""", (f, when))
+    won = sum(1.0 if r["sig"] > r["osig"] else 0.5 if r["sig"] == r["osig"] else 0.0 for r in rows)
+    v = ps.at(f, when)
+    assert rows and v[F.PACE_SIDE.index("rd_win_share")] == pytest.approx(won / len(rows))
+    # chin wear decays with time when no new damage comes in
+    j = F.PACE_SIDE.index("chin_wear")
+    assert ps.at(f, "2100-01-01")[j] < ps.at(f, "2040-01-01")[j]
+    D = F.training_data(_ctx(), start="2000-01-01")
+    row = D[D["bout_id"] == mine.iloc[-1]["bout_id"]].iloc[0]
+    side = "a" if mine.iloc[-1]["fighter1_id"] == f else "b"
+    assert np.allclose([row[f"{side}_{c}"] for c in F.PACE_SIDE], v, equal_nan=True)   # training = live rule
+
+
+def test_apex_crowd_and_home_crowd():
+    assert F.is_apex("Las Vegas", "fight_night", "2020-05-30", "United States")
+    assert F.is_apex("Las Vegas", "numbered", "2020-06-06") and not F.is_apex("Las Vegas", "numbered", "2023-07-08")
+    assert not F.is_apex("Las Vegas", "fight_night", "2019-06-01")
+    assert not F.is_apex("Abu Dhabi", "fight_night", "2021-01-20", "United Arab Emirates")
+    assert not F.is_apex("Las Vegas", "fight_night", "2024-05-01", venue="T-Mobile Arena")
+    assert F.is_apex("Las Vegas", "numbered", "2025-05-01", venue="Meta APEX")
+    assert not F.has_crowd(True, "2024-01-01") and not F.has_crowd(False, "2020-07-12")      # Apex / empty arena
+    assert F.has_crowd(False, "2021-04-24") and F.has_crowd(False, "2019-01-01")
+    c = F._context("Lightweight", 3, 0, 0, "Abu Dhabi", "numbered", "2020-07-12", "United Arab Emirates")
+    assert c["apex"] == 0 and c["crowd"] == 0
+    assert list(F.home_crowd([1.0, np.nan, 1.0], [1.0, 1.0, 0.0])) == [1.0, 0.0, 0.0]
+
+
+def test_prop_columns_swap_and_decision_shift():
+    import pandas as pd
+
+    pr = {"total_rounds": 1.5, "p_over": 0.4, "method": {"a": (0.3, 0.1, 0.2), "b": (0.2, 0.05, 0.15)},
+          "open": {"a": 0.6, "b": 0.4}, "close": {"a": 0.7, "b": 0.3}}
+    c = F.prop_columns([pr, None], ["a", "x"], ["b", "y"], [3.0, 3.0])
+    h = -np.log(0.4) / 1.5
+    assert c["mkt_p_distance"][0] == pytest.approx(np.exp(-3 * h)) and c["has_total"].tolist() == [1.0, 0.0]
+    assert [c[f"mkt_m{k}"][0] for k in range(6)] == [0.3, 0.1, 0.2, 0.2, 0.05, 0.15]
+    assert c["mkt_move_a"][0] == pytest.approx(np.log(0.7 / 0.3) - np.log(0.6 / 0.4)) and c["mkt_move_a"][1] == 0
+    assert np.isnan(c["mkt_p_over"][1]) and c["has_method"][1] == 0
+    X = pd.DataFrame(c)
+    S = F._swap(X)
+    assert [S[f"mkt_m{k}"][0] for k in range(6)] == [0.2, 0.05, 0.15, 0.3, 0.1, 0.2]
+    assert S["mkt_move_a"][0] == -X["mkt_move_a"][0] and S["mkt_p_distance"][0] == X["mkt_p_distance"][0]
+    # the decision shift: P(decision) moves to the target, each side keeps its P(win) and KO / submission ratio
+    p = np.array([0.2, 0.1, 0.25, 0.15, 0.05, 0.25])
+    q = F._shift_decision(p, 0.3)
+    assert q[2] + q[5] == pytest.approx(0.3, abs=1e-6) and q.sum() == pytest.approx(1.0)
+    assert q[:3].sum() == pytest.approx(p[:3].sum()) and q[0] / q[1] == pytest.approx(p[0] / p[1])
+
+
+def _add_props(world, every: int = 2, seed: int = 2):
+    """Total-rounds lines and method odds for the bouts _add_lines gave a line: the market's P(over) is higher for
+    decisions, and its method odds favour the true method."""
+    import random
+
+    rnd = random.Random(seed)
+    rows = []
+    names = ["p1_ko", "p1_sub", "p1_dec", "p2_ko", "p2_sub", "p2_dec"]
+    for k, b in enumerate(world["bouts"][len(world["bouts"]) // 2::every]):
+        dec = str(b["method"]).startswith("DEC")
+        p_over = min(max((0.7 if dec else 0.35) + rnd.uniform(-0.15, 0.15), 0.05), 0.95)
+        m = [0.12] * 6
+        win = 0 if b["winner_id"] == b["fighter1_id"] else 3
+        m[win + {"KO/TKO": 0, "SUB": 1}.get(b["method"], 2)] += 0.4
+        rows.append({"espn_competition_id": f"c{k}", "espn_event_id": "e", "event_id": b["event_id"],
+                     "bout_id": b["bout_id"], "fighter1_id": b["fighter1_id"], "fighter2_id": b["fighter2_id"],
+                     "total_rounds": 2.5, "p_over": p_over, "n_total_books": 3,
+                     **{n: v / sum(m) for n, v in zip(names, m)},
+                     "p1_open": 0.5, "p1_close": 0.55, "is_final": 1, "capture": "archive"})
+    with db.session() as conn:
+        db.upsert_many(conn, "bout_props", rows, ["espn_competition_id"])
+    return rows
+
+
+def test_props_method_blend_round_inputs_and_home_dec(tmp_db, monkeypatch):
+    w = make_world(n_events=60)
+    _add_lines(w)
+    _add_props(w)
+    D = F.training_data(_ctx(), start="2000-01-01").reset_index(drop=True)
+    assert D["has_total"].sum() > 50 and (D.loc[D["has_total"] == 0, "mkt_move_a"] == 0).all()
+    for k, v in (("MARKET_BLEND_INNER_YEARS", 1), ("MARKET_BLEND_MIN_BOUTS", 20), ("PROPS_MIN_BOUTS", 20),
+                 ("MARKET_MOVE_MIN_BOUTS", 20), ("HOME_DEC_MIN_FLAGGED", 5)):
+        monkeypatch.setattr(F, k, v)
+    mk = F.FightPickModel(market=True, props_method=False).fit(D)
+    pm = F.FightPickModel(market=True, props_method=True, props_round=True).fit(D)
+    st = F.FightPickModel(props_method=True, props_round=True).fit(D)
+    # the props never reach the trees / regression, nor the stats-only variant
+    assert not set(pm.cols) & set(F.PROP_COLS) and pm.cols == mk.cols
+    assert st.pm is None and st.rounds.extra == [] and pm.rounds.extra == list(F.PROPS_ROUND_COLS)
+    assert pm.pm is not None and pm.pm["w_total"] > 0 and pm.pm["w_method"] > 0   # both pools carry weight here
+    X = D.tail(80).reset_index(drop=True)
+    p, p0 = pm.outcome_proba(X), mk.outcome_proba(X)
+    has = (X["has_total"] > 0).to_numpy()
+    assert has.any() and (~has).any()
+    assert np.allclose(p[~has], p0[~has])                                       # no props: the market variant
+    assert np.allclose(p[:, :3].sum(axis=1), p0[:, :3].sum(axis=1))             # the winner split is the blend's
+    assert np.allclose(p, pm.outcome_proba(F._swap(X))[:, F.SWAP], atol=1e-9) and np.allclose(p.sum(axis=1), 1)
+    # the method odds favour the true method: its share of the true winner's wins rises
+    y = X["y"].to_numpy()
+    side, i = np.where(y < 3, 0, 3), np.arange(len(y))
+
+    def true_share(q):
+        return q[i, y] / (q[i, side] + q[i, side + 1] + q[i, side + 2])
+
+    assert true_share(p)[has].mean() > true_share(p0)[has].mean()
+    # the total alone (no method odds): its P(distance) raises P(decision) on the decisions
+    pt = F.FightPickModel(market=True, props_method=True)
+    pt.props_odds = False
+    pt.fit(D)
+    assert pt.pm is not None and pt.pm["w_method"] == 0 and pt.pm["w_total"] > 0
+    q = pt.outcome_proba(X)
+    dec = y % 3 == 2
+    assert (q[has & dec, 2] + q[has & dec, 5]).mean() > (p0[has & dec, 2] + p0[has & dec, 5]).mean()
+    assert np.allclose(q[:, :3].sum(axis=1), p0[:, :3].sum(axis=1))
+    assert np.allclose(pm.round_proba(X, 0.0, np.full(len(X), 3.0)).sum(axis=1), 1)
+    # the opening-to-closing move as a third term of the winner blend
+    mv = F.FightPickModel(market=True, market_move=True).fit(D)
+    assert mv.blend is not None and "c" in mv.blend
+    assert np.allclose(mv.outcome_proba(X), mv.outcome_proba(F._swap(X))[:, F.SWAP], atol=1e-9)
+    # home crowd on decisions: only the decision split moves, toward the home fighter, corner symmetric
+    hd = F.FightPickModel(home_dec=True).fit(D)
+    hd.hd, hd.fw = {"gamma": 0.5, "n": 10}, None
+    base = F.FightPickModel(home_dec=False).fit(D)
+    base.fw = None
+    Xh = X.assign(a_home_crowd=1.0, b_home_crowd=0.0)
+    q, q0 = hd.outcome_proba(Xh), base.outcome_proba(Xh)
+    assert np.allclose(q[:, [0, 1, 3, 4]], q0[:, [0, 1, 3, 4]]) and (q[:, 2] > q0[:, 2]).all()
+    assert np.allclose(q, hd.outcome_proba(F._swap(Xh))[:, F.SWAP], atol=1e-9)

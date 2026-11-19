@@ -450,6 +450,25 @@ CREATE TABLE IF NOT EXISTS bout_start_times (
     match_number INTEGER               -- 1 = main event
 );
 CREATE INDEX IF NOT EXISTS ix_bout_start_event ON bout_start_times(event_id);
+-- Total-rounds, method-of-victory and opening lines per bout (ESPN, sources/espn_odds.py), as no-vig probabilities
+-- only: internal inputs of the fight-pick model, never shown or exported. Same capture / freeze rules as above.
+CREATE TABLE IF NOT EXISTS bout_props (
+    espn_competition_id TEXT PRIMARY KEY,
+    espn_event_id TEXT NOT NULL,
+    event_id TEXT, bout_id TEXT,
+    fighter1_id TEXT, fighter2_id TEXT,              -- in ESPN athlete order (fighter1_espn_id, fighter2_espn_id)
+    fighter1_espn_id TEXT, fighter2_espn_id TEXT,
+    total_rounds REAL,                 -- over / under line in rounds (2.5 = halfway through round 3)
+    p_over REAL,                       -- no-vig P(the bout lasts beyond total_rounds), mean over the books quoting it
+    n_total_books INTEGER,
+    p1_ko REAL, p1_sub REAL, p1_dec REAL, p2_ko REAL, p2_sub REAL, p2_dec REAL,  -- no-vig method of victory
+    p1_open REAL, p1_close REAL,       -- no-vig P(fighter 1 wins) at the same book's opening and closing line
+    fetched_at TEXT,
+    is_final INTEGER NOT NULL DEFAULT 0,
+    capture TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_bout_props_bout ON bout_props(bout_id);
+CREATE INDEX IF NOT EXISTS ix_bout_props_event ON bout_props(event_id);
 CREATE TABLE IF NOT EXISTS espn_odds_status (     -- historical backfill progress (one row per ESPN event)
     espn_event_id TEXT PRIMARY KEY,
     event_date TEXT, n_competitions INTEGER, n_lines INTEGER, done_at TEXT, version TEXT

@@ -315,3 +315,68 @@ def test_pipeline_step_registered():
 
     assert "espn_odds" in pipeline.STEP_ORDER and pipeline.STEPS["espn_odds"] is pipeline.step_espn_odds
     assert pipeline.STEP_ORDER.index("espn_odds") < pipeline.STEP_ORDER.index("finalize")
+
+
+# ------------------------------------------------------------------------------------------- v2: props
+def _vm(ko, sub, dec):
+    return {"victoryMethod": {"koTkoDq": {"decimal": ko}, "submission": {"decimal": sub}, "points": {"decimal": dec}}}
+
+
+def _props_payload(a1="1", a2="2"):
+    with_total = item(side(a1, -200), side(a2, 170), name="Consensus")
+    with_total.update(overUnder=2.5, overOdds=-150, underOdds=120)
+    second = item(side(a1, -210), side(a2, 175), name="BookB")
+    second.update(overUnder=2.5, overOdds=-160, underOdds=130)
+    other_line = item(side(a1, -205), side(a2, 172), name="BookC")
+    other_line.update(overUnder=1.5, overOdds=-400, underOdds=280)
+    live = item(side(a1, -900), side(a2, 600), name="ESPN Bet - Live Odds")
+    live.update(overUnder=0.5, overOdds=-110, underOdds=-110)
+    # ESPN BET-like: opening and closing moneylines and the method of victory (home = athlete a2 here)
+    h = {"athlete": side(a2)["athlete"], "moneyLine": 170, "open": {"moneyLine": {"decimal": 2.4}},
+         "close": {"moneyLine": {"decimal": 2.7}, **_vm(6.0, 11.0, 5.0)}}
+    w = {"athlete": side(a1)["athlete"], "moneyLine": -200, "open": {"moneyLine": {"decimal": 1.6}},
+         "close": {"moneyLine": {"decimal": 1.5}, **_vm(3.0, 6.0, 3.5)}}
+    espn_bet = item(h, w, name="ESPN BET")
+    return odds_payload(live, with_total, second, other_line, espn_bet)
+
+
+def test_parse_props_total_method_and_opening_line():
+    r = O.parse_props(_props_payload(), athletes=("1", "2"))
+    # the line most books quote (2.5, two books; the live feed is skipped), P(over) averaged over those books
+    p1 = (1 / (1 + 100 / 150)) / (1 / (1 + 100 / 150) + 1 / 2.2)
+    p2 = (1 / (1 + 100 / 160)) / (1 / (1 + 100 / 160) + 1 / 2.3)
+    assert r["total_rounds"] == 2.5 and r["n_total_books"] == 2
+    assert r["p_over"] == pytest.approx((p1 + p2) / 2, abs=1e-3)
+    # method of victory in card order (athlete 1 first although ESPN lists it as away), six-way no-vig
+    inv = [1 / 3.0, 1 / 6.0, 1 / 3.5, 1 / 6.0, 1 / 11.0, 1 / 5.0]
+    assert r["method"] == pytest.approx(tuple(v / sum(inv) for v in inv), abs=1e-3)
+    # opening vs closing P(athlete 1 wins) of the same book
+    assert r["p1_open"] == pytest.approx((1 / 1.6) / (1 / 1.6 + 1 / 2.4), abs=1e-3)
+    assert r["p1_close"] == pytest.approx((1 / 1.5) / (1 / 1.5 + 1 / 2.7), abs=1e-3)
+    # only probabilities: no prices, books or links
+    assert set(r) == {"athletes", "total_rounds", "p_over", "n_total_books", "method", "p1_open", "p1_close"}
+    # the other order mirrors the per-fighter values
+    q = O.parse_props(_props_payload(), athletes=("2", "1"))
+    assert q["method"][:3] == r["method"][3:] and q["p1_open"] == pytest.approx(1 - r["p1_open"], abs=1e-3)
+    # nothing usable: None; a moneyline-only payload (the other tests' books) has no props
+    assert O.parse_props(None) is None and O.parse_props(odds_payload(item(side("1", -150), side("2", 130)))) is None
+
+
+def test_backfill_stores_props_and_props_by_bout(tmp_db):
+    _seed_completed()
+    routes = _completed_routes()
+    routes[odds_url("800", "k1")] = _props_payload("202", "201")      # k1: 202 (g2) vs 201 (g1)
+    O.backfill(max_minutes=5, http=FakeHttp(routes), now=datetime(2026, 11, 16, tzinfo=timezone.utc))
+    rows = db.query("SELECT * FROM bout_props")
+    assert len(rows) == 1 and rows[0]["capture"] == "archive" and rows[0]["is_final"] == 1
+    pr = O.props_by_bout()
+    assert set(pr) == {"b1"}
+    v = pr["b1"]
+    assert v["total_rounds"] == 2.5 and set(v["method"]) == {"g1", "g2"}
+    assert v["method"]["g2"][0] > v["method"]["g1"][0]          # 202 (g2) is the likelier KO winner
+    assert v["open"]["g2"] + v["open"]["g1"] == pytest.approx(1.0) and v["close"]["g2"] > v["open"]["g2"]
+    assert O.upcoming_props("e1", "g1", "g2")["total_rounds"] == 2.5
+    cov = {r["year"]: r for r in O.props_coverage()}
+    assert cov["2024"]["with_total"] == 1 and cov["2024"]["with_method"] == 1 and cov["2024"]["with_open"] == 1
+    # the favourites are stored exactly as before (g2 = 202 is the -200 favourite of every book)
+    assert O.favourites_by_bout()["b1"][0] == "g2"

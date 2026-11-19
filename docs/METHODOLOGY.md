@@ -379,6 +379,8 @@ the Fight Simulator's model) and **with betting odds** (the same model plus the 
 see "Betting market" at the end of this section). The site shows the with-betting-odds picks by default on bouts
 with a line and the stats-only picks everywhere else, with a toggle. Since v6 (KnockoutCast 3.5) both variants
 lower the winning chance of a fighter who stepped in on at most two weeks' notice (see "Fight week" at the end).
+Since v7 (KnockoutCast 4.0) the with-betting-odds variant also pools its method with the market's total-rounds and
+method-of-victory odds (see "Method and round inputs" at the end).
 
 * **Model**: six outcomes (fighter A / B × KO-TKO / submission / decision). Regularised LightGBM (200 trees, 8
   leaves, 120 bouts per leaf, L2 20) blended 70/30 with a multinomial logistic regression (standardised, imputed)
@@ -629,6 +631,113 @@ on the final data.) Winner accuracy of the adopted variant: +0.36 points (-0.02 
 * **Simulator**: the fighter snapshots carry `short_notice = 0` (a dream fight is booked in advance), so the shift is
   exactly zero and the browser model, which does not implement it, still matches the Python model
   (`tests/test_simulator.py`).
+
+### Method and round inputs (v7 tests, 2026-11-18): total-rounds and method odds, round pace, cage size, home crowd
+
+Four inputs aimed at the weakest outputs (method and round), each tested on its own against the v6 model.
+
+* **Total-rounds, method-of-victory and opening lines** (`espn_odds.parse_props`, table `bout_props`): the same ESPN
+  odds responses the favourite comes from also carry, for many books, the total-rounds line (`overUnder`, e.g. 2.5)
+  with over / under prices, and for the ESPN BET book (from late 2023) opening and closing moneylines and
+  method-of-victory prices (KO/TKO/DQ, submission, decision per fighter). Only no-vig probabilities are stored: the
+  line most books quote and P(over) averaged over them, the six-way method probabilities, and P(fighter 1 wins) at
+  the opening and the closing line of the same book; in-play feeds are skipped, books, prices and links are never
+  stored, nothing is exported or shown. `espn_odds_status` version 2 re-reads every completed event that had lines
+  (288 events, about 4,800 requests at the existing 0.25 s spacing; resumable within the step's 20-minute budget).
+  Coverage (completed bouts):
+
+| Year | Bouts | Total-rounds line | Method odds | Opening line |
+|---|---|---|---|---|
+| 2015-2018 | 1,897 | 0 | 0 | 0 |
+| 2019 | 516 | 217 | 0 | 1 |
+| 2020 | 456 | 127 | 0 | 0 |
+| 2021 | 509 | 508 | 0 | 3 |
+| 2022 | 511 | 511 | 0 | 1 |
+| 2023 | 520 | 517 | 0 | 72 |
+| 2024 | 517 | 457 | 257 | 498 |
+| 2025 | 520 | 486 | 488 | 508 |
+| 2026 | 507 | 116 | 116 | 118 |
+
+  The market's P(the bout goes the distance) is derived from the total with a constant finishing hazard per round
+  (P(over L) = exp(−h·L), P(distance) = exp(−h·R) for R scheduled rounds); on the 2,880 decisive bouts with a total
+  it ranks decisions well (decision rate 31% / 42% / 57% / 71% for derived P(distance) below 0.3 / 0.3-0.45 /
+  0.45-0.6 / 0.6-0.75) but runs about 5 points low, so it only enters through fitted weights. On the 853 bouts with
+  method odds the market gets the method of the true winner right 57.8% of the time (always decision: 50.3%).
+  Uses tested, all in the **with-betting-odds variant only** and fitted inside the training data like the market
+  blend (inner fit on all but the last 3 training years, at least 200 bouts with the line there, else unused): the
+  **method pool** (`PROPS_METHOD`, `FightPickModel._fit_props_method`): on bouts with a total, P(decision) =
+  (1 − w_t) · model + w_t · the total's P(distance), applied by one common logit shift of both sides' decision
+  shares (`_shift_decision`, so each side's P(win) and KO / submission ratio stay); then on bouts with method odds
+  each side's method shares = (1 − w_m) · model + w_m · the odds' (P(win) unchanged); w_t and w_m from a 0, 0.1 ...
+  1 grid by the inner decision / method log loss. A first, logistic form of the same blend (logit P(decision) on
+  the model's and the market's logits, plus a logistic KO-vs-submission blend) was worse. Also tested: the total's
+  per-round hazard as an input of the round model (`PROPS_ROUND`) and the opening-to-closing move of logit P(A wins)
+  as a third term of the winner blend (`MARKET_MOVE`). A total below one round is skipped (`TOTAL_MIN_LINE`): ESPN
+  BET's "0.5" lines on 88 bouts of 2025 went the distance as often as 2.5-round totals (51%) with only 22%
+  round-1 finishes, so they are not round totals.
+* **Round-by-round pace** (`PaceStats`, group `pace`; from `bout_round_stats` / `bout_stats`, bouts dated before the
+  fight only): share of rounds out-landing the opponent in significant strikes, significant-strike differential per
+  minute in rounds 3+, output decay (attempts per minute after round 1 over round 1), knockdowns scored / absorbed
+  per fight with a 2-year half-life, and **chin wear** (decayed sum of knockdowns absorbed + head strikes absorbed /
+  50). Tested as inputs of the trees + regression and as inputs of the round model.
+* **Cage size** (group `cage`): `apex` = UFC Apex (25 ft cage) by venue name when known, else the insights' proxy
+  (Las Vegas Fight Nights / TUF finales since 30 May 2020 plus the numbered Las Vegas events of the no-crowd period;
+  18% of the decisive bouts 2005-2026). Tested in the trees + regression and in the round model.
+* **Home fighter × live crowd** (group `home_crowd`, `HOME_DEC`): `crowd` = 0 at the Apex and from 14 March 2020 to
+  23 April 2021 (empty arenas), `home_crowd` = at home × crowd. Raw signal (2010-2026, one fighter at home): with a
+  crowd the home fighter won 54.7% of 2,845 bouts (Elo expected 50.4%; decisions 55.3%, finishes 54.2%), without one
+  45.1% of 698 (Elo 49.9%). Tested as inputs of the trees + regression, as a shift of P(A wins | decision) by
+  γ · (home_crowd A − home_crowd B) fitted inside the training data like the fight-week shift (the requested
+  decision-only form), and, for comparison, the same shift on P(A wins).
+
+Results (rolling origin 2015-2026, 5,831 bouts, 2,957 finishes; Δ = paired bootstrap, 2,000 resamples, 95% interval,
+negative = better; "method" = method of the true winner; every row against the v6 model of the same variant):
+
+| Item | Variant | Winner | Winner log loss | Outcome log loss | Method (log loss) | Round log loss | Adopted |
+|---|---|---|---|---|---|---|---|
+| v6 (KnockoutCast 3.5) | stats only | 62.44% | 0.6463 | 1.5879 | 54.14% (0.9416) | 1.0576 | - |
+| v6 (KnockoutCast 3.5) | with betting odds | 64.84% | 0.6251 | 1.5668 | 54.14% (0.9416) | 1.0576 | - |
+| **#2 total-rounds + method odds: method pool** | with betting odds | 64.84% (±0) | 0.6251 (±0) | **1.5609, Δ −0.0059 (−0.0088 to −0.0027)** | **54.66%, +0.51 pts (−0.09 to +1.13); 0.9358** | 1.0576 (±0) | **yes** |
+| ... total only (no method odds), 2020-2026 | with betting odds | ±0 | ±0 | Δ −0.0062 (−0.0115 to −0.0010) | +0.58 pts (−0.43 to +1.61) | ±0 | (part of the above) |
+| ... the method odds on top, 2020-2026 | with betting odds | ±0 | ±0 | Δ −0.0037 (−0.0055 to −0.0018) | +0.29 pts (−0.12 to +0.69) | ±0 | (part of the above) |
+| ... logistic form, total only, 2020-2026 | with betting odds | ±0 | ±0 | Δ −0.0017 (−0.0087 to +0.0051) | +0.43 pts | ±0 | no |
+| ... logistic form + method odds, 2020-2026 | with betting odds | ±0 | ±0 | Δ +0.0038 (−0.0037 to +0.0115) | −0.12 pts | ±0 | no |
+| #2 the total's hazard in the round model, 2020-2026 | with betting odds | ±0 | ±0 | ±0 | ±0 | Δ −0.0015 (−0.0041 to +0.0011), 1,772 finishes | no |
+| #2 opening-to-closing move in the winner blend | with betting odds | ±0 | Δ −0.0000 (−0.0003 to +0.0002) on the 1,183 bouts with an opening line | - | - | - | no |
+| #3 round-by-round pace and chin wear (trees + regression) | stats only | 62.34%, −0.10 pts (−0.65 to +0.53) | Δ −0.0001 (−0.0012 to +0.0011) | Δ −0.0004 (−0.0023 to +0.0015) | +0.03 pts; Δ −0.0004 (−0.0019 to +0.0012) | ±0 | no |
+| #3 the same | with betting odds | +0.02 pts | Δ −0.0003 (−0.0013 to +0.0006) | Δ −0.0007 (−0.0024 to +0.0011) | +0.03 pts | ±0 | no |
+| #3 pace in the round model | stats only | ±0 | ±0 | ±0 | ±0 | Δ −0.0003 (−0.0013 to +0.0007) | no |
+| #5 cage size (UFC Apex; trees + regression) | stats only | −0.07 pts (−0.31 to +0.17) | Δ +0.0003 (−0.0000 to +0.0006) | Δ −0.0001 (−0.0007 to +0.0006) | +0.03 pts; Δ −0.0003 (−0.0009 to +0.0002) | ±0 | no |
+| #5 cage size in the round model | stats only | ±0 | ±0 | ±0 | ±0 | Δ +0.0006 (−0.0008 to +0.0020) | no |
+| #6 home × crowd (trees + regression) | stats only | −0.24 pts (−0.69 to +0.15) | Δ −0.0001 (−0.0008 to +0.0005) | Δ +0.0003 (−0.0008 to +0.0013) | +0.10 pts; Δ +0.0004 (−0.0005 to +0.0012) | ±0 | no |
+| #6 home × crowd shift on decisions | stats only | +0.05 pts (−0.22 to +0.31) | Δ +0.0001 (−0.0003 to +0.0006) | Δ +0.0008 (+0.0002 to +0.0013) | −0.17 pts; Δ +0.0006 (+0.0002 to +0.0011) | ±0 | no (worse) |
+| #6 the same shift on P(win) | stats only | +0.03 pts (−0.36 to +0.48) | Δ +0.0004 (−0.0006 to +0.0015) | Δ +0.0004 (−0.0006 to +0.0015) | ±0 | ±0 | no |
+
+* **Adopted: the method pool** (KnockoutCast 4.0, internal version 7). It moves only the with-betting-odds variant's
+  method split on bouts with a total (2020-2026) or method odds (2024-2026), never the winner: decision-or-finish
+  log loss −0.0045 (−0.0075 to −0.0014), exact outcome 35.2% → 35.8%. By year (outcome log loss, with betting odds):
+  2020 1.5739 → 1.5712, 2021 1.5656 → 1.5529, 2022 1.5652 → 1.5507, 2023 1.5802 → 1.5628, 2024 1.4745 → 1.4794,
+  2025 1.5041 → 1.4874, 2026 1.5530 → 1.5438; 2015-2019 unchanged (no total in the training window before 2020).
+  On the 853 bouts with method odds: method 55.9% → 57.3%, method log loss 0.9097 → 0.8975 (−0.0122, −0.0244 to
+  +0.0000). On the full data the weights are w_t = 0.3 (959 inner bouts with a total) and w_m = 0.6 (853 with
+  method odds). The totals of 2024-2025 (one book, ESPN BET, for 2025) rank decisions worse than the 2019-2023
+  consensus lines (decision log loss of the total alone 0.663 / 0.680 against the model's 0.650 / 0.633), which is
+  why the fitted weight is modest. Round picks are unchanged (still round 1 for almost every finish).
+* **Not adopted** (intervals include zero or the change is worse): pace and chin wear, cage size, home × crowd in
+  every form, the total in the round model, the line move. The raw home signal is real (see above), but probably
+  the existing `home` / `region_home` inputs already carry most of it: separating crowd from no crowd did not improve
+  the probabilities. The Apex trees split nothing before 2021 (no Apex bout in their training data) and nothing
+  useful after. The groups stay in the code, switched off (`EXCLUDED_GROUPS`, `HOME_DEC`, `PROPS_ROUND`,
+  `MARKET_MOVE`), so the tests can be rerun.
+* **Simulator**: unchanged. The stats-only model (the simulator's) gains nothing in v7; `export_model` refuses a
+  round model with betting columns, the fighter snapshots carry the (unused) pace columns, and the browser model
+  still matches the Python model (`tests/test_simulator.py`).
+* **Export**: no odds, totals or method prices leave the model; the payload shape is unchanged (the with-betting-odds
+  picks' `p_decision` / `p_ko` / `p_sub` / `outcomes` simply include the pool).
+* **Runtime**: the one-off ESPN re-read (version 2 of `espn_odds_status`, 288 events with lines, about 3,800
+  requests) took 16 minutes here, inside one daily run's 20-minute budget; after that a run reads only new and
+  upcoming events as before. Training: `PaceStats` and the props load add about a second, the pool's fit half a
+  second; the feature signature change forces one full backtest of both variants (as every version bump does).
 
 ## 12. Next opponent (MatchCast, `ufcpredictor/matchcast.py`)
 
