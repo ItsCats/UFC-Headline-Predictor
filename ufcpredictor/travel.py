@@ -2,7 +2,7 @@
 item #16; fight-pick group "travel").
 
 * Base: the Wikipedia infobox "fighting out of" as of a revision before the bout (``sources/wiki_base.py``).
-* Geocoding is offline: ``seed/geo_places.json`` (built by ``scripts/build_geo_places.py`` from GeoNames, CC BY 4.0,
+* Geocoding is offline: ``seed/geo_places.json.gz`` (built by ``scripts/build_geo_places.py`` from GeoNames, CC BY 4.0,
   via the geonamescache package; never fetched at run time) holds the coordinates and IANA time zone of every base
   and venue text seen when it was built, plus one fallback place per country (its most populous city). A text not
   in the table resolves through its country only (``precision`` "country"); no country, no place.

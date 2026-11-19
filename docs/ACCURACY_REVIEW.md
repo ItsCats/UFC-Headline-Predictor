@@ -124,6 +124,19 @@ of 127).
   division with wear and activity (−0.0008, −0.0024 to +0.0008), and the opening-to-closing line move as a tree input
   (+0.0024, −0.0000 to +0.0048, 2024-2026) or a round signal (round log loss +0.0085, +0.0025 to +0.0143)
   (`docs/METHODOLOGY.md` section 11, "Style, judges' cards, FightMatrix, age curve and line movement").
+- Update (batch 3, 2026-11-19, MEASURED against v8, same 5,831 bouts): **nothing adopted**; the model stays
+  KnockoutCast 4.5. Travel distance and time zones from each fighter's Wikipedia "fighting out of" before the bout
+  (outcome log loss −0.0006, −0.0020 to +0.0008, 5/12 years; with unknown bases filled by random known values
+  +0.0002, −0.0011 to +0.0013); the camp's record from the Wikipedia infobox "team" before the bout (−0.0001, −0.0017
+  to +0.0015); the referee's finish and KO tendencies, used only as a fight-night input (shift +0.0002, −0.0001 to
+  +0.0005; tree model −0.0002, −0.0013 to +0.0010; round model +0.0008, −0.0001 to +0.0016); the Nevada commission's
+  official weigh-in margin (530 bouts 2024-2026; shift +0.0001, −0.0005 to +0.0006). Two did not get that far: ESPN
+  recorded grappling position advances only until February 2021, and ESPN / Sherdog gyms are current only (no
+  point-in-time history; a current gym leaks later success). A leak was found on the way: a Wikipedia-derived value
+  exists only if the fighter's article survived until today, and articles of fighters who flopped get deleted, so
+  "known" carried the future (raw travel: winner log loss −0.0014, −0.0028 to −0.0001). Unknown values are now filled
+  neutrally, as the v3 rule does for physical data (`docs/METHODOLOGY.md` section 11, "Travel, grappling positions,
+  officials, Nevada weigh-ins and camp").
 
 **Unused columns already in the database:** control time, strike targets (head/body/leg), strike positions
 (distance/clinch/ground), knockdowns absorbed, reversals, per-round stats, referee, scorecard details.
@@ -394,6 +407,10 @@ unverified; Kaggle was unreachable. Low priority.
 - **Scraping BestFightOdds, Tapology or UFCStats directly.** Terms are unverified or forbid it; the API covers the need.
 - **News or sentiment sources.** Rejected by the project owner.
 - **Deep models or larger ensembles.** At 8,380 bouts, model capacity is not the constraint; data is.
+- **Batch 3 (2026-11-19), MEASURED:** travel / time zones and camp from Wikipedia (no gain once the survivorship
+  flag is removed), the referee as a fight-night input (no stable effect; judges cannot be used without leaking the
+  outcome), the Nevada weigh-in margin (too few bouts to show anything; the PDFs arrive after the card), ESPN position
+  advances (recorded only until February 2021) and current gyms (no point-in-time history).
 
 ---
 
@@ -419,5 +436,8 @@ unverified; Kaggle was unreachable. Low priority.
 - Wikimedia API access and rate limits: https://www.mediawiki.org/wiki/Wikimedia_APIs/Access_policy , https://doc.wikimedia.org/generated-data-platform/aqs/analytics-api/documentation/access-policy.html
 - Kaggle datasets (via mirrors): https://baselight.app/u/kaggle/dataset/martj42_ufc_rankings , https://k8sapi.openml.org/d/43464
 - FightMatrix (pre-fight ratings and ranks; robots.txt and Terms and Conditions checked 2026-11-19): https://www.fightmatrix.com/robots.txt , https://www.fightmatrix.com/terms-conditions/ , https://www.fightmatrix.com/past-events-search/?org=UFC
+- Nevada Athletic Commission results PDFs (weigh-in weights, referees; robots.txt checked 2026-11-19): https://www.boxing.nv.gov/robots.txt , https://www.boxing.nv.gov/results/
+- GeoNames (offline coordinates and time zones, CC BY 4.0, via the geonamescache package): https://www.geonames.org , https://pypi.org/project/geonamescache/
+- ESPN per-fight competitor statistics (position advances; checked 2026-11-19): https://sports.core.api.espn.com/v2/sports/mma/leagues/ufc/events/600049124/competitions/401706833/competitors/2335639/statistics
 - Judges' round-by-round scorecards: Noah Bair, "UFC Data: scorecards, round statistics, and betting odds, 2013 to 2026", version 0.1.1, doi:10.5281/zenodo.23458636, CC BY 4.0, https://github.com/nlbair/ufc-data (round scores from MMA Decisions, https://mmadecisions.com ; fights from UFCStats)
 - Margin removal (Shin and alternatives): https://search.r-project.org/CRAN/packages/implied/vignettes/introduction.html , https://link.springer.com/article/10.1007/s10479-022-04722-3

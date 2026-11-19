@@ -1313,13 +1313,14 @@ def step_fightmatrix(progress: Progress = _noop, full: bool = False) -> dict[str
 def step_wiki_base(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
     """Wikipedia: each fighter's infobox "fighting out of" and "team" as of a revision before their bouts (hidden
     KnockoutCast 5.0 test inputs: travel / time zones and camp, switched off). One Action API request per read
-    through the polite fetcher (429 back-off); a 6-minute budget per run, resumable, so the first build (about 2,700
-    reads) completes over a few daily runs with the access token; afterwards only fighters with new bouts."""
+    through the polite fetcher (429 back-off); a 3-minute budget per run, resumable, so the first build (about 2,000
+    reads for the 1,300 fighters with an article) completes over a couple of weeks of daily runs; afterwards a few
+    reads a week (fighters reaching a read day)."""
     import os
 
     from ..sources import wiki_base
 
-    return wiki_base.update(progress=progress, max_minutes=0.5 if os.environ.get("UFCP_QUICK") else 6.0)
+    return wiki_base.update(progress=progress, max_minutes=0.5 if os.environ.get("UFCP_QUICK") else 3.0)
 
 
 def step_nac(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:

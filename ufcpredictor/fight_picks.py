@@ -201,9 +201,10 @@ GROUPS: dict[str, list[str]] = {
 # with winner -0.51 points (-0.94 to -0.07); fm (early-career fighters only) -0.0047, superseded by fm_all; fm_rank is
 # a sub-group of fm.
 # KnockoutCast 5.0 tests (batch 3, against v8; docs/METHODOLOGY.md section 11, "Travel, grappling positions,
-# officials, Nevada weigh-ins and camp"), none adopted: referee (fight-night trees) -0.0004 (-0.0015 to +0.0008) stats
-# only, -0.0009 (-0.0019 to +0.0002) with odds; weighin (2025-2026 only) -0.0005 (-0.0028 to +0.0017); travel and camp
-# see the methodology.
+# officials, Nevada weigh-ins and camp"; outcome log loss, stats only), none adopted: travel -0.0006 (-0.0020 to
+# +0.0008; with unknown bases filled by random known values +0.0002, -0.0011 to +0.0013); camp -0.0001 (-0.0017 to
+# +0.0015); referee (fight-night tree model) -0.0002 (-0.0013 to +0.0010); weighin (2025-2026 only) -0.0005 (-0.0028
+# to +0.0017). Left unfilled, travel / camp looked better only through "the article had the field" (survivorship).
 EXCLUDED_GROUPS: tuple[str, ...] = ("venue", "adjusted", "glicko", "replacement", "fight_week", "market", "cage",
                                     "pace", "home_crowd", "props", "style", "cards", "fm", "fm_rank", "age2",
                                     "referee", "travel", "weighin", "camp")
