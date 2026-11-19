@@ -209,7 +209,11 @@ def test_contract_status_point_in_time_and_no_leakage(tmp_db):
     _notes([("a", "resigned", "2021-06-03", "2021-06-04T10:00:00Z"),
             ("a", "last_fight", "2023-07-08", "2023-07-09T10:00:00Z"),
             ("b", "last_fight", "2023-07-08", None)])                             # never dated: never used
+    assert all(math.isnan(x) for x in CS.ContractStatus().at("a", "2023-08-01", "2023-07-08"))   # nothing scanned
+    with db.session() as conn:
+        conn.execute("INSERT INTO contract_state(fighter_id, wiki_title, parser_version) VALUES ('a', 'A', '2')")
     c = CS.ContractStatus()
+    assert all(math.isnan(x) for x in c.at("a", "2016-12-31", "2016-01-01"))   # before START
     assert c.at("a", "2021-06-04", "2021-01-01") == (0.0, 0.0, 0.0)              # visible later that day
     assert c.at("a", "2021-07-01", "2021-01-01") == (0.0, 1.0, 0.0)
     assert c.at("a", "2023-08-01", "2023-07-08") == (1.0, 0.0, 0.0)

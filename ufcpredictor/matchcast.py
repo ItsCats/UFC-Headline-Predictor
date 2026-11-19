@@ -116,16 +116,16 @@ ADOPTED_1_5_GROUPS = {
     "cancelled_pairing": ["cancel_before", "cancel_days_since", "cancel_main"],
     "title_eliminator": ["f_won_elim", "x_won_elim", "elim_title_pair"],
 }
-# MatchCast 2.0 candidates (batch-3 data, features/promo_signals.py and sources/contract_status.py): promotional push
-# (fight-night bonuses incl. the 2026 $25k finish bonus), dated social-media follower counts, UFC contract status.
-# pair_features computes every column of CANDIDATE_FEATURES; the model sees only FEATURES.
+# Batch-3 candidates (features/promo_signals.py, sources/contract_status.py; docs/METHODOLOGY.md section 12):
+# promotional push (fight-night bonuses incl. the 2026 $25k finish bonus), dated social-media follower counts, UFC
+# contract status. None helped in the rolling backtest, so the model does not use them: pair_features computes every
+# column of CANDIDATE_FEATURES and returns only FEATURES (set FEATURES[:] = CANDIDATE_FEATURES to re-measure).
 NEW_FEATURE_GROUPS = {
     "promo_push": ["f_bonus_2y", "x_bonus_2y", "x_bonus_per_fight", "both_bonus_2y"],
     "social_followers": ["f_followers", "x_followers", "followers_gap"],
     "contract_status": ["f_contract_last", "x_contract_last", "x_contract_resigned"],
 }
 CANDIDATE_FEATURES = FEATURES + [c for g in NEW_FEATURE_GROUPS.values() for c in g if c not in FEATURES]
-FEATURES[:] = CANDIDATE_FEATURES
 
 DISCLAIMER = ("MatchCast estimates who each fighter is most likely to face next from rankings, ratings, form, "
               "activity, history and news notes. The UFC books fights for many reasons it does not publish "

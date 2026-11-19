@@ -29,6 +29,7 @@ dates are stored.
 from __future__ import annotations
 
 import bisect
+import math
 import re
 import time
 from collections import defaultdict
@@ -359,17 +360,23 @@ class ContractStatus:
     Only sentences whose first revision predates the cutoff count. A "last fight" or "free agent" sentence counts
     when its date (or, undated, its first revision) is no earlier than 30 days before the fighter's last bout and
     no later re-signing is visible; "re-signed" when its date is within the 365 days before the cutoff. Fighters
-    without a stored sentence get 0 (never NaN: which fighters have an article depends on later fame)."""
+    without a stored sentence get 0 (never NaN: which fighters have an article depends on later fame).
+
+    NaN before ``START`` and when no article was ever scanned: the scan covers fighters with a UFC bout since
+    ``SCAN_SINCE``, so for earlier cutoffs whether a fighter was scanned would depend on whether he fought again
+    (future information); from ``START`` on, every fighter of a 3-year candidate pool is in the scanned set."""
 
     WINDOW_DAYS = 365
+    START = "2017-01-01"            # SCAN_SINCE + 3 years
 
     def __init__(self) -> None:
         self.notes: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
         try:
             rows = db.query("SELECT fighter_id, kind, event_date, visible_from FROM contract_notes "
                             "WHERE visible_from IS NOT NULL")
+            self.scanned = db.query("SELECT COUNT(*) n FROM contract_state")[0]["n"] > 0
         except Exception:
-            rows = []
+            rows, self.scanned = [], False
         for r in rows:
             vis = r["visible_from"][:10]
             when = min(r["event_date"] or vis, vis)
@@ -378,7 +385,12 @@ class ContractStatus:
             v.sort()
         self.n = sum(len(v) for v in self.notes.values())
 
+    def known(self, cutoff: str) -> bool:
+        return self.scanned and cutoff >= self.START
+
     def at(self, f: str, cutoff: str, last_bout_date: str | None) -> tuple[float, float, float]:
+        if not self.known(cutoff):
+            return math.nan, math.nan, math.nan
         ns = self.notes.get(f)
         if not ns:
             return 0.0, 0.0, 0.0
