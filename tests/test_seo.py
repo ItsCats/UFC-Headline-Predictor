@@ -192,3 +192,16 @@ def test_strike_detail_cleanup():
     assert strike_detail("Elbows to Head On Ground") == "elbow to the head on the ground"
     assert strike_detail("Rear Naked Choke") == "Rear Naked Choke"
     assert finish_phrase("KO/TKO", "Kick to Head At DistanceWheel Kick", 3, 174) == "by KO/TKO (wheel kick) in round 3 (2:54)"
+
+
+def test_llms_txt(tmp_db, tmp_path):
+    out = _site(tmp_path)
+    seo.build(out, [])
+    t = (out / "llms.txt").read_text(encoding="utf-8")
+    assert t.startswith("# MMA Predictor\n\n> ")
+    assert "/predictions/ufc-335" in t and "UFC 335: Oliveira vs. Lopes predictions" in t
+    assert "model pick Diego Lopes (62%)" in t and "/es/predicciones" in t and "/model" in t
+    assert "not betting advice" in t
+    assert "UFC 340" not in t    # not-yet-scheduled events are left out
+    import re
+    assert not re.search(r"(?i)\b(odds|sportsbook|parlay|lock)\b", t)

@@ -1384,10 +1384,71 @@ def build(out: Path, profiled: list[tuple[str, str, dict]] | None = None) -> dic
     _preview_images(out, events, pages, dreams)
     changed = write(out, pages)
     _write(out.parent / f"{out.name}-indexnow.json", {"urls": changed, "generated_at": db.utcnow_iso()})
-    from .seo_i18n import build_localized; build_localized(out, events, f)   # Spanish / Portuguese pages (seo_i18n.py)
+    from .seo_i18n import build_localized; build_localized(out, events, f)
+    try:
+        (out / "llms.txt").write_text(llms_txt(events, past, f), encoding="utf-8")
+    except Exception as exc:   # a convenience file: never lose the site over it
+        log.warning("llms.txt not written: %s", exc)   # Spanish / Portuguese pages (seo_i18n.py)
     log.info("SEO: %d pages (%d events, %d past, %d fighters), %d changed today", len(pages), len(events), len(past), n_f,
              len(changed))
     return {"pages": len(pages), "changed": len(changed), "next_fight": next_fight}
+
+
+# --------------------------------------------------------------------------- llms.txt
+def llms_txt(events: list[dict], past: list[dict], f: dict) -> str:
+    """/llms.txt (llmstxt.org): a plain Markdown map of the site for AI assistants and their crawlers - what the site
+    is, how accurate it is, and links to the current prediction pages. Picks only, no odds."""
+    from .model_names import all_models
+
+    u = SITE_URL()
+    L = [f"# {SITE}", "",
+         "> Free, independent UFC predictions from statistical models trained on every UFC fight: the winner, method "
+         "(KO/TKO, submission or decision) and round of every announced fight, who will headline each event, Fight / "
+         "Performance of the Night chances, title chances and next opponents. Updated daily. Not betting advice and "
+         "not affiliated with the UFC.", ""]
+    acc = accuracy_sentence(f)
+    L += ["How accurate it is: " + acc + f" Every published pick is logged before the fight and scored afterwards on "
+          f"the public track record ({u}/model).", ""]
+    try:
+        ms = all_models()
+        L += ["Models: " + "; ".join(f"{m['label']} - {m['what'] if m['what'].startswith('Fight of') else m['what'][:1].lower() + m['what'][1:]}" for m in ms.values()) + ".", ""]
+    except Exception:
+        pass
+    L += ["## Main pages", "",
+          f"- [UFC predictions for every upcoming event]({u}/predictions): fight-by-fight picks with win chances",
+          f"- [Model accuracy and live track record]({u}/model): backtest results and every scored pick",
+          f"- [UFC schedule]({u}/ufc-schedule): upcoming events, dates and start times",
+          f"- [UFC results]({u}/ufc-results): results of past events next to the model's picks",
+          f"- [Next UFC champions]({u}/champions): each contender's chance of winning a title",
+          f"- [Who will they fight next?]({u}/next-fight): most likely next opponents",
+          f"- [Rankings by the numbers]({u}/rankings): Elo ratings next to the official UFC rankings",
+          f"- [Fighter stats and records]({u}/fighters)",
+          f"- [Fight simulator]({u}/simulator): any two fighters, as they were in any year",
+          f"- [How the predictions are made]({u}/about) and [data sources]({u}/sources)", ""]
+    real = [ev for ev in events if not ev.get("hypothetical")]
+    if real:
+        L += ["## Upcoming events", ""]
+        for ev in real[:12]:
+            main = next((fd["bout"] for fd in ev.get("fight_data") or [] if fd["bout"].get("is_main_event")), None)
+            when = nice_date(ev["date"], False) if ev.get("date") else "date to be announced"
+            line = f"- [{ev['name']} predictions]({u}/predictions/{ev['slug']}): {when}"
+            if main and (main.get("pick") or {}).get("winner"):
+                pk = main["pick"]
+                line += (f"; main event {main['fighter1']['name']} vs. {main['fighter2']['name']}, model pick "
+                         f"{pk['winner']} ({pct(pk.get('p_win'))})")
+            L.append(line)
+        L.append("")
+    if past:
+        L += ["## Recent results vs. predictions", ""]
+        L += [f"- [{p['name']}]({u}/predictions/{p['slug']})" for p in past[:6]]
+        L.append("")
+    L += ["## Other languages", "",
+          f"- [Predicciones UFC en español]({u}/es/predicciones)",
+          f"- [Palpites UFC em português]({u}/pt/palpites)", "",
+          "## Optional", "",
+          f"- [Sitemap]({u}/sitemap.xml)", f"- [Privacy]({u}/privacy) and [terms]({u}/terms)", "",
+          DISCLAIMER, ""]
+    return "\n".join(L)
 
 
 # --------------------------------------------------------------------------- IndexNow
