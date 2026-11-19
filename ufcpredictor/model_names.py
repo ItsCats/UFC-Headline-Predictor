@@ -9,7 +9,7 @@ from typing import Any
 
 NAMES = {
     # internal version = fight_picks.feature_signature() (v5: with-betting-odds and stats-only variants -> 3.0;
-    # v6: fight-week shift for short-notice replacements -> 3.5)
+    # v6: fight-week shift for short-notice replacements -> 3.5; v7: method pool with the total-rounds / method odds -> 4.0)
     "fight": ("KnockoutCast", "Fight picks: winner, method and round of every fight"),
     "headliner": ("CardCast", "Who will headline each UFC event"),
     "champions": ("CrownCast", "Each fighter's chance of winning a UFC title"),

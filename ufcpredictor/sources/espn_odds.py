@@ -2,8 +2,10 @@
 
 Purpose: honest comparisons on the site ("model picked 8 of 12 winners, betting favourites 9 of 12", "where the
 model disagrees with the favourite"). The site does **not** promote gambling, so only two derived facts are kept:
-*who* the favourite was and the no-vig implied probability (for internal comparisons). Sportsbook names, links,
-promotions and raw moneylines are never stored, and nothing here is meant to be shown as a betting line.
+*who* the favourite was and the no-vig implied probability (for internal comparisons), plus (v2, ``bout_props``)
+no-vig probabilities of the total-rounds, method-of-victory and opening lines as hidden inputs of the fight-pick
+model. Sportsbook names, links, promotions and raw prices are never stored, and nothing here is meant to be shown as
+a betting line or exported.
 
 Endpoints
 ---------
@@ -26,6 +28,10 @@ Findings from the live API (checked 2026-11-16)
   *in-play* feeds (name contains "Live", e.g. -2500 late in a fight); those are always skipped. The archived
   pre-fight lines look like closing lines (favourites win about two thirds of the time, as expected; in-play lines
   would "predict" almost every winner) - see ``coverage()``.
+* (checked 2026-11-18) Many books also carry ``overUnder`` (total rounds, e.g. 2.5) with ``overOdds`` /
+  ``underOdds`` (archived from 2019; 2,880 decisive bouts 2019-2026), and the ESPN BET book (from late 2023) an
+  ``open`` / ``close`` moneyline per side and ``close.victoryMethod`` / ``current.victoryMethod`` prices
+  (``koTkoDq``, ``submission``, ``points``) - see ``parse_props`` and ``props_coverage()``.
 
 Storage (see ``db.SCHEMA``)
 ---------------------------
@@ -33,6 +39,10 @@ Storage (see ``db.SCHEMA``)
   once the bout's segment has started the row is frozen (``is_final = 1``) and never overwritten, so a live
   capture is always a pre-fight line. ``capture`` = ``pre_fight`` (captured before the start by the daily step) or
   ``archive`` (read after the event from ESPN's stored pre-fight lines by the backfill).
+* ``bout_props`` (v2): per competition, as no-vig probabilities only, the total-rounds (over / under) line and
+  P(over) (most non-live books from 2019), the six-way method of victory (ESPN BET's ``victoryMethod``, from late
+  2023) and the opening vs closing P(win) (books with an ``open`` line, from late 2023). Internal inputs of the
+  fight-pick model's method / round parts (``props_by_bout``): never shown on the site or exported.
 * ``bout_start_times``: segment start per competition (upcoming and backfilled events).
 * ``espn_odds_status``: backfill progress per ESPN event (resumable, newest events first, time budget per run).
 
@@ -59,7 +69,7 @@ SOURCE = "espn"
 CORE_EVENT_URL = "https://sports.core.api.espn.com/v2/sports/mma/leagues/ufc/events/{event_id}"
 ODDS_URL = CORE_EVENT_URL + "/competitions/{competition_id}/odds"
 BACKFILL_FROM = "2015-01-01"          # first season of the model's out-of-sample test period
-STATUS_VERSION = "1"
+STATUS_VERSION = "2"                  # 2: also total-rounds / method-of-victory / opening lines (bout_props)
 UPCOMING_TTL = 6 * 3600.0             # the daily step re-reads lines at most every 6 h
 # bounds on the bookmaker margin (sum of the implied probabilities); outside them the prices are garbage
 MIN_OVERROUND, MAX_OVERROUND = 0.97, 1.30
@@ -149,6 +159,106 @@ def parse_odds(payload: Any) -> dict | None:
     return None
 
 
+MAX_PROP_OVERROUND = 1.60     # six-way method-of-victory books carry a bigger margin than a moneyline
+# a total below one round is not a round total: ESPN BET quoted "0.5" on 88 bouts of 2025 that went the distance as
+# often as 2.5-round bouts (51%) with only 22% round-1 finishes, so such lines are skipped
+TOTAL_MIN_LINE = 1.0
+
+
+def _price(v: Any) -> float | None:
+    """Decimal price from ``{"decimal": ..}`` / ``{"american": ..}`` / a bare American number."""
+    if isinstance(v, dict):
+        dec = v.get("decimal")
+        if isinstance(dec, (int, float)) and not isinstance(dec, bool) and dec > 1.0:
+            return float(dec)
+        return american_to_decimal(v.get("american"))
+    return american_to_decimal(v)
+
+
+def _no_vig(decimals: list[float | None], max_over: float = MAX_OVERROUND) -> list[float] | None:
+    if any(d is None for d in decimals):
+        return None
+    inv = [1.0 / d for d in decimals]
+    s = sum(inv)
+    if not MIN_OVERROUND <= s <= max_over:
+        return None
+    return [round(v / s, 4) for v in inv]
+
+
+def _side_method(side: dict) -> list[float | None] | None:
+    """KO/TKO (incl. DQ), submission, decision decimal prices of one side (``current``, else ``close``)."""
+    for key in ("current", "close"):
+        vm = (side.get(key) or {}).get("victoryMethod") if isinstance(side.get(key), dict) else None
+        if isinstance(vm, dict):
+            out = [_price(vm.get(k)) for k in ("koTkoDq", "submission", "points")]
+            if all(out):
+                return out
+    return None
+
+
+def parse_props(payload: Any, athletes: tuple | None = None) -> dict | None:
+    """Total rounds, method of victory and opening line of one competition (no-vig probabilities only).
+
+    ``athletes``: ESPN athlete ids in card order; the per-fighter values follow it (default: the books' home / away
+    order). Returns ``{"athletes", "total_rounds", "p_over", "n_total_books", "method": (p1_ko, p1_sub, p1_dec,
+    p2_ko, p2_sub, p2_dec) | None, "p1_open", "p1_close"}`` or None when the payload has none of them.
+
+    * Total rounds: every non-live book with ``overUnder`` and over / under prices; the line most books quote
+      (ties: the Consensus line, then the lower line), P(over) averaged over the books on that line.
+    * Method of victory (ESPN BET, from late 2023): ``victoryMethod`` prices of both sides, six-way no-vig.
+    * Opening line: the first book with ``open`` and closing (``close`` / ``current``) moneylines for both sides.
+    """
+    if not isinstance(payload, dict):
+        return None
+    items = [i for i in E._dicts(payload.get("items")) if not _is_live_provider(i.get("provider") or {})]
+    totals: dict[float, list[float]] = {}
+    consensus_line = None
+    method = p_open = p_close = None
+    order = tuple(athletes) if athletes and all(athletes) else None
+    for it in items:
+        home, away = it.get("homeAthleteOdds"), it.get("awayAthleteOdds")
+        if not isinstance(home, dict) or not isinstance(away, dict):
+            continue
+        ids = (athlete_id_from_ref((home.get("athlete") or {}).get("$ref")),
+               athlete_id_from_ref((away.get("athlete") or {}).get("$ref")))
+        if not all(ids) or ids[0] == ids[1]:
+            continue
+        if order is None:
+            order = ids
+        if set(ids) != set(order):
+            continue
+        s1, s2 = (home, away) if ids[0] == order[0] else (away, home)
+        line = it.get("overUnder")
+        cur = it.get("current") if isinstance(it.get("current"), dict) else {}
+        if isinstance(line, (int, float)) and not isinstance(line, bool) and TOTAL_MIN_LINE <= line < 5:
+            nv = _no_vig([_price(it.get("overOdds")) or _price(cur.get("over")),
+                          _price(it.get("underOdds")) or _price(cur.get("under"))])
+            if nv is not None:
+                totals.setdefault(float(line), []).append(nv[0])
+                if "consensus" in str((it.get("provider") or {}).get("name") or "").lower():
+                    consensus_line = float(line)
+        if method is None:
+            m1, m2 = _side_method(s1), _side_method(s2)
+            if m1 and m2:
+                method = _no_vig(m1 + m2, MAX_PROP_OVERROUND)
+        if p_open is None:
+            o = _no_vig([_price((s1.get("open") or {}).get("moneyLine")), _price((s2.get("open") or {}).get("moneyLine"))])
+            c = _no_vig([_price((s1.get("close") or {}).get("moneyLine")) or _side_decimal(s1),
+                         _price((s2.get("close") or {}).get("moneyLine")) or _side_decimal(s2)])
+            if o is not None and c is not None:
+                p_open, p_close = o[0], c[0]
+    if not totals and method is None and p_open is None:
+        return None
+    total = p_over = None
+    n_books = 0
+    if totals:
+        total = max(totals, key=lambda ln: (len(totals[ln]), ln == consensus_line, -ln))
+        p_over = round(sum(totals[total]) / len(totals[total]), 4)
+        n_books = len(totals[total])
+    return {"athletes": order, "total_rounds": total, "p_over": p_over, "n_total_books": n_books,
+            "method": tuple(method) if method else None, "p1_open": p_open, "p1_close": p_close}
+
+
 def parse_core_event(payload: Any) -> list[dict]:
     """Competitions of a core-API event in card order (first prelim ... main event).
 
@@ -189,7 +299,9 @@ def _fetch_event(http: HttpClient, espn_event_id: str, cache_ttl: float | None) 
     return parse_core_event(data)
 
 
-def _fetch_odds(http: HttpClient, espn_event_id: str, competition_id: str, cache_ttl: float | None) -> dict | None:
+def _fetch_odds(http: HttpClient, espn_event_id: str, competition_id: str, cache_ttl: float | None,
+                athletes: tuple | None = None) -> dict | None:
+    """``{"fav": parse_odds(..), "props": parse_props(..)}`` of one competition; None when ESPN has neither."""
     try:
         data, _ = E._fetch_json(http, ODDS_URL.format(event_id=espn_event_id, competition_id=competition_id),
                                 {"lang": "en", "region": "us"}, cache_ttl=cache_ttl)
@@ -197,7 +309,8 @@ def _fetch_odds(http: HttpClient, espn_event_id: str, competition_id: str, cache
         if (exc.details or {}).get("status") == 404:
             return None
         raise
-    return parse_odds(data)
+    fav, props = parse_odds(data), parse_props(data, athletes)
+    return None if fav is None and props is None else {"fav": fav, "props": props}
 
 
 # =============================================================================== mapping to our ids
@@ -307,7 +420,7 @@ def _store_event(espn_event_id: str, comps: list[dict], odds: dict[str, dict | N
                  names: dict[str, str], capture: str, now: datetime, prune: bool = False) -> dict[str, int]:
     """Write start times + favourites of one event. ``odds[cid]`` absent = not fetched (keep any existing row)."""
     fetched_at = now.replace(microsecond=0).isoformat().replace("+00:00", "Z")
-    n_fav = n_new = 0
+    n_fav = n_new = n_props = 0
     with db.session() as conn:
         existing = {r["espn_competition_id"]: dict(r) for r in conn.execute(
             "SELECT * FROM bout_favourites WHERE espn_event_id=?", (str(espn_event_id),)).fetchall()}
@@ -327,7 +440,10 @@ def _store_event(espn_event_id: str, comps: list[dict], odds: dict[str, dict | N
                 "card_segment=excluded.card_segment, match_number=excluded.match_number",
                 (cid, str(espn_event_id), link["event_id"], link["fighter1_id"], link["fighter2_id"], a, b,
                  c["start_utc"], c["card_segment"], c["match_number"]))
-            o = odds.get(cid)
+            got = odds.get(cid)
+            if got is not None and got.get("props") is not None:
+                n_props += _store_props(conn, str(espn_event_id), c, got["props"], link, capture, fetched_at)
+            o = got.get("fav") if got is not None else None
             if o is None or (ex and ex["is_final"]):
                 # not fetched / no line now (an earlier capture is kept) / frozen line: only refresh the links
                 if ex:
@@ -358,17 +474,49 @@ def _store_event(espn_event_id: str, comps: list[dict], odds: dict[str, dict | N
             for cid, ex in existing.items():
                 if cid not in keep and not ex["is_final"]:
                     conn.execute("DELETE FROM bout_favourites WHERE espn_competition_id=?", (cid,))
+            for (cid,) in conn.execute("SELECT espn_competition_id FROM bout_props WHERE espn_event_id=? AND "
+                                       "is_final=0", (str(espn_event_id),)).fetchall():
+                if cid not in keep:
+                    conn.execute("DELETE FROM bout_props WHERE espn_competition_id=?", (cid,))
             for (cid,) in conn.execute("SELECT espn_competition_id FROM bout_start_times WHERE espn_event_id=?",
                                        (str(espn_event_id),)).fetchall():
                 if cid not in keep:
                     conn.execute("DELETE FROM bout_start_times WHERE espn_competition_id=?", (cid,))
-    return {"favourites": n_fav, "new": n_new}
+    return {"favourites": n_fav, "new": n_new, "props": n_props}
+
+
+def _store_props(conn, espn_event_id: str, c: dict, pr: dict, link: dict, capture: str, fetched_at: str) -> int:
+    """Upsert one competition's props (``parse_props``) in card order; a frozen row is never overwritten."""
+    if tuple(pr.get("athletes") or ()) != tuple(c["athletes"]):
+        return 0
+    m = pr.get("method") or (None,) * 6
+    final = 1 if capture == "archive" else 0
+    cur = conn.execute(
+        "INSERT INTO bout_props(espn_competition_id, espn_event_id, event_id, bout_id, fighter1_id, fighter2_id, "
+        "fighter1_espn_id, fighter2_espn_id, total_rounds, p_over, n_total_books, p1_ko, p1_sub, p1_dec, p2_ko, "
+        "p2_sub, p2_dec, p1_open, p1_close, fetched_at, is_final, capture) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(espn_competition_id) DO UPDATE SET event_id=excluded.event_id, bout_id=excluded.bout_id, "
+        "fighter1_id=excluded.fighter1_id, fighter2_id=excluded.fighter2_id, total_rounds=excluded.total_rounds, "
+        "p_over=excluded.p_over, n_total_books=excluded.n_total_books, p1_ko=excluded.p1_ko, "
+        "p1_sub=excluded.p1_sub, p1_dec=excluded.p1_dec, p2_ko=excluded.p2_ko, p2_sub=excluded.p2_sub, "
+        "p2_dec=excluded.p2_dec, p1_open=excluded.p1_open, p1_close=excluded.p1_close, "
+        "fetched_at=excluded.fetched_at, is_final=excluded.is_final, capture=excluded.capture "
+        "WHERE bout_props.is_final = 0",
+        (c["competition_id"], espn_event_id, link["event_id"], link["bout_id"], link["fighter1_id"],
+         link["fighter2_id"], c["athletes"][0], c["athletes"][1], pr.get("total_rounds"), pr.get("p_over"),
+         pr.get("n_total_books") or 0, *m, pr.get("p1_open"), pr.get("p1_close"), fetched_at, final, capture))
+    return int(cur.rowcount > 0)
 
 
 def freeze_started(now: datetime | None = None) -> int:
     """Mark every pre-fight line whose bout (card segment) has started as final: it is never overwritten again."""
     now_s = E._iso_z(now or _now())
     with db.session() as conn:
+        conn.execute(
+            "UPDATE bout_props SET is_final=1 WHERE is_final=0 AND espn_competition_id IN "
+            "(SELECT espn_competition_id FROM bout_start_times WHERE start_utc IS NOT NULL AND start_utc <= ?)",
+            (now_s,))
         cur = conn.execute(
             "UPDATE bout_favourites SET is_final=1 WHERE is_final=0 AND espn_competition_id IN "
             "(SELECT espn_competition_id FROM bout_start_times WHERE start_utc IS NOT NULL AND start_utc <= ?)",
@@ -381,15 +529,15 @@ def relink() -> dict[str, int]:
     linker = _Linker()
     n = 0
     with db.session() as conn:
-        for table in ("bout_favourites", "bout_start_times"):
+        for table in ("bout_favourites", "bout_props", "bout_start_times"):
             for r in [dict(x) for x in conn.execute(f"SELECT * FROM {table}").fetchall()]:
                 link = linker.link(r["espn_event_id"], (r["fighter1_espn_id"], r["fighter2_espn_id"]),
                                    known=(r["fighter1_id"], r["fighter2_id"]))
                 upd = {"event_id": link["event_id"] or r["event_id"],
                        "fighter1_id": link["fighter1_id"], "fighter2_id": link["fighter2_id"]}
-                if table == "bout_favourites":
+                if table != "bout_start_times":
                     upd["bout_id"] = link["bout_id"]
-                    if r["favourite_espn_id"]:
+                    if r.get("favourite_espn_id"):
                         upd["favourite_id"] = link["ids_by_espn"].get(r["favourite_espn_id"]) or r["favourite_id"]
                 if any(upd[k] != r[k] for k in upd):
                     sets = ", ".join(f"{k}=?" for k in upd)
@@ -418,7 +566,7 @@ def update_upcoming(http: HttpClient | None = None, now: datetime | None = None,
             comps = _fetch_event(http, eid, UPCOMING_TTL)
             # lines of bouts that have started are never read here (they could be in-play); a bout without a
             # pre-fight capture gets ESPN's archived line from the backfill once the event is over
-            odds = {c["competition_id"]: _fetch_odds(http, eid, c["competition_id"], UPCOMING_TTL)
+            odds = {c["competition_id"]: _fetch_odds(http, eid, c["competition_id"], UPCOMING_TTL, c["athletes"])
                     for c in comps if c["has_odds"] and not _started(c, now)}
             odds = {cid: o for cid, o in odds.items() if o is not None}    # no line now: keep an earlier capture
             names = _names_for(http, linker, (a for c in comps for a in c["athletes"]))
@@ -430,7 +578,7 @@ def update_upcoming(http: HttpClient | None = None, now: datetime | None = None,
             continue
         out["events"] += 1
         out["bouts"] += len(comps)
-        out["with_line"] += len(odds)
+        out["with_line"] += sum(1 for o in odds.values() if o.get("fav") is not None)
     out["frozen"] = freeze_started(now)
     return out
 
@@ -453,8 +601,9 @@ def backfill(max_minutes: float = 20.0, http: HttpClient | None = None, now: dat
     settle = (now - timedelta(days=1)).date().isoformat()   # events of the last day may still be running
     todo = db.query(
         "SELECT e.espn_id, MAX(e.date) AS date FROM events e LEFT JOIN espn_odds_status s ON s.espn_event_id=e.espn_id "
-        "AND s.version=? WHERE e.status='completed' AND e.espn_id IS NOT NULL AND e.date >= ? AND e.date < ? "
-        "AND s.espn_event_id IS NULL GROUP BY e.espn_id ORDER BY date DESC", (STATUS_VERSION, since, settle))
+        "AND (s.version=? OR s.n_lines=0) WHERE e.status='completed' AND e.espn_id IS NOT NULL AND e.date >= ? "
+        "AND e.date < ? AND s.espn_event_id IS NULL GROUP BY e.espn_id ORDER BY date DESC",
+        (STATUS_VERSION, since, settle))
     linker = _Linker()
     t0 = time.monotonic()
     out = {"todo": len(todo), "events": 0, "bouts": 0, "with_line": 0, "failed": 0, "stopped_early": False}
@@ -469,7 +618,7 @@ def backfill(max_minutes: float = 20.0, http: HttpClient | None = None, now: dat
         eid = ev["espn_id"]
         try:
             comps = _fetch_event(http, eid, None)
-            odds = {c["competition_id"]: _fetch_odds(http, eid, c["competition_id"], None)
+            odds = {c["competition_id"]: _fetch_odds(http, eid, c["competition_id"], None, c["athletes"])
                     for c in comps if c["has_odds"]}
             names = _names_for(http, linker, (a for c in comps for a in c["athletes"]))
             _store_event(eid, comps, odds, linker, names, "archive", now)
@@ -477,7 +626,7 @@ def backfill(max_minutes: float = 20.0, http: HttpClient | None = None, now: dat
             out["failed"] += 1
             log.warning("ESPN lines backfill: event %s failed: %s", eid, exc)
             continue
-        n_odds = sum(1 for v in odds.values() if v is not None)
+        n_odds = sum(1 for v in odds.values() if v is not None and v.get("fav") is not None)
         with db.session() as conn:
             conn.execute("INSERT OR REPLACE INTO espn_odds_status(espn_event_id, event_date, n_competitions, n_lines, "
                          "done_at, version) VALUES (?,?,?,?,?,?)",
@@ -530,6 +679,63 @@ def lines_by_bout() -> dict[str, tuple[str | None, float]]:
         elif r["favourite_espn_id"] is None:          # pick'em
             out[r["bout_id"]] = (None, 0.5)
     return out
+
+
+_PROP_COLS = ("fighter1_id, fighter2_id, total_rounds, p_over, n_total_books, p1_ko, p1_sub, p1_dec, p2_ko, p2_sub, "
+              "p2_dec, p1_open, p1_close")
+
+
+def _props_row(r: dict) -> dict[str, Any] | None:
+    """A bout_props row keyed by our fighter ids: ``{"total_rounds", "p_over", "method": {fighter_id: (p_ko, p_sub,
+    p_dec)} | None, "open": {fighter_id: p_win} | None, "close": {..} | None}``; None without both fighters."""
+    f1, f2 = r["fighter1_id"], r["fighter2_id"]
+    if not f1 or not f2 or f1 == f2:
+        return None
+    m = [r[k] for k in ("p1_ko", "p1_sub", "p1_dec", "p2_ko", "p2_sub", "p2_dec")]
+    have_total = r["total_rounds"] is not None and r["p_over"] is not None
+    return {"total_rounds": float(r["total_rounds"]) if have_total else None,
+            "p_over": float(r["p_over"]) if have_total else None,
+            "method": {f1: tuple(float(v) for v in m[:3]), f2: tuple(float(v) for v in m[3:])}
+            if all(v is not None for v in m) else None,
+            "open": {f1: float(r["p1_open"]), f2: 1.0 - float(r["p1_open"])} if r["p1_open"] is not None else None,
+            "close": {f1: float(r["p1_close"]), f2: 1.0 - float(r["p1_close"])} if r["p1_close"] is not None else None}
+
+
+def props_by_bout() -> dict[str, dict[str, Any]]:
+    """``{bout_id: _props_row}`` for completed bouts with pre-fight total-rounds / method / opening lines.
+
+    For the fight-pick model's method and round inputs (internal; the numbers are never exported or shown)."""
+    try:
+        rows = db.query("SELECT bout_id, %s FROM bout_props WHERE bout_id IS NOT NULL AND capture IN (%s)"
+                        % (_PROP_COLS, ",".join("?" * len(PRE_FIGHT_CAPTURES))), PRE_FIGHT_CAPTURES)
+    except Exception:
+        return {}
+    out = {}
+    for r in rows:
+        v = _props_row(r)
+        if v is not None:
+            out[r["bout_id"]] = v
+    return out
+
+
+def upcoming_props(event_id: str, f1_id: str, f2_id: str) -> dict[str, Any] | None:
+    """The latest total-rounds / method / opening lines of an announced bout (``_props_row``); None without."""
+    if not (event_id and f1_id and f2_id):
+        return None
+    try:
+        r = _pair_row("bout_props", _PROP_COLS, event_id, f1_id, f2_id)
+    except Exception:
+        return None
+    return _props_row(r) if r else None
+
+
+def props_coverage() -> list[dict]:
+    """Completed bouts per year with a total-rounds line, method-of-victory odds and an opening line (diagnostics)."""
+    return db.query(
+        "SELECT substr(e.date,1,4) AS year, COUNT(b.bout_id) AS bouts, COUNT(p.total_rounds) AS with_total, "
+        "COUNT(p.p1_ko) AS with_method, COUNT(p.p1_open) AS with_open "
+        "FROM bouts b JOIN events e ON e.event_id=b.event_id LEFT JOIN bout_props p ON p.bout_id=b.bout_id "
+        "WHERE e.date >= ? GROUP BY year ORDER BY year", (BACKFILL_FROM,))
 
 
 def upcoming_line(event_id: str, f1_id: str, f2_id: str) -> tuple[str | None, float] | None:
@@ -610,4 +816,4 @@ def coverage() -> dict[str, Any]:
         "WHERE e.date >= ? GROUP BY year ORDER BY year", (BACKFILL_FROM,))
     first = db.query("SELECT MIN(e.date) AS d FROM bout_favourites f JOIN events e ON e.event_id=f.event_id")[0]["d"]
     return {"upcoming_bouts": up["bouts"] or 0, "upcoming_with_favourite": up["with_favourite"] or 0,
-            "first_event_with_line": first, "by_year": by_year}
+            "first_event_with_line": first, "by_year": by_year, "props_by_year": props_coverage()}

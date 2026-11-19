@@ -79,8 +79,11 @@ def export_model(bundle: dict | None = None) -> dict[str, Any] | None:
     rm = m.rounds
     rp = rm if isinstance(rm, F.RoundPrior) else rm.prior
     fit = None if isinstance(rm, F.RoundPrior) else rm.fit_
+    rcols = rm.columns() if hasattr(rm, "columns") else (list(F.ROUND_SIDE), list(F.ROUND_CONTEXT), [])
+    if rcols[2]:
+        raise ValueError("the simulator's round model cannot use bout-level betting columns")
     round_model = None if fit is None or rm.weight <= 0 else {
-        "side": list(F.ROUND_SIDE), "context": list(F.ROUND_CONTEXT), "weight": float(rm.weight),
+        "side": list(rcols[0]), "context": list(rcols[1]), "weight": float(rm.weight),
         "med": [float(v) for v in fit["med"]], "mean": [float(v) for v in fit["mean"]],
         "scale": [float(v) for v in fit["scale"]],
         "beta": {str(s): [float(v) for v in fit["beta"][s]] for s in (0, 1)}}
@@ -118,6 +121,7 @@ def fighter_snapshots(ctx=None) -> dict[str, dict[str, Any]]:
     extras = F._live_extras(ctx)
     ratings = F._live_ratings(ctx)
     career, _ = F._live_sequential(ctx)
+    pace = F._live_pace(ctx)
     today = date.today()
     out: dict[str, dict[str, Any]] = {}
     for y in sorted(by_year):
@@ -128,7 +132,7 @@ def fighter_snapshots(ctx=None) -> dict[str, dict[str, Any]]:
         if not ids:
             continue
         A = F._side(st, ids, when, phys, dob, extras, None, None, None)
-        F._attach_sequential(A, ids, when, ratings, career)
+        F._attach_sequential(A, ids, when, ratings, career, pace=pace)
         for c in F.REPL_SIDE:
             A[c] = math.nan
         # a dream fight is booked in advance: no short-notice replacement (so the stats-only model's fight-week shift,

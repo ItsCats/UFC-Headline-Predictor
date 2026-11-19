@@ -85,6 +85,11 @@ were not the main event.
 - When the model says KO 60–70% it happens 55.3% (n=206); submission 40–50% happens 32.4% (n=108); decision above 70%
   happens 68.3% (n=517).
 - The rolling prior outcome log loss is 1.718. The 1.6195 quoted as a "prior baseline" is the v1 model's score.
+- Update (v7, 2026-11-18, MEASURED, 5,831 bouts 2015-2026): method given the winner is now 54.1% for stats only and
+  54.7% with betting odds (always decision: 49.3%); method log loss 0.9416 / 0.9358. The gain comes from pooling the
+  with-betting-odds method split with ESPN's total-rounds and method-of-victory odds (outcome log loss −0.0059,
+  −0.0088 to −0.0027). Round-by-round pace, cage size and home × crowd did not help (`docs/METHODOLOGY.md` section
+  11, "Method and round inputs").
 
 **Winner confidence is too high at the top.** Above 80% confidence the model averaged 86.3% and was right 77.8%
 (n=374). After the leak fix and regularisation, calibration is fine and temperature scaling adds nothing (fitted T
