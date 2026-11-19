@@ -250,6 +250,143 @@ def potn_offset(miss_a, miss_b, fin_a, fin_b) -> np.ndarray:
     return np.log(np.clip(m, 1e-3, 1.0))
 
 
+# =============================================================================================== tested inputs (off)
+# Computed for every training row and every live bout, but no scorer uses them (AWARD_FEATURES): each was tested in the
+# year-by-year backtest and did not clearly help (docs/METHODOLOGY.md section 13, "BonusCast 2.0 candidates"). To try
+# one again, add its columns to AWARD_FEATURES.
+RANK_INPUTS = ["rank_n", "rank_best", "rank_worst", "rank_both", "rank_p4p", "title_shot"]       # research item #36
+SEGMENT_INPUTS = ["main_card", "early_prelims", "segment_pos", "segment_from_bottom", "featured_prelim",
+                  "main_card_opener"]                                                            # research item #38
+HIGHLIGHT_INPUTS = ["highlight_sum", "highlight_max", "highlight_n", "head_kick_sum", "spin_fly_sum"]   # item #37
+EXTRA_INPUTS = RANK_INPUTS + SEGMENT_INPUTS + HIGHLIGHT_INPUTS
+UNRANKED = 16                # rank value of a fighter outside the top 15 (0 = champion)
+TITLE_SHOT_RANK = 5          # non-title bout between two top-5 fighters of the same division
+
+
+def rank_inputs(snapshot, ids_a: list, ids_b: list, titles: list) -> pd.DataFrame:
+    """Ranking status of each bout from the latest rankings snapshot published BEFORE the event day
+    (``RankingsHistory.at(event date)``; None -> all NaN, e.g. before the Wikipedia history starts in September 2017).
+    Columns: ranked fighters (0-2), best / worst rank (0 = champion, UNRANKED = outside the top 15), both ranked,
+    fighters on a pound-for-pound list, and a "title-shot" bout (not a title fight, both in the same division's top 5)."""
+    n = len(ids_a)
+    out = {c: np.full(n, np.nan) for c in RANK_INPUTS}
+    if snapshot is None:
+        return pd.DataFrame(out)
+    for i, (fa, fb, t) in enumerate(zip(ids_a, ids_b, titles)):
+        da, ra = snapshot.rank.get(fa, (None, UNRANKED)) if fa else (None, UNRANKED)
+        db_, rb = snapshot.rank.get(fb, (None, UNRANKED)) if fb else (None, UNRANKED)
+        out["rank_n"][i] = float(ra < UNRANKED) + float(rb < UNRANKED)
+        out["rank_best"][i], out["rank_worst"][i] = min(ra, rb), max(ra, rb)
+        out["rank_both"][i] = float(ra < UNRANKED and rb < UNRANKED)
+        out["rank_p4p"][i] = float(bool(fa) and fa in snapshot.p4p) + float(bool(fb) and fb in snapshot.p4p)
+        out["title_shot"][i] = float(not t and da is not None and da == db_ and max(ra, rb) <= TITLE_SHOT_RANK)
+    return pd.DataFrame(out)
+
+
+def segment_inputs(event_id: str | None, ids_a: list, ids_b: list) -> pd.DataFrame:
+    """Each bout's card segment from ESPN's schedule of the same event (``bout_start_times``: main card / prelims /
+    early prelims; listed before the event and kept for past events since 2015), in card order (the rows are main
+    event first). Only when ESPN lists every bout of the card, else all NaN - the existing slot features then carry
+    the position alone. ESPN's bout order itself matched the stored order on every matched bout, so only the segments
+    are new."""
+    n = len(ids_a)
+    out = {c: np.full(n, np.nan) for c in SEGMENT_INPUTS}
+    rows = []
+    if event_id:
+        try:
+            rows = db.query("SELECT fighter1_id, fighter2_id, card_segment FROM bout_start_times WHERE event_id=?", (event_id,))
+        except Exception:
+            rows = []
+    seg = {frozenset((r["fighter1_id"], r["fighter2_id"])): r["card_segment"] for r in rows
+           if r["fighter1_id"] and r["fighter2_id"] and r["card_segment"]}
+    s = [seg.get(frozenset((a, b))) if a and b else None for a, b in zip(ids_a, ids_b)]
+    if not n or any(x is None for x in s):
+        return pd.DataFrame(out)
+    pos: dict[str, int] = {}
+    size = {x: s.count(x) for x in set(s)}
+    for i, x in enumerate(s):
+        p = pos.get(x, 0)
+        pos[x] = p + 1
+        out["main_card"][i] = float(x == "main")
+        out["early_prelims"][i] = float(x == "prelims2")
+        out["segment_pos"][i] = float(p)
+        out["segment_from_bottom"][i] = float(size[x] - 1 - p)
+        out["featured_prelim"][i] = float(x == "prelims1" and p == 0)
+        out["main_card_opener"][i] = float(x == "main" and p == size[x] - 1)
+    return pd.DataFrame(out)
+
+
+_HEAD_KICK = re.compile(r"kick to head|head kick", re.I)
+_SPIN = re.compile(r"spinning|wheel kick|\bspin\b", re.I)
+_FLY = re.compile(r"flying|jumping|superman", re.I)
+
+
+class HighlightHistory:
+    """Each fighter's highlight finishes at events strictly before a date, from the UFCStats finish details of the
+    ``bouts`` table: head-kick knockouts, spinning attacks (back fist, back elbow, back / wheel kick) and flying
+    attacks (flying knee, flying triangle). Only wins count."""
+
+    def __init__(self):
+        try:
+            rows = db.query("SELECT b.winner_id, b.method, b.details, e.date FROM bouts b JOIN events e USING(event_id) "
+                            "WHERE e.status='completed' AND b.winner_id IS NOT NULL AND b.method IN ('KO/TKO','SUB') "
+                            "ORDER BY e.date")
+        except Exception:
+            rows = []
+        self.by: dict[str, tuple[list[str], list[tuple[float, float, float]]]] = {}
+        for r in rows:
+            det = r["details"] or ""
+            hk = float(r["method"] == "KO/TKO" and bool(_HEAD_KICK.search(det)))
+            sf = float(bool(_SPIN.search(det)) or bool(_FLY.search(det)))
+            if not (hk or sf):
+                continue
+            ds, cs = self.by.setdefault(r["winner_id"], ([], []))
+            prev = cs[-1] if cs else (0.0, 0.0, 0.0)
+            ds.append(r["date"])
+            cs.append((prev[0] + hk, prev[1] + sf, prev[2] + 1.0))
+
+    def counts(self, f: str | None, when: str) -> tuple[float, float, float]:
+        """(head-kick KOs, spinning / flying finishes, highlight finishes) of ``f`` before ``when``."""
+        import bisect
+
+        if not f or f not in self.by:
+            return 0.0, 0.0, 0.0
+        ds, cs = self.by[f]
+        j = bisect.bisect_left(ds, when)
+        return cs[j - 1] if j else (0.0, 0.0, 0.0)
+
+
+def highlight_inputs(hh: HighlightHistory, ids_a: list, ids_b: list, when: str) -> pd.DataFrame:
+    A = np.array([hh.counts(f, when) for f in ids_a], dtype=float).reshape(-1, 3)
+    B = np.array([hh.counts(f, when) for f in ids_b], dtype=float).reshape(-1, 3)
+    return pd.DataFrame({"highlight_sum": A[:, 2] + B[:, 2], "highlight_max": np.fmax(A[:, 2], B[:, 2]),
+                         "highlight_n": (A[:, 2] > 0).astype(float) + (B[:, 2] > 0).astype(float),
+                         "head_kick_sum": A[:, 0] + B[:, 0], "spin_fly_sum": A[:, 1] + B[:, 1]})
+
+
+def _rankings():
+    try:
+        from .features.context import RankingsHistory
+
+        return RankingsHistory()
+    except Exception as exc:     # pragma: no cover - a database without the rankings tables
+        log.warning("BonusCast: no rankings history (%s)", exc)
+        return None
+
+
+def extra_inputs(ranks, hh: HighlightHistory, event_id: str | None, ids_a: list, ids_b: list, when: str,
+                 titles: list) -> pd.DataFrame:
+    """The tested-but-off inputs of one card (rows in card order, main event first), all point-in-time."""
+    snap = None
+    if ranks is not None:
+        try:
+            snap = ranks.at(when)
+        except Exception:
+            snap = None
+    return pd.concat([rank_inputs(snap, ids_a, ids_b, titles), segment_inputs(event_id, ids_a, ids_b),
+                      highlight_inputs(hh, ids_a, ids_b, when)], axis=1)[EXTRA_INPUTS]
+
+
 def _nanmean(M: np.ndarray) -> np.ndarray:
     """Column means ignoring NaN (NaN where both values are missing, without a warning)."""
     if M.shape[1] == 0:
@@ -384,6 +521,7 @@ def training_rows(history=None, start: str = TRAIN_START) -> pd.DataFrame:
         return pd.DataFrame(columns=FEATURES + ["fotn", "potn", "card", "date", "bout_id"])
     bh = BonusHistory(history.bouts)
     wm = weight_misses()
+    ranks, hh = _rankings(), HighlightHistory()
     phys, dob = _phys()
     parts = []
     for eid, g in b.groupby("event_id", sort=False):
@@ -408,6 +546,9 @@ def training_rows(history=None, start: str = TRAIN_START) -> pd.DataFrame:
         X["bout_id"] = g["bout_id"].to_numpy()
         X["f1"], X["f2"] = f1, f2
         X["a_fin"], X["b_fin"] = side_finish(A), side_finish(B)
+        E = extra_inputs(ranks, hh, eid, f1, f2, d, [bool(t) for t in g["is_title_bout"]])
+        for c in EXTRA_INPUTS:
+            X[c] = E[c].to_numpy()
         parts.append(X)
     D = pd.concat(parts, ignore_index=True).sort_values(["date", "card"], kind="stable").reset_index(drop=True)
     return D
@@ -863,6 +1004,9 @@ def predict_card(event: dict, bundle: dict | None = None, ctx=None, picks: dict 
     ctx_rows["miss_n"] = miss_a + miss_b
     X = bout_features(A, B, ctx_rows, ha, hb)
     X["miss_a"], X["miss_b"], X["a_fin"], X["b_fin"] = miss_a, miss_b, side_finish(A), side_finish(B)
+    E = extra_inputs(getattr(ctx, "ranks", None), HighlightHistory(), event.get("event_id"), ids_a, ids_b, when, titles)
+    for c in EXTRA_INPUTS:          # tested inputs: no scorer uses them unless AWARD_FEATURES lists them
+        X[c] = E[c].to_numpy()
     k = bundle.get("k") or DEFAULT_K
     p = {a: normalise_card(card_scores(bundle["models"][a], X, a), k[a]) for a in ("fotn", "potn")}
     names_a = [ctx.names.get(f, r["fighter1_name"]) if f else r["fighter1_name"] for f, r in zip(ids_a, card)]

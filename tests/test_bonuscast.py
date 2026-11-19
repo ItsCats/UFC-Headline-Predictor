@@ -175,6 +175,81 @@ def test_weight_misses_from_weigh_in_reports_only(tmp_db):
     assert BC.weight_misses() == {("a", "2020-01-01"), ("d", "2020-02-01")}
 
 
+def _snapshot(published_at, entries):
+    """entries: (division, rank, is_champion, fighter_id)."""
+    with db.session() as conn:
+        sid = conn.execute("INSERT INTO rankings_snapshots(source, published_at, revision_id, n_entries) VALUES "
+                           "('wikipedia', ?, ?, ?)", (published_at, published_at, len(entries))).lastrowid
+        for d, r, c, f in entries:
+            conn.execute("INSERT INTO ranking_entries(snapshot_id, division, rank, is_champion, is_interim, fighter_name, "
+                         "fighter_id) VALUES (?,?,?,?,0,?,?)", (sid, d, r, c, f.upper(), f))
+
+
+def test_rank_inputs_use_rankings_published_before_the_event_day(tmp_db):
+    from ufcpredictor.features.context import RankingsHistory
+
+    _snapshot("2020-01-01T10:00:00Z", [("Lightweight", 0, 1, "champ"), ("Lightweight", 3, 0, "a"), ("Lightweight", 5, 0, "b"),
+                                      ("P4P", 2, 0, "champ")])
+    # published on the event day: the card is settled by then, so it must not be used for that event
+    _snapshot("2020-01-11T03:00:00Z", [("Lightweight", 0, 1, "a"), ("Lightweight", 1, 0, "b"), ("Lightweight", 2, 0, "c")])
+    R = RankingsHistory()
+    ids_a, ids_b, titles = ["a", "champ", "c"], ["b", "x", "y"], [False, True, False]
+    E = BC.extra_inputs(R, BC.HighlightHistory(), None, ids_a, ids_b, "2020-01-11", titles)
+    assert E["rank_n"].tolist() == [2.0, 1.0, 0.0]
+    assert E["rank_best"].tolist() == [3.0, 0.0, BC.UNRANKED] and E["rank_worst"].tolist() == [5.0, BC.UNRANKED, BC.UNRANKED]
+    assert E["rank_both"].tolist() == [1.0, 0.0, 0.0] and E["rank_p4p"].tolist() == [0.0, 1.0, 0.0]
+    assert E["title_shot"].tolist() == [1.0, 0.0, 0.0]       # two top-5 contenders, not a title fight
+    later = BC.extra_inputs(R, BC.HighlightHistory(), None, ids_a, ids_b, "2020-01-12", titles)
+    assert later["rank_best"].tolist()[0] == 0.0             # the next day the newer snapshot applies
+    # before the first snapshot: unknown (NaN, imputed to a constant within the card), not "unranked"
+    early = BC.extra_inputs(R, BC.HighlightHistory(), None, ids_a, ids_b, "2019-12-31", titles)
+    assert early[BC.RANK_INPUTS].isna().all().all()
+
+
+def test_segment_inputs_from_the_same_event_only(tmp_db):
+    with db.session() as conn:
+        for cid, ev, a, b, seg in (("1", "e1", "a", "b", "main"), ("2", "e1", "c", "d", "main"), ("3", "e1", "e", "f", "prelims1"),
+                                   ("4", "e1", "g", "h", "prelims1"), ("5", "e1", "i", "j", "prelims2"),
+                                   ("6", "e2", "a", "b", "prelims2"), ("7", "e3", "a", "b", "main")):
+            conn.execute("INSERT INTO bout_start_times(espn_competition_id, espn_event_id, event_id, fighter1_id, fighter2_id, "
+                         "card_segment) VALUES (?,?,?,?,?,?)", (cid, ev, ev, a, b, seg))
+    S = BC.segment_inputs("e1", ["a", "d", "e", "h", "i"], ["b", "c", "f", "g", "j"])   # corner order does not matter
+    assert S["main_card"].tolist() == [1, 1, 0, 0, 0] and S["early_prelims"].tolist() == [0, 0, 0, 0, 1]
+    assert S["segment_pos"].tolist() == [0, 1, 0, 1, 0] and S["segment_from_bottom"].tolist() == [1, 0, 1, 0, 0]
+    assert S["featured_prelim"].tolist() == [0, 0, 1, 0, 0] and S["main_card_opener"].tolist() == [0, 1, 0, 0, 0]
+    # e3 lists only one of the two bouts: no segments for that card (the slot features carry the position alone)
+    assert BC.segment_inputs("e3", ["a", "c"], ["b", "d"]).isna().all().all()
+    assert BC.segment_inputs(None, ["a"], ["b"]).isna().all().all()
+
+
+def test_highlight_history_is_point_in_time(tmp_db):
+    with db.session() as conn:
+        for eid, d in (("e1", "2020-01-01"), ("e2", "2020-02-01"), ("e3", "2020-03-01")):
+            conn.execute("INSERT INTO events(event_id, name, date, status, source) VALUES (?,?,?,'completed','test')", (eid, eid, d))
+        for bid, eid, w, m, det in (("b1", "e1", "a", "KO/TKO", "Kick to Head At Distance"),
+                                    ("b2", "e2", "a", "KO/TKO", "Spinning Back Fist Head"),
+                                    ("b3", "e2", "c", "SUB", "Flying Triangle"),
+                                    ("b4", "e3", "a", "KO/TKO", "Punch to Head At Distance"),
+                                    ("b5", "e3", "c", "KO/TKO", "Kick to Head At Distance")):
+            conn.execute("INSERT INTO bouts(bout_id, event_id, bout_order, fighter1_id, fighter2_id, fighter1_name, fighter2_name, "
+                         "winner_id, result, method, details, source) VALUES (?,?,0,?,'z','A','Z',?,'win',?,?,'test')",
+                         (bid, eid, w, w, m, det))
+    h = BC.HighlightHistory()
+    assert h.counts("a", "2020-01-01") == (0.0, 0.0, 0.0)          # the event itself is not known yet
+    assert h.counts("a", "2020-02-01") == (1.0, 0.0, 1.0)
+    assert h.counts("a", "2020-03-01") == (1.0, 1.0, 2.0)          # a punch KO is not a highlight finish
+    assert h.counts("a", "2021-01-01") == (1.0, 1.0, 2.0)
+    assert h.counts("c", "2020-03-01") == (0.0, 1.0, 1.0) and h.counts("z", "2021-01-01") == (0.0, 0.0, 0.0)
+    E = BC.highlight_inputs(h, ["a"], ["c"], "2021-01-01")
+    assert E.iloc[0].to_dict() == {"highlight_sum": 4.0, "highlight_max": 2.0, "highlight_n": 2.0, "head_kick_sum": 2.0,
+                                   "spin_fly_sum": 2.0}
+
+
+def test_tested_inputs_are_switched_off():
+    for a in ("fotn", "potn"):
+        assert not set(BC.EXTRA_INPUTS) & set(BC.AWARD_FEATURES[a])
+
+
 def test_potn_eligibility_rule():
     off = BC.potn_offset([0, 1, 0, 1], [0, 0, 1, 1], [0.3, 0.3, 0.3, 0.3], [0.1, 0.1, 0.1, 0.1])
     m = np.exp(off)
@@ -347,3 +422,5 @@ def test_train_live_log_and_score(tmp_db):
     after = BC.training_rows()
     after = after[after["date"] < T].reset_index(drop=True)
     pd.testing.assert_frame_equal(before[BC.FEATURES], after[BC.FEATURES])
+    pd.testing.assert_frame_equal(before[BC.EXTRA_INPUTS], after[BC.EXTRA_INPUTS])
+    assert all(c in ev["bouts"][0] for c in ("p_fotn", "p_potn")) and not any(c in ev["bouts"][0] for c in BC.EXTRA_INPUTS)
