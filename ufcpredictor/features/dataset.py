@@ -31,7 +31,8 @@ from .builder import EventSpec, FeatureContext, article_for_features, pair_featu
 from .candidates import FighterScorer, generate_pairs
 
 log = get_logger("features.dataset")
-FEATURE_VERSION = "f10"   # f6: as-of nationality/popularity availability, champion overrides; f10: next-fight features
+FEATURE_VERSION = "f11"   # f6: as-of nationality/popularity availability, champion overrides; f10: next-fight features;
+#                          f11 (CardCast 6.0): Wikidata regional ties + cancelled pairings (booking_notes)
 HARD_NEGATIVES = 30
 STAGE_A_NEGATIVES = 100
 STAGE_A_START = "2005-01-01"

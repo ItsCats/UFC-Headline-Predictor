@@ -1090,7 +1090,7 @@ def step_wikidata(progress: Progress = _noop, full: bool = False) -> dict[str, A
 
 def step_wikipedia_pageviews_intl(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
     """Monthly pageviews of the fighters' articles in other languages (one request per article and month; resumes
-    within a time budget - the first backfill of ~3,000 articles takes about 40 minutes with an access token)."""
+    within a time budget - the first backfill of ~4,300 articles takes about 55 minutes with an access token)."""
     import os
 
     from ..sources import wikidata

@@ -155,8 +155,50 @@ Four new data types were collected for every fighter / event and tested one at a
    announcements such as "X was then granted a title shot" are never used); title fights excluded. 40 bouts
    (2002-2026). Feature: a fighter coming off an eliminator win, and that × title fight.
 
+Daily pipeline (`ingest/pipeline.py`): step `wikidata` (new fighters, and every fighter again after 90 days; first run
+about 100 requests), step `wikipedia_pageviews_intl` (20-minute budget per run, resumes where it stopped; the first
+backfill of ~4,300 articles is about 55 minutes with the access token, i.e. three daily runs; afterwards one request
+per article and month, only for fighters with a UFC bout in the last 3 years or on a scheduled card), and the booking
+notes inside `wikipedia_events` (parsed from the articles `fight_week` already fetched: no request, ~40 s the first
+time, seconds afterwards). All Wikimedia requests go through a polite fetcher that waits as `Retry-After` says, widens
+its spacing after a 429 and never records a 429 as a failed title; the English pageview step now uses it too.
+
 None of these are stage-A (retrieval) inputs, so an ablation of their matchup columns compares models on identical
-candidate sets. CARDCAST_RESULTS_PLACEHOLDER
+candidate sets.
+
+Results (same database and feature store, so every variant sees identical candidates):
+
+Conditional-logit ablation (§7 recipe, test years 2017-2026, 60 days ahead, 413 events; "not yet announced" = 262 events
+whose pairing was not public at the cutoff):
+
+| Variant | Top-1 | Top-3 | Top-5 | Log loss | Not yet announced: log loss |
+|---|---|---|---|---|---|
+| Without the four new data types (CardCast 5.5 inputs) | 15.0% | 20.6% | 24.0% | 4.549 | 5.031 |
+| + regional ties only | 15.3% | 21.5% | 24.7% | 4.501 | 4.985 |
+| + cancelled pairings only | 14.5% | 20.3% | 23.5% | 4.532 | 4.998 |
+| + title eliminator only | 14.5% | 20.6% | 23.7% | 4.548 | 5.020 |
+| + all-language pageviews only | not testable (see below) | | | | |
+| **regional ties + cancelled pairings (adopted)** | 14.5% | 21.3% | 24.0% | **4.481** | **4.949** |
+| all four | 14.3% | 21.3% | 24.7% | 4.483 | 4.944 |
+
+Walk-forward backtest, quick mode (conditional logit + LightGBM ranker + their ensemble, all 13 test years
+2014-2026, 541 events, same folds and embargo as §7):
+
+| Ensemble | Top-1 | Top-3 | Top-5 | Log loss | Fighter top-5 | Not yet announced (60 d, 360 events): top-5 / log loss |
+|---|---|---|---|---|---|---|
+| without the new data | 13.1% | 19.0% | 24.2% | 4.460 | 36.2% | 5.8% / 4.870 |
+| **CardCast 6.0 (ties + cancellations)** | 12.6% | 20.0% | 23.8% | **4.401** | **38.3%** | **6.4% / 4.817** |
+
+Log loss improves at every horizon (30 / 60 / 90 / 120 / 150 days: 4.136 → 4.076, 4.460 → 4.401, 4.553 → 4.485,
+4.608 → 4.539, 4.547 → 4.502) and for each model on its own (conditional logit 4.549 → 4.487, LightGBM ranker
+4.848 → 4.712); pair top-1 moves by 3 of 541 events, within noise. Adopted: regional ties and cancelled pairings
+(feature version **f11 = CardCast 6.0**). Not adopted: the title-eliminator columns (no gain on their own, slightly
+worse with the others; only 40 billed bouts) and the all-language pageviews. The English pageview backfill had reached
+only about 230 of 1,302 articles when this was measured - anonymous requests from the shared development IP were
+answered at roughly one per minute (HTTP 429 with `Retry-After`) - so the 95% coverage gate kept both the English and
+the all-language popularity features off, and they could not be tested. The columns stay in the feature store but out
+of the model (`EXCLUDED_PAIR_FEATURES`) until a backtest with full coverage supports them; with the access token the
+daily pipeline uses, the backfill completes in about three daily runs.
 
 ## 5. Models compared
 
@@ -284,7 +326,10 @@ custom/hypothetical predictions and the job controls.
 * Bookings that fall through and fighters' private injury status are invisible to public data.
 * The Paramount era (2026+) and Meta rankings change UFC incentives (no PPV); only ~10 months of such data exist, so
   the model may lag new booking patterns. The era breakdown shows this explicitly.
-* Popularity is approximated by Wikipedia views (English Wikipedia skews to English-speaking audiences).
+* Popularity is approximated by Wikipedia views (English Wikipedia skews to English-speaking audiences). Views of 13
+  other language editions are collected (§4, f11) but not used until their backfill is complete and backtested.
+* Cancelled bouts and eliminator billing come from the current event article, dated by the sources each sentence
+  cites; a sentence edited after the event that cites only pre-event sources would still be read as pre-event.
 * Debuts and returning legends (e.g. a champion coming back after 3+ years) are mostly "other".
 
 ## 10. Future Champions forecast (1-10 years)
@@ -699,6 +744,30 @@ for a ranked fighter the real next opponent is in MatchCast's top 3 about half t
 the roster, with 120–170 plausible opponents in the big divisions and matchmaking driven by availability that no
 public data records, the #1 pick is right about one time in twelve. The probabilities are calibrated, so a 10% pick
 is a 10% pick.
+
+**MatchCast 1.5 (2026-11-18): new data.** Three of the data types collected for CardCast 6.0 (above) were tested as
+pair features: a cancelled booking of F vs X visible at T, after their last meeting (`cancel_before`, days since, was
+it a main event); a title-eliminator win (`f_won_elim`, `x_won_elim`) and "eliminator winner vs the champion of the
+division" (`elim_title_pair`); and regional ties (born / living / citizen, affinity table) of both fighters to a card
+held 0-45 days after T. In the backtest the real opponent was a cancelled-before pairing in 352 of 11,830 choice sets
+(6.3% of such rows were the real opponent, against 0.7% of the others; `nf_listed_before` from the rankings / roster
+notes finds 195); `elim_title_pair` fired 50 times and was the real pairing 34 times. Same rolling backtest as below,
+9,317 predictions:
+
+| Variant | LightGBM top-1 / top-3 / top-5 | LightGBM log loss | Conditional logit log loss |
+|---|---|---|---|
+| MatchCast 1.0 features | 12.2% / 28.0% / 38.3% | 3.210 | 3.294 |
+| + cancelled pairings | 12.2% / 28.1% / 38.5% | 3.204 | |
+| + title eliminators | 12.0% / 28.2% / 37.9% | 3.216 | |
+| + regional ties to upcoming cards | 11.9% / 28.1% / 38.1% | 3.214 | |
+| **+ cancelled pairings + title eliminators (adopted)** | **12.7% / 28.7% / 39.0%** | **3.202** | **3.286** |
+| + cancelled pairings + regional ties | 12.2% / 28.6% / 38.7% | 3.203 | 3.286 |
+| all three | 12.4% / 28.5% / 38.5% | 3.201 | |
+
+Cancelled pairings carry the gain; the eliminator flag adds a little on top of them (on its own it is too rare to
+move the totals), and the regional ties did not help, so they are left out. All-language pageviews could not be tested
+(no coverage yet, see §4). The selected model is still LightGBM. Explanations name the new factors ("Booked before, the
+bout fell through", "Title eliminator winner vs the champion"). The tables above this paragraph describe MatchCast 1.0.
 
 **Live.** `python -m ufcpredictor matchcast` trains (with the year-by-year backtest weekly in the pipeline, ~15–25
 minutes; `--no-backtest` daily). The "track" step (`live_record.run`) scores announcements and logs today's #1 and top

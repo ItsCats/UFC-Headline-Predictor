@@ -11,9 +11,11 @@ NAMES = {
     # internal version = fight_picks.feature_signature() (v5: with-betting-odds and stats-only variants -> 3.0;
     # v6: fight-week shift for short-notice replacements -> 3.5)
     "fight": ("KnockoutCast", "Fight picks: winner, method and round of every fight"),
+    # internal version = FEATURE_VERSION (f11: Wikidata regional ties + cancelled pairings -> 6.0)
     "headliner": ("CardCast", "Who will headline each UFC event"),
     "champions": ("CrownCast", "Each fighter's chance of winning a UFC title"),
     "simulator": ("FightSim", "Any two fighters, as they were in any year"),
+    # internal version = matchcast.MODEL_VERSION (2: cancelled pairings + title eliminators -> 1.5)
     "matchcast": ("MatchCast", "Each fighter's most likely next opponent"),
     "bonus": ("BonusCast", "Fight of the Night and Performance of the Night chances for every fight"),
 }
