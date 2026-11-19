@@ -28,7 +28,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote, urljoin
@@ -48,6 +48,7 @@ FIRST_YEAR = 2024               # the first year the commission publishes result
 MIN_INTERVAL = 3.0              # seconds between requests (a state agency's site)
 LIST_TTL = 24 * 3600.0
 STATUS_VERSION = "1"
+SETTLE_DAYS = 14             # a PDF dated within this many days that matches no completed UFC card is retried later
 
 ProgressFn = Callable[[float, str], None]
 
@@ -240,13 +241,18 @@ def update(progress: ProgressFn | None = None, max_minutes: float = 5.0, http: H
             log.warning("NAC results page %s unavailable: %s", year, exc)
             continue
         todo += [p for p in list_pdfs(html) if p["url"] not in done]
+    recent = (today - timedelta(days=SETTLE_DAYS)).isoformat()
+    handled = 0
     for k, p in enumerate(todo):
         if time.monotonic() - t0 > max_minutes * 60:
             out["stopped_early"] = True
             break
+        handled = k + 1
         if progress and k % 5 == 0:
             progress(k / max(1, len(todo)), f"NAC results {k}/{len(todo)}")
         event_id = _nevada_ufc_event(p["date"])
+        if event_id is None and p["date"] >= recent:
+            continue        # not (yet) a completed UFC card in our database: look again on a later run
         n_rows = n_link = 0
         if event_id is not None:
             try:
@@ -268,7 +274,7 @@ def update(progress: ProgressFn | None = None, max_minutes: float = 5.0, http: H
             conn.execute("INSERT OR REPLACE INTO nac_status(pdf_url, event_date, event_id, n_bouts, n_linked, done_at, "
                          "version) VALUES (?,?,?,?,?,?,?)",
                          (p["url"], p["date"], event_id, n_rows, n_link, db.utcnow_iso(), STATUS_VERSION))
-    out["remaining"] = max(0, len(todo) - out["pdfs"] - out["failed"])
+    out["remaining"] = len(todo) - handled
     return out
 
 

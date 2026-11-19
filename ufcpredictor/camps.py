@@ -28,7 +28,7 @@ _GENERIC = {"mma", "team", "academy", "the", "gym", "fight", "club", "training",
 
 def camp_key(team: str | None) -> str:
     """Comparison key of a camp name ("Jackson Wink MMA Academy" and "Jackson-Wink MMA" -> "jackson wink")."""
-    t = re.sub(r"[^a-z0-9 ]", " ", strip_accents(team or "").lower())
+    t = re.sub(r"[^a-z0-9 ]", " ", strip_accents((team or "").split(",")[0]).lower())
     words = [w for w in t.split() if w not in _GENERIC]
     return " ".join(words[:3])
 

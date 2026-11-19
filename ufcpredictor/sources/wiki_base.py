@@ -4,11 +4,13 @@ the fights (KnockoutCast 5.0 test, item #16: travel and time zones crossed to th
 Access: the MediaWiki Action API only (the same programmatic interface and etiquette as ``sources/wikipedia.py``:
 descriptive User-Agent, serial requests, ``maxlag``, the Wikimedia access token from the environment when set),
 through :class:`sources.wikidata.PoliteFetcher` (waits ``Retry-After`` on HTTP 429, widens its spacing, stops at
-its time budget). Without a token this shared IP gets about one request per 8 seconds, so the article is read
-once per fighter at the first bout since ``BACKFILL_FROM`` and again every ``ANCHOR_YEARS`` years of bouts, not
-before every bout: one request per read (the latest revision strictly before the read day, infobox section only;
-revisions are immutable, so cached for good). First reads of every fighter come before second reads, and the
-backfill resumes where it stopped (done reads are rows of ``fighter_bases``, "no revision yet" included).
+its time budget). Without a token this shared IP gets about one request per 8-10 seconds, so the article is not
+read before every bout but on a few bout days per fighter (``next_read``): at the second bout since
+``BACKFILL_FROM`` (most articles are written after the debut), a year later when the article did not exist yet,
+otherwise every ``ANCHOR_YEARS`` years of bouts. One request per read (the latest revision strictly before the read
+day, infobox section only; revisions are immutable, so cached for good). Every fighter's first read comes before
+anyone's second, and the backfill resumes where it stopped (done reads are rows of ``fighter_bases``, "no revision
+yet" included). The same revision also gives the infobox "team" (``parse_team``, the camp test #20).
 
 A bout uses the latest read dated on or before its own day, so the text always comes from a revision older than the
 bout (point in time); the base can be up to ``ANCHOR_YEARS`` years stale. Geocoding is offline (``travel.py``).
@@ -16,6 +18,7 @@ bout (point in time); the base can be up to ``ANCHOR_YEARS`` years stale. Geocod
 from __future__ import annotations
 
 import bisect
+import heapq
 import re
 import time
 from datetime import date, timedelta
@@ -90,14 +93,19 @@ def parse_team(wikitext: str | None) -> str | None:
     return t or None
 
 
-def anchors(dates: list[str], every_years: int = ANCHOR_YEARS) -> list[str]:
-    """Read days for one fighter's sorted bout days: the first bout, then the first bout at least ``every_years``
-    years after the previous read day."""
-    out: list[str] = []
-    for d in dates:
-        if not out or d >= (date.fromisoformat(out[-1]) + timedelta(days=365 * every_years)).isoformat():
-            out.append(d)
-    return out
+def next_read(days: list[str], reads: list[tuple[str, int | None]], every_years: int = ANCHOR_YEARS) -> str | None:
+    """The next read day of one fighter (a bout day), or None. ``days``: the fighter's sorted bout days;
+    ``reads``: (read day, revision id or None) already done, sorted. The first read is at the second bout (articles
+    are usually written after the debut; the first bout when there is only one); after a read that found no
+    article yet, the first bout at least a year later; otherwise the first bout ``every_years`` years later."""
+    if not days:
+        return None
+    if not reads:
+        return days[1] if len(days) > 1 else days[0]
+    last, revid = reads[-1]
+    gap = 365 if revid is None else 365 * every_years
+    after = (date.fromisoformat(last) + timedelta(days=gap)).isoformat()
+    return next((d for d in days if d >= after), None)
 
 
 def _bouts_by_fighter(since: str) -> dict[str, list[tuple[str, str]]]:
@@ -129,8 +137,8 @@ def _query(fetcher: PoliteFetcher, params: dict[str, Any]) -> dict[str, Any]:
 
 def update(progress: ProgressFn | None = None, max_minutes: float = 30.0, since: str = BACKFILL_FROM,
            fetcher: PoliteFetcher | None = None, every_years: int = ANCHOR_YEARS) -> dict[str, Any]:
-    """Read the infobox of each fighter's article as of the day of their first bout since ``since`` and again every
-    ``every_years`` years of bouts (one request each), first reads first, at most ``max_minutes``."""
+    """Read the infobox of each fighter's article as of bout days since ``since`` (``next_read``: one request each),
+    every fighter's first read before anyone's second, at most ``max_minutes``; resumable."""
     db.init_db()
     deadline = time.monotonic() + max_minutes * 60
     if fetcher is None:
@@ -141,19 +149,21 @@ def update(progress: ProgressFn | None = None, max_minutes: float = 30.0, since:
     titles = {r["fighter_id"]: r["wiki_title"] for r in db.query(
         "SELECT fighter_id, wiki_title FROM wiki_titles WHERE wiki_title IS NOT NULL AND wiki_title != ''")}
     bouts = _bouts_by_fighter(since)
-    done = {(r["fighter_id"], r["as_of"]) for r in db.query("SELECT fighter_id, as_of FROM fighter_bases")}
-    todo = []
-    for f, fb in bouts.items():
-        if f in titles:
-            for k, d in enumerate(anchors([d for d, _ in fb], every_years)):
-                if (f, d) not in done:
-                    todo.append((k, -len(fb), d, f))
-    todo.sort()
-    out = {"todo": len(todo), "done": 0, "with_base": 0, "no_revision": 0, "requests": 0, "stopped_early": False}
+    reads: dict[str, list[tuple[str, int | None]]] = {}
+    for r in db.query("SELECT fighter_id, as_of, revid FROM fighter_bases ORDER BY fighter_id, as_of"):
+        reads.setdefault(r["fighter_id"], []).append((r["as_of"], r["revid"]))
+    days = {f: [d for d, _ in fb] for f, fb in bouts.items() if f in titles}
+    heap = []
+    for f, ds in days.items():
+        d = next_read(ds, reads.get(f, []), every_years)
+        if d is not None:
+            heapq.heappush(heap, (len(reads.get(f, [])), -len(ds), d, f))
+    out = {"todo": len(heap), "done": 0, "with_base": 0, "no_revision": 0, "requests": 0, "stopped_early": False}
     try:
-        for n, (_k, _nb, d, f) in enumerate(todo):
-            if progress and n % 25 == 0:
-                progress(n / max(1, len(todo)), f"Wikipedia training bases {n}/{len(todo)}")
+        while heap:
+            k, nb, d, f = heapq.heappop(heap)
+            if progress and out["done"] % 25 == 0:
+                progress(out["done"] / max(1, out["done"] + len(heap) + 1), f"Wikipedia training bases {out['done']}")
             data = _query(fetcher, {"prop": "revisions", "titles": titles[f], "redirects": "1", "rvlimit": "1",
                                     "rvdir": "older", "rvstart": d + "T00:00:00Z", "rvprop": "ids|timestamp|content",
                                     "rvslots": "main", "rvsection": "0"})
@@ -168,6 +178,10 @@ def update(progress: ProgressFn | None = None, max_minutes: float = 30.0, since:
             out["done"] += 1
             out["with_base"] += base is not None
             out["no_revision"] += not rev
+            reads.setdefault(f, []).append((d, rev.get("revid")))
+            nxt = next_read(days[f], reads[f], every_years)
+            if nxt is not None and nxt > d:
+                heapq.heappush(heap, (k + 1, nb, nxt, f))
     except BudgetExceeded:
         out["stopped_early"] = True
     except UFCPError as exc:

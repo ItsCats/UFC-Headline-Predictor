@@ -190,6 +190,44 @@ def test_nac_results_parse_and_link():
                        equal_nan=True)
 
 
+def test_nac_update_reads_only_nevada_ufc_cards(tmp_db, monkeypatch):
+    import datetime
+
+    import httpx
+
+    from ufcpredictor.http import HttpClient
+
+    db.init_db()
+    with db.session() as conn:
+        conn.execute("INSERT INTO events(event_id, name, date, city, region, country, status, source) VALUES "
+                     "('e1', 'UFC Test', '2025-03-01', 'Las Vegas', 'Nevada', 'United States', 'completed', 't')")
+        conn.execute("INSERT INTO bouts(bout_id, event_id, bout_order, fighter1_id, fighter2_id, fighter1_name, fighter2_name, "
+                     "source) "
+                     "VALUES ('x1', 'e1', 0, 'f1', 'f2', 'Max Sample', 'John Tester', 't')")
+    seen = []
+
+    def handler(req):
+        seen.append(str(req.url))
+        if req.url.path.endswith("robots.txt"):
+            return httpx.Response(200, text="User-agent: *\nDisallow: /episerver/\n")
+        if "/results/2025-results/" in req.url.path:
+            return httpx.Response(200, text='<a href="/r/03-01-25MMA_REDACTED.pdf">a</a>'
+                                            '<a href="/r/03-08-25MMA_REDACTED.pdf">b</a>')
+        if req.url.path.endswith(".pdf"):
+            return httpx.Response(200, content=b"%PDF-1.4")
+        return httpx.Response(404)
+
+    monkeypatch.setattr(nac.shutil, "which", lambda name: "/usr/bin/pdftotext")
+    monkeypatch.setattr(nac, "pdf_text", lambda content: NAC_TEXT)
+    http = HttpClient("nac", min_interval=0.0, max_retries=0, transport=httpx.MockTransport(handler))
+    out = nac.update(http=http, first_year=2025, today=datetime.date(2025, 12, 31))
+    assert out["pdfs"] == 1 and out["linked"] == 2 and out["remaining"] == 0
+    assert sum(u.endswith(".pdf") for u in seen) == 1          # the 03-08 card is not a UFC card in Nevada: not read
+    w = nac.weighins_by_bout()
+    assert w[("x1", "f2")]["weight_lbs"] == 156.0 and w[("x1", "f1")]["referee"] == "Ann Ref"
+    assert nac.update(http=http, first_year=2025, today=datetime.date(2025, 12, 31))["pdfs"] == 0   # resumable
+
+
 def test_wikipedia_base_and_team_parsing():
     text = """{{Infobox martial artist
 | name = Someone
@@ -202,8 +240,12 @@ def test_wikipedia_base_and_team_parsing():
     assert WB.parse_team(text) == "Jackson Wink MMA Academy"
     assert WB.parse_team("| team = [[Nova União (mixed martial arts)|Nova União]]/Kimura\n") == "Nova União"
     assert WB.parse_base("| fightingoutof =\n| team = X\n") is None and WB.parse_base(None) is None
-    assert WB.anchors(["2010-01-01", "2011-05-01", "2013-01-02", "2013-06-01", "2016-03-01"], 3) == \
-        ["2010-01-01", "2013-01-02", "2016-03-01"]
+    days = ["2010-01-01", "2011-05-01", "2012-01-02", "2013-06-01", "2016-03-01"]
+    assert WB.next_read(days, []) == "2011-05-01"                                     # the second bout
+    assert WB.next_read(days, [("2011-05-01", None)]) == "2013-06-01"                # no article yet: a year later
+    assert WB.next_read(days, [("2011-05-01", 7)]) == "2016-03-01"                   # found: three years later
+    assert WB.next_read(days, [("2011-05-01", 7), ("2016-03-01", 9)]) is None
+    assert WB.next_read(["2020-01-01"], []) == "2020-01-01" and WB.next_read([], []) is None
 
 
 def test_wikipedia_reads_are_used_only_for_later_bouts(tmp_db):
@@ -276,8 +318,9 @@ def test_wiki_base_update_reads_a_revision_before_each_read_day(tmp_db):
 
     http = HttpClient("t", min_interval=0.0, max_retries=0, transport=httpx.MockTransport(handler), respect_robots=False)
     out = WB.update(fetcher=PoliteFetcher(http, auth={}, base_interval=0.0), since="2000-01-01")
-    first = db.query("SELECT MIN(e.date) d FROM bouts b JOIN events e ON e.event_id=b.event_id "
-                     "WHERE ? IN (b.fighter1_id, b.fighter2_id)", (f,))[0]["d"]
+    days = [r["d"] for r in db.query("SELECT e.date d FROM bouts b JOIN events e ON e.event_id=b.event_id "
+                                     "WHERE ? IN (b.fighter1_id, b.fighter2_id) ORDER BY e.date", (f,))]
+    first = days[1]                                         # read at the second bout
     assert out["done"] == 1 and out["with_base"] == 1 and len(seen) == 1
     assert seen[0]["rvstart"] == first + "T00:00:00Z" and seen[0]["rvdir"] == "older" and seen[0]["rvsection"] == "0"
     row = db.query("SELECT * FROM fighter_bases")[0]

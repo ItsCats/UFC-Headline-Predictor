@@ -17,6 +17,11 @@ inside information or betting advice.
 | Wikipedia / Wikimedia REST API | rankings history, event lists, pageviews | text under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | UFC.com rankings, Octagon API, Sherdog | current rankings / nationality fallback | respective sites' terms; robots.txt respected |
 | World Bank open data API | country populations (fighters per million) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| Nevada Athletic Commission results PDFs (boxing.nv.gov) | weigh-in weights and referees of UFC cards in Nevada (hidden test input) | public records; robots.txt respected |
+
+`ufcpredictor/seed/geo_places.json.gz` (coordinates and time zones of training bases and venues, a hidden test input)
+is derived from [GeoNames](https://www.geonames.org) (via the geonamescache package), licensed
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 The application respects robots.txt, rate limits and `Retry-After`, identifies itself with a descriptive
 User-Agent and never bypasses anti-bot protections.
