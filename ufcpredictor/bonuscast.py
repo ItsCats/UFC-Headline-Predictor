@@ -274,7 +274,14 @@ RANK_INPUTS = ["rank_n", "rank_best", "rank_worst", "rank_both", "rank_p4p", "ti
 SEGMENT_INPUTS = ["main_card", "early_prelims", "segment_pos", "segment_from_bottom", "featured_prelim",
                   "main_card_opener"]                                                            # research item #38
 HIGHLIGHT_INPUTS = ["highlight_sum", "highlight_max", "highlight_n", "head_kick_sum", "spin_fly_sum"]   # item #37
-EXTRA_INPUTS = RANK_INPUTS + SEGMENT_INPUTS + HIGHLIGHT_INPUTS
+# fighting styles (batch 4d): each fighter's style axes and label from ``styles.py`` as of the event (own UFCStats
+# bouts strictly before the event day), combined symmetrically per bout (``style_inputs``)
+STYLE_INPUTS = ["sty_pace", "sty_strikers", "sty_high_pace", "sty_grapplers", "sty_sub_threat", "sty_mixed",
+                "sty_grap_vs_strk", "sty_unknown"]
+STRIKER_LABELS = ("striker", "pressure striker", "counter striker")
+GRAPPLER_LABELS = ("wrestler", "submission grappler")
+HIGH_PACE = 10.0             # significant strikes attempted per minute (about the top quarter of 2022-2025 fighters)
+EXTRA_INPUTS = RANK_INPUTS + SEGMENT_INPUTS + HIGHLIGHT_INPUTS + STYLE_INPUTS
 UNRANKED = 16                # rank value of a fighter outside the top 15 (0 = champion)
 TITLE_SHOT_RANK = 5          # non-title bout between two top-5 fighters of the same division
 
@@ -380,6 +387,55 @@ def highlight_inputs(hh: HighlightHistory, ids_a: list, ids_b: list, when: str) 
                          "head_kick_sum": A[:, 0] + B[:, 0], "spin_fly_sum": A[:, 1] + B[:, 1]})
 
 
+def style_inputs(stats, ids_a: list, ids_b: list, when: str) -> pd.DataFrame:
+    """Style inputs of each bout from both fighters' ``styles.py`` profiles as of ``when`` (``stats.at``: only the
+    fighters' bouts dated strictly before ``when``; None -> all NaN). Symmetric in the corners:
+
+    * ``sty_pace``: both fighters' significant strikes attempted per minute added (striking volume);
+    * ``sty_strikers``: both labelled strikers (striker / pressure striker / counter striker), 0/1;
+    * ``sty_high_pace``: both strikers and both at HIGH_PACE attempts per minute or more, 0/1;
+    * ``sty_grapplers``: fighters labelled wrestler or submission grappler (0-2);
+    * ``sty_sub_threat``: both fighters' submission attempts per 15 minutes added;
+    * ``sty_mixed``: a striker against a grappler, 0/1 (the label pair);
+    * ``sty_grap_vs_strk``: the larger of (A's grappling index x B's striking index) and the reverse
+      (``styles.matchup_columns``);
+    * ``sty_unknown``: fighters without a style yet (under ``styles.MIN_MINUTES`` of statistics, 0-2).
+    A sum / product with an unknown fighter is NaN (median-imputed by the scorer)."""
+    from . import styles as _st
+
+    n = len(ids_a)
+    if stats is None:
+        return pd.DataFrame({c: np.full(n, np.nan) for c in STYLE_INPUTS})
+    A = pd.DataFrame([stats.at(f, when) for f in ids_a], columns=_st.STYLE_AXES)
+    B = pd.DataFrame([stats.at(f, when) for f in ids_b], columns=_st.STYLE_AXES)
+    la = [_st.style_label(list(r)) for r in A.to_numpy()]
+    lb = [_st.style_label(list(r)) for r in B.to_numpy()]
+    m = _st.matchup_columns(A, B)
+    sa, sb = np.array([x in STRIKER_LABELS for x in la]), np.array([x in STRIKER_LABELS for x in lb])
+    ga, gb = np.array([x in GRAPPLER_LABELS for x in la]), np.array([x in GRAPPLER_LABELS for x in lb])
+    pa, pb = A["sty_att_pm"].to_numpy(dtype=float), B["sty_att_pm"].to_numpy(dtype=float)
+    with np.errstate(invalid="ignore"):
+        fast = (pa >= HIGH_PACE) & (pb >= HIGH_PACE)
+    return pd.DataFrame({
+        "sty_pace": m["sty_pace"], "sty_strikers": (sa & sb).astype(float),
+        "sty_high_pace": (sa & sb & fast).astype(float), "sty_grapplers": ga.astype(float) + gb.astype(float),
+        "sty_sub_threat": A["sty_sub15"].to_numpy(dtype=float) + B["sty_sub15"].to_numpy(dtype=float),
+        "sty_mixed": ((sa & gb) | (ga & sb)).astype(float),
+        "sty_grap_vs_strk": np.fmax(m["a_sty_grap_vs_strk"], m["b_sty_grap_vs_strk"]) if n else np.zeros(0),
+        "sty_unknown": np.array([x == "unknown" for x in la], dtype=float) + np.array([x == "unknown" for x in lb], dtype=float),
+    })[STYLE_INPUTS]
+
+
+def _style_stats():
+    try:
+        from .styles import StyleStats
+
+        return StyleStats()
+    except Exception as exc:     # pragma: no cover - a database without the statistics tables
+        log.warning("BonusCast: no style statistics (%s)", exc)
+        return None
+
+
 def _rankings():
     try:
         from .features.context import RankingsHistory
@@ -391,8 +447,9 @@ def _rankings():
 
 
 def extra_inputs(ranks, hh: HighlightHistory, event_id: str | None, ids_a: list, ids_b: list, when: str,
-                 titles: list) -> pd.DataFrame:
-    """The tested-but-off inputs of one card (rows in card order, main event first), all point-in-time."""
+                 titles: list, style=None) -> pd.DataFrame:
+    """The tested inputs of one card (rows in card order, main event first), all point-in-time; ``style`` = a
+    ``styles.StyleStats`` (None -> the style inputs are NaN)."""
     snap = None
     if ranks is not None:
         try:
@@ -400,7 +457,8 @@ def extra_inputs(ranks, hh: HighlightHistory, event_id: str | None, ids_a: list,
         except Exception:
             snap = None
     return pd.concat([rank_inputs(snap, ids_a, ids_b, titles), segment_inputs(event_id, ids_a, ids_b),
-                      highlight_inputs(hh, ids_a, ids_b, when)], axis=1)[EXTRA_INPUTS]
+                      highlight_inputs(hh, ids_a, ids_b, when), style_inputs(style, ids_a, ids_b, when)],
+                     axis=1)[EXTRA_INPUTS]
 
 
 def _nanmean(M: np.ndarray) -> np.ndarray:
@@ -537,7 +595,7 @@ def training_rows(history=None, start: str = TRAIN_START) -> pd.DataFrame:
         return pd.DataFrame(columns=FEATURES + ["fotn", "potn", "card", "date", "bout_id"])
     bh = BonusHistory(history.bouts)
     wm = weight_misses()
-    ranks, hh = _rankings(), HighlightHistory()
+    ranks, hh, style = _rankings(), HighlightHistory(), _style_stats()
     phys, dob = _phys()
     parts = []
     for eid, g in b.groupby("event_id", sort=False):
@@ -562,7 +620,7 @@ def training_rows(history=None, start: str = TRAIN_START) -> pd.DataFrame:
         X["bout_id"] = g["bout_id"].to_numpy()
         X["f1"], X["f2"] = f1, f2
         X["a_fin"], X["b_fin"] = side_finish(A), side_finish(B)
-        E = extra_inputs(ranks, hh, eid, f1, f2, d, [bool(t) for t in g["is_title_bout"]])
+        E = extra_inputs(ranks, hh, eid, f1, f2, d, [bool(t) for t in g["is_title_bout"]], style)
         for c in EXTRA_INPUTS:
             X[c] = E[c].to_numpy()
         parts.append(X)
@@ -1114,7 +1172,8 @@ def predict_card(event: dict, bundle: dict | None = None, ctx=None, picks: dict 
     ctx_rows["miss_n"] = miss_a + miss_b
     X = bout_features(A, B, ctx_rows, ha, hb)
     X["miss_a"], X["miss_b"], X["a_fin"], X["b_fin"] = miss_a, miss_b, side_finish(A), side_finish(B)
-    E = extra_inputs(getattr(ctx, "ranks", None), HighlightHistory(), event.get("event_id"), ids_a, ids_b, when, titles)
+    E = extra_inputs(getattr(ctx, "ranks", None), HighlightHistory(), event.get("event_id"), ids_a, ids_b, when, titles,
+                     _style_stats())
     for c in EXTRA_INPUTS:          # tested inputs: no scorer uses them unless AWARD_FEATURES lists them
         X[c] = E[c].to_numpy()
     k = bundle.get("k") or DEFAULT_K
