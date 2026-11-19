@@ -413,7 +413,7 @@ roster fighter (`roster_status.on_roster = 1`), named with `export.safe_name(fig
 ```ts
 // data/nextfight/index.json
 {
-  model: { name: "MatchCast"; label: string };            // label e.g. "MatchCast 1.0"
+  model: { name: "MatchCast"; label: string };            // label e.g. "MatchCast 1.5"
   as_of: string;                                          // ISO UTC timestamp
   evaluation: { top1: number; top3: number; top5: number; n: number; horizon_days: number } ;  // backtest, values null before the first backtest
   fighters: { fighter_id: string; name: string; division: string|null; rank: number|null;      // rank 0 = champion, null = unranked

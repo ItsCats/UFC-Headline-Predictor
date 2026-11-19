@@ -55,7 +55,8 @@ from .logging_setup import get_logger
 
 log = get_logger("matchcast")
 
-MODEL_VERSION = 1            # internal version -> public "MatchCast 1.0" (model_names.py)
+MODEL_VERSION = 2            # internal version -> public "MatchCast 1.5" (model_names.py); 2: cancelled pairings,
+                             # title eliminators
 HORIZON_DAYS = 60            # predictions are made at least this many days before the bout
 MAX_LEAD_DAYS = 240          # pairings public earlier than this before the bout are left out of the backtest
 BOOKED_PROXY_DAYS = 56       # backtest: a real bout within this many days of T was already announced at T
@@ -96,6 +97,9 @@ FEATURES = [
     "same_nationality", "same_region", "home_event_both", "x_home_event",
     # popularity
     "f_pv", "x_pv", "pv_gap",
+    # MatchCast 1.5: booked before and the bout fell through (event articles), title-eliminator winner vs champion
+    "cancel_before", "cancel_days_since", "cancel_main",
+    "f_won_elim", "x_won_elim", "elim_title_pair",
     # common opponents
     "common_recent_opps", "x_beat_f_conqueror", "x_lost_to_f_victim", "x_last_opp_common",
     # prospect vs veteran
@@ -104,6 +108,14 @@ FEATURES = [
     # division
     "same_division", "x_heavier", "x_lighter",
 ]
+
+# Feature groups added in MatchCast 1.5 (ablation in docs/METHODOLOGY.md section 12). Also tested and left out:
+# Wikidata regional ties of both fighters to cards held 0-45 days ahead (worse log loss) and all-language pageviews
+# (not testable yet: the pageview backfill had not reached the 95% coverage gate).
+NEW_FEATURE_GROUPS = {
+    "cancelled_pairing": ["cancel_before", "cancel_days_since", "cancel_main"],
+    "title_eliminator": ["f_won_elim", "x_won_elim", "elim_title_pair"],
+}
 
 DISCLAIMER = ("MatchCast estimates who each fighter is most likely to face next from rankings, ratings, form, "
               "activity, history and news notes. The UFC books fights for many reasons it does not publish "
@@ -522,6 +534,12 @@ def pair_features(data: MatchCastData, ff: pd.DataFrame, fa: np.ndarray, xa: np.
     pv = _col(ff, "pv_3m")
     P["f_pv"], P["x_pv"] = pv[fa], pv[xa]
     P["pv_gap"] = np.abs(pv[fa] - pv[xa])
+    we = _col(ff, "won_eliminator") if "won_eliminator" in ff.columns else np.full(len(ff), np.nan)
+    P["f_won_elim"], P["x_won_elim"] = we[fa], we[xa]
+    P["elim_title_pair"] = np.where(np.isnan(we[fa]) & np.isnan(we[xa]), np.nan,
+                                    ((np.nan_to_num(we[fa]) > 0) & champ[xa] & same_div) |
+                                    ((np.nan_to_num(we[xa]) > 0) & champ[fa] & same_div)).astype(float)
+
     nfi, ten, age = _col(ff, "n_fights"), _col(ff, "tenure_years"), _col(ff, "age")
     P["f_n_fights"], P["x_n_fights"] = nfi[fa], nfi[xa]
     P["n_fights_gap"] = np.abs(nfi[fa] - nfi[xa])
@@ -541,6 +559,11 @@ def pair_features(data: MatchCastData, ff: pd.DataFrame, fa: np.ndarray, xa: np.
         P[c] = np.zeros(n)
     P["days_since_meeting"] = np.full(n, np.nan)
     P["nf_days_since_listed"] = np.full(n, np.nan)
+    notes = getattr(data.ctx, "notes", None)
+    known_notes = notes is not None and notes.known(cutoff)
+    P["cancel_before"] = np.zeros(n) if known_notes else np.full(n, np.nan)
+    P["cancel_main"] = np.zeros(n) if known_notes else np.full(n, np.nan)
+    P["cancel_days_since"] = np.full(n, np.nan)
     ids = ff.index.to_numpy(dtype=object)
     tcut = pd.Timestamp(cutoff)
     # inverted index of the candidates' last-3 opponents: opponent -> [(candidate row, result, recency)]
@@ -579,6 +602,17 @@ def pair_features(data: MatchCastData, ff: pd.DataFrame, fa: np.ndarray, xa: np.
             if first is not None:
                 P["nf_listed_before"][j] = 1.0
                 P["nf_days_since_listed"][j] = (tcut - pd.Timestamp(first)).days
+        if known_notes:
+            for o in notes.by_fighter.get(f, ()):
+                j = row_of.get(_pos_of(ff, o))
+                if j is None:
+                    continue
+                ms = [m[0] for m in data.meetings.get(frozenset((f, o)), []) if m[0] < cutoff]
+                cd, cm = notes.cancelled(f, o, cutoff, since=max(ms) if ms else None)
+                if not math.isnan(cd):
+                    P["cancel_before"][j] = 1.0
+                    P["cancel_days_since"][j] = cd
+                    P["cancel_main"][j] = cm
         for _, o, rf_ in data.recent(f, cutoff, 3):
             for j_row, rx_, k in inv.get(o, ()):
                 j = row_of.get(j_row)
@@ -1151,7 +1185,7 @@ def _fighter_info(data: MatchCastData, ff: pd.DataFrame, f: str, cutoff: str) ->
 FACTOR_GROUPS = {
     "rank": ["f_rank", "x_rank", "rank_gap", "rank_diff", "both_ranked", "x_ranked", "f_ranked", "x_top5", "x_queue",
              "f_queue", "queue_gap"],
-    "title": ["f_champ", "x_champ", "title_pair"],
+    "title": ["f_champ", "x_champ", "title_pair", "f_won_elim", "x_won_elim", "elim_title_pair"],
     "elo": ["elo_diff", "elo_gap", "elo_rank_gap", "glicko_gap", "x_elo"],
     "form": ["f_win_streak", "x_win_streak", "f_loss_streak", "x_loss_streak", "both_won_last", "both_lost_last",
              "same_last_result", "x_wins_last5"],
@@ -1159,7 +1193,7 @@ FACTOR_GROUPS = {
     "opposition": ["f_opp_elo5", "x_opp_elo5", "opp_quality_gap"],
     "rematch": ["prior_meetings", "f_won_meetings", "x_won_meetings", "days_since_meeting", "last_meeting_inconclusive",
                 "last_meeting_title"],
-    "news": ["nf_listed_before", "nf_days_since_listed"],
+    "news": ["nf_listed_before", "nf_days_since_listed", "cancel_before", "cancel_days_since", "cancel_main"],
     "geo": ["same_nationality", "same_region", "home_event_both", "x_home_event"],
     "popularity": ["f_pv", "x_pv", "pv_gap"],
     "common": ["common_recent_opps", "x_beat_f_conqueror", "x_lost_to_f_victim", "x_last_opp_common"],
@@ -1208,6 +1242,10 @@ def factor_text(group: str, row: pd.Series, fi: dict, xi: dict, data: MatchCastD
             return (f"Ranked #{rf} vs #{rx} - close in the rankings", detail)
         return (f"Ranked #{rf} vs #{rx}" + ("" if positive else " - far apart in the rankings"), detail)
     if group == "title":
+        if row.get("elim_title_pair", 0) > 0:
+            champ, chal = (fn, xn) if fi["is_champion"] else (xn, fn)
+            return ("Title eliminator winner vs the champion",
+                    f"{chal} won a bout billed as a title eliminator; {champ} holds the belt.")
         if row["title_pair"] > 0:
             champ, chal, r = (fn, xn, xi["rank"]) if fi["is_champion"] else (xn, fn, fi["rank"])
             rk = f" (#{r})" if r else ""
@@ -1259,6 +1297,12 @@ def factor_text(group: str, row: pd.Series, fi: dict, xi: dict, data: MatchCastD
             return (f"Rematch: {res} the first fight ({yr})", f"They met in {yr}.")
         return (f"Rematch: {'split' if fw == xw else 'series'} {fw}-{xw}", f"They have met {n} times, last in {yr}.")
     if group == "news":
+        if row["nf_listed_before"] <= 0 and row.get("cancel_before", 0) > 0:
+            d = row.get("cancel_days_since")
+            ago = f", {_months(int(d))} ago" if d is not None and not pd.isna(d) else ""
+            return ("Booked before, the bout fell through", f"{fn} vs {xn} was booked for a UFC card{ago} "
+                    f"({'as the main event; ' if row.get('cancel_main', 0) > 0 else ''}Wikipedia event article) "
+                    "and has not happened yet. Fights that fall through are often rebooked.")
         if row["nf_listed_before"] <= 0:
             return None
         return ("Mentioned as next opponent in news", f"{fn} vs {xn} was listed as a booked fight before "

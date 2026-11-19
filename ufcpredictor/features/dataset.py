@@ -31,7 +31,8 @@ from .builder import EventSpec, FeatureContext, article_for_features, pair_featu
 from .candidates import FighterScorer, generate_pairs
 
 log = get_logger("features.dataset")
-FEATURE_VERSION = "f10"   # f6: as-of nationality/popularity availability, champion overrides; f10: next-fight features
+FEATURE_VERSION = "f11"   # f6: as-of nationality/popularity availability, champion overrides; f10: next-fight features;
+#                          f11 (CardCast 6.0): Wikidata regional ties + cancelled pairings (booking_notes)
 HARD_NEGATIVES = 30
 STAGE_A_NEGATIVES = 100
 STAGE_A_START = "2005-01-01"
@@ -113,7 +114,12 @@ def fingerprint(cfg: ModelConfig) -> str:
                 "SELECT COUNT(*) FROM nationality_evidence", "SELECT COUNT(*), SUM(revid IS NOT NULL), SUM(main_f1 IS NOT NULL), SUM(length(card_ids)), "
                 "SUM(length(mentioned_ids)) FROM event_article_state",
                 "SELECT COUNT(*), SUM(ok) FROM roster_snapshots",
-                "SELECT COUNT(*), COUNT(setback_date) FROM roster_history", "SELECT COUNT(*) FROM wiki_titles"):
+                "SELECT COUNT(*), COUNT(setback_date) FROM roster_history", "SELECT COUNT(*) FROM wiki_titles",
+                # multi-language pageviews, Wikidata profiles, booking notes (CardCast 6.0 inputs)
+                "SELECT COUNT(*), SUM(status IN ('ok','missing')) FROM wiki_pageviews_fetch",
+                "SELECT COUNT(*) FROM wiki_pageviews", "SELECT COUNT(*), COUNT(qid) FROM wikidata_fighters",
+                "SELECT COUNT(*), COUNT(country) FROM wikidata_places",
+                "SELECT (SELECT COUNT(*) FROM bout_cancellations), (SELECT COUNT(*) FROM bout_billing)"):
         with db.reader() as conn:
             parts.append(str(tuple(conn.execute(sql).fetchone())))
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:16]
@@ -122,7 +128,12 @@ def fingerprint(cfg: ModelConfig) -> str:
 # Matchup features that are built (and kept in the store) but not given to the models: measured in the
 # 2026-11-09 backtest, the roster-history counts (no longer listed / recent injury or withdrawal notes) did not help
 # - the conditional-logit ablation scored better without them. Roster status is still used live as a hard rule.
-EXCLUDED_PAIR_FEATURES = ("roster_off_count", "recent_setback_count")
+# CardCast 6.0 (f11, 2026-11-18): the regional-tie and cancelled-pairing columns are used; the title-eliminator columns
+# did not help in the ablation (docs/METHODOLOGY.md "Wikidata, multi-language pageviews and booking notes"), and the
+# all-language pageview columns stay out until a backtest with full pageview coverage has tested them.
+EXCLUDED_PAIR_FEATURES = ("roster_off_count", "recent_setback_count",
+                          "pv_all_3m_max", "pv_all_3m_min", "pv_intl_3m_max", "pv_intl_3m_min", "pv_local_3m_max",
+                          "pv_local_3m_min", "won_eliminator_count", "eliminator_x_title")
 
 
 class ProblemStore:

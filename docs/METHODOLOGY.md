@@ -15,6 +15,8 @@ shown on the *Model Performance* page).
 | **Wikipedia** API | ✅ works (heavily rate-limited from shared IPs; the client honours `Retry-After`) | *UFC rankings* article: current rankings **and its revision history since 2017**, i.e. point-in-time rankings for the backtest, with nationality flags and each ranked fighter's announced *next fight* (2023+) and injury notes. *List of UFC events*: scheduled events, venues. Event articles: announced cards, and (v6, `fight_week.py`) the fight-week notes of every event since 1994: who missed weight at the weigh-ins and by how much, and who stepped in as a replacement with the date of the cited report. |
 | **Wikipedia** *List of current UFC fighters* | ✅ works | Who is still under UFC contract (fighters missing from it are retired or released), recent departures with the reason, and anti-doping suspensions with the date a fighter may fight again. Current state only, so it is used for live predictions and the Future Champions forecast, never as a backtest feature. |
 | **Wikimedia pageviews** REST API | ✅ works (data from July 2015) | Popularity / drawing power: monthly views of each fighter's article. Only full months before the prediction date are used. |
+| **Wikidata** Action API (`wbgetentities`, `sources/wikidata.py`) | ✅ works (rate-limited from shared IPs; `Retry-After` honoured) | Each fighter's item (matched through the English article, or an exact-name title kept only when the item says *mixed martial artist*): birthplace and its country, residence, citizenship, country for sport, and the article titles in other languages (sitelinks). 50 items per request; derived rows stored, items re-read every 90 days. The SPARQL endpoint is not used (robots.txt). |
+| **Wikimedia pageviews**, other languages | ✅ works, but anonymous access from a shared IP gets about 60–500 requests/hour | Monthly views of the same fighters' Portuguese, Spanish, Russian, French, German, Polish, Japanese, Georgian, Kazakh, Chinese, Korean, Azerbaijani and Czech articles (`wiki_pageviews`; the `fighter_pageviews` view unions them with English per fighter and language for every model). |
 | UFC.com rankings | ❌ HTTP 403 from cloud/datacenter IPs (CDN block) | Implemented with strict validation; used automatically when reachable (it often is from home networks). |
 | Octagon API (third-party rankings feed) | ✅ but undated/stale | Last-resort current rankings, flagged *stale* unless it agrees with the newest Wikipedia snapshot. |
 | Sherdog | ✅ (robots.txt allows crawling) | Nationality fallback for active fighters missing one (polite: ≥3 s between requests, capped per run). |
@@ -113,6 +115,95 @@ Backtest (540 events, 60 days ahead, same data, old vs new features): top-1 5.4%
 is on events whose pairing was already public (listed or reported: top-5 34% -> 60%); on events not yet listed
 anywhere the result is unchanged within noise (top-5 3.6% -> 3.3%, 359 events). `RESULTS.md` therefore leads with
 the not-yet-announced numbers. Evaluation horizons now include 120 and 150 days.
+
+### Wikidata, multi-language pageviews and booking notes (feature version f11, CardCast 6.0)
+
+Four new data types were collected for every fighter / event and tested one at a time (2026-11-18):
+
+1. **Pageviews in other languages** (`sources/wikidata.py`, tables `wiki_sitelinks`, `wiki_pageviews`, view
+   `fighter_pageviews`). Each fighter's articles in 13 other language editions (pt, es, ru, fr, de, pl, ja, ka, kk, zh,
+   ko, az, cs; found through the Wikidata sitelinks) and their monthly views from July 2015; only full months before
+   the cutoff month are used, behind the same 95%-coverage gate and as-of lookup rule as the English views. Features:
+   all-language and non-English views (3-month mean) and views in the host country's language (`HOST_LANGS`).
+   Coverage: 1,318 of the 1,984 fighters active since 2014 matched to Wikidata, about 4,300 non-English articles.
+2. **Birthplace / residence + regional affinity** (`wikidata_fighters`, `wikidata_places`, `features/wiki_signals.py`).
+   Birth country (P19 → P17), residence (P551), citizenship (P27) and country for sport (P1532); 1,614 of the 2,519
+   fighters with a UFC bout since 2005 matched (1,283 through their English article, 331 through an exact-name
+   article whose item says *mixed martial artist*; 182 namesakes rejected, 723 without an item - all skipped, never
+   guessed); birth country known for 1,483. A hand-made table (`AFFINITY_GROUPS`) says which fighter countries draw
+   at an event in a given country (Caucasus & Central Asia ↔ Abu Dhabi / Baku / Doha / Riyadh / Kazakhstan;
+   Australia, New Zealand & Pacific ↔ Perth / Sydney / Auckland; Brazil & Portugal ↔ Rio / São Paulo; Mexico and
+   Spanish-speaking America ↔ Mexico City / Buenos Aires / Santiago; UK & Ireland; France & francophone (incl.
+   Cameroon, Morocco ...) ↔ Paris; German-speaking; Nordics & Benelux; Poland; Czechia; Balkans; Greater China;
+   Japan; Korea; Southeast Asia; Canada; Italy). Matchup features: fighters born / living in / citizens of the host
+   country (`wd_host_tie_count`), fighters with a regional tie (`affinity_tie_count`, nationality or Wikidata
+   countries) and the same outside the US (`affinity_x_nonus`). Leakage: whether Wikidata knows a birthplace depends on
+   how notable a fighter *became*, so Wikidata countries only count for fighters who were notable at the cutoff by
+   Wikipedia's MMA notability rule (three UFC bouts before the cutoff, or ranked / champion); the stored nationality
+   counts for everyone (unknown = 0), as in the existing host-country feature.
+3. **Cancelled-bout history** (`booking_notes.py`, `bout_cancellations`). Pairings that were booked for an event and
+   did not happen there, read from the event articles `fight_week` already downloads (no extra request): "X was
+   expected to face Y at the event. However ...", "A bout between X and Y was scheduled for this event". Both names
+   must each match exactly one fighter active around the event; pronouns (469 sentences), unmatched or ambiguous names
+   (29), rumours ("linked", 59) and pairings that fought at that event after all (293) are skipped and counted.
+   1,917 cancelled pairings in 771 articles (1998-2026; 108 were main events). A pairing is visible from the latest
+   source cited for the sentence (or the next one, which usually reports the withdrawal), never later than the event
+   (undated: the event date) - 1,726 are dated. Features: booked against each other before, the bout fell through
+   and they have not fought since (`pair_cancelled`), it was a main event, days since.
+4. **"Title eliminator" / "No. 1 contender" billing** (`bout_billing`): a bout billed in the card's notes column
+   ("UFC Welterweight title eliminator.") or in a sentence that cites only sources dated before the event and has no
+   after-the-fight wording ("subsequently", "after the win" ...; 17 such sentences rejected, so post-fight
+   announcements such as "X was then granted a title shot" are never used); title fights excluded. 40 bouts
+   (2002-2026). Feature: a fighter coming off an eliminator win, and that × title fight.
+
+Daily pipeline (`ingest/pipeline.py`): step `wikidata` (new fighters, and every fighter again after 90 days; first run
+about 100 requests), step `wikipedia_pageviews_intl` (20-minute budget per run, resumes where it stopped; the first
+backfill of ~4,300 articles is about 55 minutes with the access token, i.e. three daily runs; afterwards one request
+per article and month, only for fighters with a UFC bout in the last 3 years or on a scheduled card), and the booking
+notes inside `wikipedia_events` (parsed from the articles `fight_week` already fetched: no request, ~40 s the first
+time, seconds afterwards). All Wikimedia requests go through a polite fetcher that waits as `Retry-After` says, widens
+its spacing after a 429 and never records a 429 as a failed title; the English pageview step now uses it too.
+
+None of these are stage-A (retrieval) inputs, so an ablation of their matchup columns compares models on identical
+candidate sets.
+
+Results (same database and feature store, so every variant sees identical candidates):
+
+Conditional-logit ablation (§7 recipe, test years 2017-2026, 60 days ahead, 413 events; "not yet announced" = 262 events
+whose pairing was not public at the cutoff):
+
+| Variant | Top-1 | Top-3 | Top-5 | Log loss | Not yet announced: log loss |
+|---|---|---|---|---|---|
+| Without the four new data types (CardCast 5.5 inputs) | 15.0% | 20.6% | 24.0% | 4.549 | 5.031 |
+| + regional ties only | 15.3% | 21.5% | 24.7% | 4.501 | 4.985 |
+| + cancelled pairings only | 14.5% | 20.3% | 23.5% | 4.532 | 4.998 |
+| + title eliminator only | 14.5% | 20.6% | 23.7% | 4.548 | 5.020 |
+| + all-language pageviews only | not testable (see below) | | | | |
+| **regional ties + cancelled pairings (adopted)** | 14.5% | 21.3% | 24.0% | **4.481** | **4.949** |
+| all four | 14.3% | 21.3% | 24.7% | 4.483 | 4.944 |
+
+Walk-forward backtest, quick mode (conditional logit + LightGBM ranker + their ensemble, all 13 test years
+2014-2026, 541 events, same folds and embargo as §7):
+
+| Ensemble | Top-1 | Top-3 | Top-5 | Log loss | Fighter top-5 | Not yet announced (60 d, 360 events): top-5 / log loss |
+|---|---|---|---|---|---|---|
+| without the new data | 13.1% | 19.0% | 24.2% | 4.460 | 36.2% | 5.8% / 4.870 |
+| **CardCast 6.0 (ties + cancellations)** | 12.6% | 20.0% | 23.8% | **4.401** | **38.3%** | **6.4% / 4.817** |
+
+The full backtest of CardCast 6.0 (all eight models, the production recipe) selects the ensemble again: top-1 12.8%,
+top-3 20.0%, top-5 24.4%, log loss **4.390**, fighter top-5 39.0%; not yet announced 60 days ahead (360 events): top-5
+6.9%, log loss 4.791.
+
+Log loss improves at every horizon (30 / 60 / 90 / 120 / 150 days: 4.136 → 4.076, 4.460 → 4.401, 4.553 → 4.485,
+4.608 → 4.539, 4.547 → 4.502) and for each model on its own (conditional logit 4.549 → 4.487, LightGBM ranker
+4.848 → 4.712); pair top-1 moves by 3 of 541 events, within noise. Adopted: regional ties and cancelled pairings
+(feature version **f11 = CardCast 6.0**). Not adopted: the title-eliminator columns (no gain on their own, slightly
+worse with the others; only 40 billed bouts) and the all-language pageviews. The English pageview backfill had reached
+only about 230 of 1,302 articles when this was measured - anonymous requests from the shared development IP were
+answered at roughly one per minute (HTTP 429 with `Retry-After`) - so the 95% coverage gate kept both the English and
+the all-language popularity features off, and they could not be tested. The columns stay in the feature store but out
+of the model (`EXCLUDED_PAIR_FEATURES`) until a backtest with full coverage supports them; with the access token the
+daily pipeline uses, the backfill completes in about three daily runs.
 
 ## 5. Models compared
 
@@ -240,7 +331,10 @@ custom/hypothetical predictions and the job controls.
 * Bookings that fall through and fighters' private injury status are invisible to public data.
 * The Paramount era (2026+) and Meta rankings change UFC incentives (no PPV); only ~10 months of such data exist, so
   the model may lag new booking patterns. The era breakdown shows this explicitly.
-* Popularity is approximated by Wikipedia views (English Wikipedia skews to English-speaking audiences).
+* Popularity is approximated by Wikipedia views (English Wikipedia skews to English-speaking audiences). Views of 13
+  other language editions are collected (§4, f11) but not used until their backfill is complete and backtested.
+* Cancelled bouts and eliminator billing come from the current event article, dated by the sources each sentence
+  cites; a sentence edited after the event that cites only pre-event sources would still be read as pre-event.
 * Debuts and returning legends (e.g. a champion coming back after 3+ years) are mostly "other".
 
 ## 10. Future Champions forecast (1-10 years)
@@ -812,6 +906,30 @@ for a ranked fighter the real next opponent is in MatchCast's top 3 about half t
 the roster, with 120–170 plausible opponents in the big divisions and matchmaking driven by availability that no
 public data records, the #1 pick is right about one time in twelve. The probabilities are calibrated, so a 10% pick
 is a 10% pick.
+
+**MatchCast 1.5 (2026-11-18): new data.** Three of the data types collected for CardCast 6.0 (above) were tested as
+pair features: a cancelled booking of F vs X visible at T, after their last meeting (`cancel_before`, days since, was
+it a main event); a title-eliminator win (`f_won_elim`, `x_won_elim`) and "eliminator winner vs the champion of the
+division" (`elim_title_pair`); and regional ties (born / living / citizen, affinity table) of both fighters to a card
+held 0-45 days after T. In the backtest the real opponent was a cancelled-before pairing in 352 of 11,830 choice sets
+(6.3% of such rows were the real opponent, against 0.7% of the others; `nf_listed_before` from the rankings / roster
+notes finds 195); `elim_title_pair` fired 50 times and was the real pairing 34 times. Same rolling backtest as below,
+9,317 predictions:
+
+| Variant | LightGBM top-1 / top-3 / top-5 | LightGBM log loss | Conditional logit log loss |
+|---|---|---|---|
+| MatchCast 1.0 features | 12.2% / 28.0% / 38.3% | 3.210 | 3.294 |
+| + cancelled pairings | 12.2% / 28.1% / 38.5% | 3.204 | |
+| + title eliminators | 12.0% / 28.2% / 37.9% | 3.216 | |
+| + regional ties to upcoming cards | 11.9% / 28.1% / 38.1% | 3.214 | |
+| **+ cancelled pairings + title eliminators (adopted)** | **12.7% / 28.7% / 39.0%** | **3.202** | **3.286** |
+| + cancelled pairings + regional ties | 12.2% / 28.6% / 38.7% | 3.203 | 3.286 |
+| all three | 12.4% / 28.5% / 38.5% | 3.201 | |
+
+Cancelled pairings carry the gain; the eliminator flag adds a little on top of them (on its own it is too rare to
+move the totals), and the regional ties did not help, so they are left out. All-language pageviews could not be tested
+(no coverage yet, see §4). The selected model is still LightGBM. Explanations name the new factors ("Booked before, the
+bout fell through", "Title eliminator winner vs the champion"). The tables above this paragraph describe MatchCast 1.0.
 
 **Live.** `python -m ufcpredictor matchcast` trains (with the year-by-year backtest weekly in the pipeline, ~15–25
 minutes; `--no-backtest` daily). The "track" step (`live_record.run`) scores announcements and logs today's #1 and top

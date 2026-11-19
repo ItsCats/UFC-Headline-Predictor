@@ -32,8 +32,8 @@ STAT_FIELDS = ("kd", "sig_landed", "sig_attempted", "total_landed", "total_attem
                "sub_att", "rev", "ctrl_sec", "head_landed", "body_landed", "leg_landed", "distance_landed",
                "clinch_landed", "ground_landed")
 STEP_ORDER = ["ufcstats_mirror", "espn", "wikipedia_events", "roster", "wikipedia_rankings", "official_rankings",
-              "wikipedia_pageviews", "pre_ufc_records", "espn_careers", "sherdog", "ufcstats_direct", "espn_odds", "youtube_views",
-              "hidden_benchmark", "finalize"]
+              "wikipedia_pageviews", "wikidata", "wikipedia_pageviews_intl", "pre_ufc_records", "espn_careers", "sherdog",
+              "ufcstats_direct", "espn_odds", "youtube_views", "hidden_benchmark", "finalize"]
 
 
 def _noop(p: float, msg: str) -> None:
@@ -890,6 +890,14 @@ def step_wikipedia_events(progress: Progress = _noop, full: bool = False) -> dic
     except Exception as exc:     # optional enrichment: never fails the step
         log.warning("bonus awards failed: %s", exc)
         bonus = {"error": str(exc)}
+    booking: dict[str, Any] = {}
+    try:   # cancelled pairings + title-eliminator billing of the articles fight_week just read (cache, no request)
+        from .. import booking_notes as BN
+
+        booking = BN.build(progress=lambda p, m: progress(0.9, m))
+    except Exception as exc:     # optional enrichment: never fails the step
+        log.warning("booking notes failed: %s", exc)
+        booking = {"error": str(exc)}
     try:   # point-in-time article states (rumour/report signal) for numbered events: new history + current articles
         from ..sources import wiki_event_history as H
 
@@ -901,7 +909,8 @@ def step_wikipedia_events(progress: Progress = _noop, full: bool = False) -> dic
         log.warning("event article history failed: %s", exc)
     S.record_status(W.INFO.name, S.OK if failures == 0 else S.DEGRADED, records=n, data_as_of=date.today().isoformat(),
                     notes=f"{n} scheduled events from 'List of UFC events'; {failures} event pages without a parsable card")
-    return {"scheduled": n, "card_failures": failures, "fight_week": fight_week, "bonus_awards": bonus}
+    return {"scheduled": n, "card_failures": failures, "fight_week": fight_week, "bonus_awards": bonus,
+            "booking_notes": booking}
 
 
 def rankings_grid(start: date = date(2017, 9, 1), until: date | None = None) -> list[str]:
@@ -1021,21 +1030,25 @@ def step_wikipedia_pageviews(progress: Progress = _noop, full: bool = False, max
     if max_titles:
         titles = titles[:max_titles]
     fetched = errors = 0
-    t_start = time.time()
     stopped_early = False
     import random as _random
+    from ..sources.wikidata import BudgetExceeded
+
     _random.Random(0).shuffle(titles)       # time-neutral order (never prioritise by later importance)
+    # shared-IP rate limit: the client waits as Retry-After says and slows down (429s are not failed titles);
+    # at the time budget it stops and the next update resumes
+    client.pageviews_deadline = time.monotonic() + max_minutes * 60
     for i, t in enumerate(titles):
-        if (time.time() - t_start) / 60 > max_minutes:
-            stopped_early = True
-            log.warning("pageviews: time budget of %.0f min used; %d titles left for the next update",
-                        max_minutes, len(titles) - i)
-            break
         if i % 25 == 0:
             progress(0.3 + 0.7 * i / max(1, len(titles)), f"Pageviews {i}/{len(titles)}")
         start = "2015-07" if not t["fetched_through"] else t["fetched_through"]
         try:
             pv = client.pageviews_monthly(t["wiki_title"], start, last_month)
+        except BudgetExceeded:
+            stopped_early = True
+            log.warning("pageviews: time budget of %.0f min used; %d titles left for the next update",
+                        max_minutes, len(titles) - i)
+            break
         except UFCPError as exc:
             errors += 1
             log.debug("pageviews %s failed: %s", t["wiki_title"], exc)
@@ -1064,6 +1077,26 @@ def step_wikipedia_pageviews(progress: Progress = _noop, full: bool = False, max
         _replace_issue("wikimedia_pageviews", None, "pageviews_incomplete", None)
     S.record_status("wikimedia_pageviews", status, records=n_titles, data_as_of=last_month, notes=note)
     return {"titles": n_titles, "fetched": fetched, "errors": errors, "coverage": coverage, "stopped_early": stopped_early}
+
+
+def step_wikidata(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
+    """Wikidata profiles (birthplace, residence, citizenship, other-language articles) of fighters with a UFC bout
+    since 2005: new fighters, and every fighter again after 90 days (about 100 requests the first time)."""
+    import os
+
+    from ..sources import wikidata
+
+    return wikidata.update_profiles(progress=progress, full=full, max_minutes=1.0 if os.environ.get("UFCP_QUICK") else 10.0)
+
+
+def step_wikipedia_pageviews_intl(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
+    """Monthly pageviews of the fighters' articles in other languages (one request per article and month; resumes
+    within a time budget - the first backfill of ~4,300 articles takes about 55 minutes with an access token)."""
+    import os
+
+    from ..sources import wikidata
+
+    return wikidata.update_pageviews(progress=progress, max_minutes=1.0 if os.environ.get("UFCP_QUICK") else 20.0)
 
 
 # ============================================================ official rankings (UFC.com, Octagon fallback)
@@ -1277,6 +1310,8 @@ STEPS: dict[str, Callable[..., dict]] = {
     "wikipedia_rankings": step_wikipedia_rankings,
     "official_rankings": step_official_rankings,
     "wikipedia_pageviews": step_wikipedia_pageviews,
+    "wikidata": step_wikidata,
+    "wikipedia_pageviews_intl": step_wikipedia_pageviews_intl,
     "pre_ufc_records": step_pre_ufc_records,
     "espn_careers": step_espn_careers,
     "sherdog": step_sherdog,
@@ -1287,7 +1322,8 @@ STEPS: dict[str, Callable[..., dict]] = {
     "finalize": step_finalize,
 }
 STEP_SOURCE = {"ufcstats_mirror": "ufcstats_mirror", "espn": "espn", "wikipedia_events": "wikipedia", "roster": "wikipedia",
-               "wikipedia_rankings": "wikipedia", "official_rankings": None, "wikipedia_pageviews": "wikimedia_pageviews", "pre_ufc_records": "wikipedia", "espn_careers": "espn",
+               "wikipedia_rankings": "wikipedia", "official_rankings": None, "wikipedia_pageviews": "wikimedia_pageviews",
+               "wikidata": "wikidata", "wikipedia_pageviews_intl": "wikimedia_pageviews_intl", "pre_ufc_records": "wikipedia", "espn_careers": "espn",
                "sherdog": "sherdog", "ufcstats_direct": "ufcstats_direct", "espn_odds": "espn", "youtube_views": None,
                "hidden_benchmark": None, "finalize": None}
 
