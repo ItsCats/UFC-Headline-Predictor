@@ -33,8 +33,25 @@ def camp_key(team: str | None) -> str:
     return " ".join(words[:3])
 
 
+class _Series:
+    """Sorted (day, won) records with cumulative wins: (bouts, wins) before a day."""
+
+    def __init__(self, lst: list[tuple[str, float]]):
+        lst.sort()
+        self.days = [d for d, _ in lst]
+        self.cum = [0.0]
+        for _, w in lst:
+            self.cum.append(self.cum[-1] + w)
+
+    def before(self, when: str) -> tuple[int, float]:
+        n = bisect.bisect_left(self.days, when)
+        return n, self.cum[n]
+
+
 class CampStats:
-    """``at(team, when)`` -> [camp_wr, camp_n] from the bouts dated before ``when`` (point in time)."""
+    """``at(team, when, fighter)`` -> [camp_wr, camp_n] from the bouts dated before ``when`` of the camp's *other*
+    fighters (point in time). The fighter's own bouts are left out: whether a fighter's own article survived until
+    today (and so whether his earlier bouts count for the camp) depends on how his career went later."""
 
     def __init__(self, teams: dict[tuple[str, str], str] | None = None, rows: list[dict] | None = None):
         if teams is None:
@@ -45,30 +62,26 @@ class CampStats:
             rows = db.query("SELECT b.bout_id, e.date, b.fighter1_id, b.fighter2_id, b.winner_id, b.result "
                             "FROM bouts b JOIN events e ON e.event_id = b.event_id WHERE e.status = 'completed'")
         by: dict[str, list[tuple[str, float]]] = defaultdict(list)
+        own: dict[tuple[str, str], list[tuple[str, float]]] = defaultdict(list)
         for r in rows:
             if r.get("result") != "win" or not r.get("winner_id"):
                 continue
             for f in (r["fighter1_id"], r["fighter2_id"]):
                 k = camp_key(teams.get((r["bout_id"], f)))
                 if k:
-                    by[k].append((str(r["date"])[:10], float(r["winner_id"] == f)))
-        self._days: dict[str, list[str]] = {}
-        self._cum: dict[str, list[float]] = {}
-        for k, lst in by.items():
-            lst.sort()
-            self._days[k] = [d for d, _ in lst]
-            c, acc = [0.0], 0.0
-            for _, w in lst:
-                acc += w
-                c.append(acc)
-            self._cum[k] = c
+                    rec = (str(r["date"])[:10], float(r["winner_id"] == f))
+                    by[k].append(rec)
+                    own[(k, f)].append(rec)
+        self._camp = {k: _Series(v) for k, v in by.items()}
+        self._own = {k: _Series(v) for k, v in own.items()}
 
-    def at(self, team: str | None, when: str) -> list[float]:
+    def at(self, team: str | None, when: str, fighter: str | None = None) -> list[float]:
         k = camp_key(team)
         if not k:
             return [math.nan, math.nan]
-        if k not in self._days:
-            return [0.5, 0.0]
-        n = bisect.bisect_left(self._days[k], str(when)[:10])
-        w = self._cum[k][n]
+        day = str(when)[:10]
+        n, w = self._camp[k].before(day) if k in self._camp else (0, 0.0)
+        if fighter is not None and (k, fighter) in self._own:
+            n0, w0 = self._own[(k, fighter)].before(day)
+            n, w = n - n0, w - w0
         return [(w + 0.5 * CAMP_K) / (n + CAMP_K), math.log1p(n)]

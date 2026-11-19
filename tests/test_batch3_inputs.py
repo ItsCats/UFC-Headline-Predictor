@@ -288,10 +288,30 @@ def test_camp_stats_are_point_in_time():
             {"bout_id": "b2", "date": "2020-02-01", "fighter1_id": "y", "fighter2_id": "o", "winner_id": "o", "result": "win"},
             {"bout_id": "b3", "date": "2020-03-01", "fighter1_id": "x", "fighter2_id": "o", "winner_id": "x", "result": "win"}]
     cs = C.CampStats(teams, rows)
-    assert cs.at("Camp A", "2020-01-01") == [0.5, 0.0]
+    assert cs.at("Camp A", "2020-01-01") == [0.5, 0.0] and cs.at("Camp Z", "2020-03-01") == [0.5, 0.0]
     wr, n = cs.at("Camp A", "2020-03-01")
     assert n == pytest.approx(math.log(3)) and wr == pytest.approx((1 + 0.5 * C.CAMP_K) / (2 + C.CAMP_K))
+    # the fighter's own earlier bouts never count for his camp (survivorship of his own article)
+    wr, n = cs.at("Camp A", "2020-03-01", "x")
+    assert n == pytest.approx(math.log(2)) and wr == pytest.approx((0 + 0.5 * C.CAMP_K) / (1 + C.CAMP_K))
     assert all(math.isnan(v) for v in cs.at(None, "2020-03-01"))
+
+
+def test_unknown_base_and_camp_are_imputed_neutrally():
+    """A base / camp is known only when the fighter's article (still online today) had the field before the bout, so
+    "known" must not show through: missing values become the training median / a camp without a record."""
+    X = pd.DataFrame({"weight_lbs": [155.0] * 4, "womens": [0.0] * 4,
+                      "a_travel_lkm": [1.0, np.nan, 3.0, np.nan], "b_travel_lkm": [5.0, 7.0, np.nan, np.nan],
+                      "a_camp_wr": [0.7, np.nan, 0.4, np.nan], "b_camp_wr": [np.nan] * 4,
+                      "a_camp_n": [2.0, np.nan, 1.0, np.nan], "b_camp_n": [np.nan] * 4})
+    X["d_travel_lkm"] = X["a_travel_lkm"] - X["b_travel_lkm"]
+    X["d_camp_wr"] = X["a_camp_wr"] - X["b_camp_wr"]
+    Xi = F.Imputer().fit(X).transform(X)
+    med = float(np.median([1.0, 3.0, 5.0, 7.0]))
+    assert np.allclose(Xi["a_travel_lkm"], [1.0, med, 3.0, med]) and np.allclose(Xi["b_travel_lkm"], [5, 7, med, med])
+    assert np.allclose(Xi["d_travel_lkm"], Xi["a_travel_lkm"] - Xi["b_travel_lkm"])
+    assert np.allclose(Xi["b_camp_wr"], 0.5) and np.allclose(Xi["b_camp_n"], 0.0)
+    assert np.allclose(Xi["d_camp_wr"], [0.2, 0.0, -0.1, 0.0])
 
 
 def test_wiki_base_update_reads_a_revision_before_each_read_day(tmp_db):

@@ -64,6 +64,9 @@ def export_model(bundle: dict | None = None) -> dict[str, Any] | None:
     carried = {f"{s}_{c}" for c in F.SIM_SIDE_COLS for s in "abd"}
     if set(m.cols) & (F.group_columns(("style", "cards", "fm", "fm_rank", "fm_all", "age2")) - carried):
         raise ValueError("the simulator's fighter snapshots do not carry the v8 test columns the model reads")
+    # KnockoutCast 5.0 tests: travel, weigh-in, camp and the fight-night referee are never known for a dream fight
+    if set(m.cols) & F.group_columns(("travel", "weighin", "camp", "referee")):
+        raise ValueError("the simulator cannot supply the batch-3 test columns the model reads")
     forests = []
     for est in m.outcomes:
         dump = est.booster_.dump_model()

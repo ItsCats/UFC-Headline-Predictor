@@ -176,6 +176,21 @@ Investigate which fields ESPN exposes for method/round (e.g. `status.result`, `d
   If a real page is returned (it may work from home networks) parse upcoming events from
   `http://ufcstats.com/statistics/events/upcoming` (`tr.b-statistics__table-row`, link `a.b-link` = event name/URL,
   `span.b-statistics__date`, location in the next `td`). `fetch_upcoming_events() -> list[EventRecord]`, `health_check()`.
+* `sources/nac.py` (update step `nac`, KnockoutCast 5.0 test #19, switched off) – Nevada Athletic Commission results
+  PDFs, `https://www.boxing.nv.gov/results/{year}-results/` (2024 on; robots.txt disallows only `/episerver/`, `/ui/`,
+  `/utils/`). `list_pdfs(html) -> [{"date", "url"}]` (MMA files only, date from the MM-DD-YY file name),
+  `parse_results(pdftotext -layout text) -> [{"a", "b", "rounds", "referee"}]` with side `{"name", "hometown",
+  "weight"}` (pure), `link_bouts(parsed, our_bouts)` (surname tokens, either corner order), `update(max_minutes=5)`:
+  only PDFs dated on a completed UFC card held in Nevada are downloaded (3 s apart, cached for good); resumable
+  (`nac_status`); needs poppler's `pdftotext` (otherwise records nothing). Rows in `nac_weighins`; read by
+  `weighins_by_bout()`. The PDF appears days after the card: never a live fight-night input.
+* `sources/wiki_base.py` (update step `wiki_base`, KnockoutCast 5.0 tests #16 / #20, switched off) – the English
+  Wikipedia infobox "fighting out of" and "team" as of the latest revision strictly before a bout day (Action API,
+  one request per read, section 0 only, through `wikidata.PoliteFetcher`). `parse_base(wikitext)`,
+  `parse_team(wikitext)` (pure), `next_read(bout_days, reads)` (second bout; a year later when no article existed;
+  else every 3 years), `update(max_minutes=30)`, `bases_by_bout()` / `teams_by_bout()` (the latest read on or before
+  the bout's day). Rows in `fighter_bases`. Geocoding: `travel.py` with the offline `seed/geo_places.json.gz`
+  (GeoNames, CC BY 4.0; rebuilt with `scripts/build_geo_places.py`).
 
 ## 5. `ufcpredictor/models/` (pure numerics – no DB/network)
 

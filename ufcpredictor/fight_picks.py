@@ -46,6 +46,10 @@ women's bout.
   (``styles.py``), the judges' round scores of earlier decisions (``sources/scorecards.py``), an age curve and the
   line move as a tree input or round signal were tested and left out (groups style / cards / age2, CARDS_DEC,
   MOVE_FEATURES).
+* KnockoutCast 5.0 tests (batch 3), all left out: travel and time zones from the Wikipedia training base
+  (``travel.py``, group "travel"), the Nevada commission's official weigh-in margin (``sources/nac.py``, group
+  "weighin", ``WI_NIGHT``), the camp's record from the Wikipedia infobox team (``camps.py``, group "camp") and the
+  referee's tendencies in a fight-night layer only (``officials.py``, group "referee", ``REF_NIGHT``).
 
 These are statistical estimates from public fight data, not inside information or betting advice.
 """
@@ -196,6 +200,10 @@ GROUPS: dict[str, list[str]] = {
 # +0.0013); age2 (age curve) -0.0008 (-0.0024 to +0.0008); cards (judges' round scores) +0.0003 (-0.0012 to +0.0016)
 # with winner -0.51 points (-0.94 to -0.07); fm (early-career fighters only) -0.0047, superseded by fm_all; fm_rank is
 # a sub-group of fm.
+# KnockoutCast 5.0 tests (batch 3, against v8; docs/METHODOLOGY.md section 11, "Travel, grappling positions,
+# officials, Nevada weigh-ins and camp"), none adopted: referee (fight-night trees) -0.0004 (-0.0015 to +0.0008) stats
+# only, -0.0009 (-0.0019 to +0.0002) with odds; weighin (2025-2026 only) -0.0005 (-0.0028 to +0.0017); travel and camp
+# see the methodology.
 EXCLUDED_GROUPS: tuple[str, ...] = ("venue", "adjusted", "glicko", "replacement", "fight_week", "market", "cage",
                                     "pace", "home_crowd", "props", "style", "cards", "fm", "fm_rank", "age2",
                                     "referee", "travel", "weighin", "camp")
@@ -1223,7 +1231,8 @@ def training_data(ctx, start: str = TRAIN_START) -> pd.DataFrame:
             _attach_batch3(frame, [bases.get((bid, f)) for bid, f in zip(bids, ids_)],
                            [venue_place.get(e) for e in g["event_id"]], d,
                            [(weighins.get((bid, f)) or {}).get("weight_lbs") for bid, f in zip(bids, ids_)], wl)
-            cv = np.array([camps.at(teams.get((bid, f)), d) for bid, f in zip(bids, ids_)], dtype=float).reshape(len(bids), 2)
+            cv = np.array([camps.at(teams.get((bid, f)), d, f) for bid, f in zip(bids, ids_)],
+                          dtype=float).reshape(len(bids), 2)
             for j, c in enumerate(CAMP_SIDE):
                 frame[c] = cv[:, j]
         rounds = g["scheduled_rounds"].fillna(3).to_numpy()
@@ -1371,6 +1380,12 @@ ROUND_MIN_FINISHES = 100  # fewer finishes per method (or to validate on): the p
 IMPUTE_MEDIAN_BY_DIVISION = ("reach", "height")
 IMPUTE_MEDIAN = ("age",)
 IMPUTE_ZERO = ("southpaw", "home", "region_home")
+# KnockoutCast 5.0 tests: a training base / camp exists only when the fighter's Wikipedia article (still online today)
+# already had the field before the bout - articles of fighters who later flopped get deleted, so "known" would carry
+# the future (survivorship). Missing values are filled neutrally: the training median for travel, a camp without a
+# record (50%, no bouts) for camp, so only the values themselves can carry signal.
+IMPUTE_NEUTRAL_MEDIAN = tuple(TRAVEL_SIDE)
+IMPUTE_CONST = {"camp_wr": 0.5, "camp_n": 0.0}
 
 
 def _lgbm(num_class: int, seed: int = 7, params: dict | None = None):
@@ -1402,7 +1417,7 @@ class Imputer:
         self.by_div: dict[str, dict[str, float]] = {}
         self.median: dict[str, float] = {}
         key = self._keys(D)
-        for c in IMPUTE_MEDIAN_BY_DIVISION + IMPUTE_MEDIAN:
+        for c in IMPUTE_MEDIAN_BY_DIVISION + IMPUTE_MEDIAN + IMPUTE_NEUTRAL_MEDIAN:
             if f"a_{c}" not in D:
                 continue
             vals = pd.concat([pd.Series(D[f"a_{c}"].to_numpy(dtype=float), index=key),
@@ -1423,11 +1438,13 @@ class Imputer:
     def transform(self, X: pd.DataFrame) -> pd.DataFrame:
         X = X.copy()
         key = None
-        for c in IMPUTE_MEDIAN_BY_DIVISION + IMPUTE_MEDIAN + IMPUTE_ZERO:
+        for c in IMPUTE_MEDIAN_BY_DIVISION + IMPUTE_MEDIAN + IMPUTE_ZERO + IMPUTE_NEUTRAL_MEDIAN + tuple(IMPUTE_CONST):
             if f"a_{c}" not in X or f"b_{c}" not in X:
                 continue
             if c in IMPUTE_ZERO:
                 fill = np.zeros(len(X))
+            elif c in IMPUTE_CONST:
+                fill = np.full(len(X), IMPUTE_CONST[c])
             elif c in IMPUTE_MEDIAN_BY_DIVISION:
                 key = self._keys(X) if key is None else key
                 g = self.median.get(c, math.nan)
