@@ -23,6 +23,9 @@ shown on the *Model Performance* page).
 | Tapology | ❌ Cloudflare challenge; ToS forbids scraping | Not used. |
 | **FightMatrix** (`fightmatrix.com`, checked 2026-11-19) | ✅ robots.txt allows everything; the Terms and Conditions say nothing on automated access | Hidden fight-pick input (v8): each fighter's pre-fight rating and division rank from the card page of every UFC event since 2005 (one page per card, 3 s apart, cached), current ranks of upcoming cards and the current rating of early-career fighters (profile pages). Never shown or exported. |
 | **nlbair/ufc-data** (GitHub, Noah Bair, CC BY 4.0, version 0.1.1; round scores from MMA Decisions) | ✅ | Judges' round-by-round scorecards of UFC decisions since 2013 - tested as a fight-pick input in v8 (not adopted; the reader `sources/scorecards.py` is not part of the daily update). Used internally only; never republished. |
+| **Nevada Athletic Commission** results PDFs (`www.boxing.nv.gov/results/`, checked 2026-11-19) | ✅ robots.txt disallows only `/episerver/`, `/ui/`, `/utils/`; public records | KnockoutCast 5.0 test #19 (not adopted, logged daily by step `nac`): official weigh-in weight, hometown and referee of every bout of the UFC cards held in Nevada since 2024 (one PDF per card, 3 s apart, cached; parsed with poppler's `pdftotext`). Never shown or exported. |
+| **Wikipedia** fighter articles, infobox only (step `wiki_base`) | ✅ (one request per 8-10 s from this shared IP without a token) | KnockoutCast 5.0 tests #16 / #20 (not adopted): "fighting out of" and "team" as of a revision before the bout, geocoded offline with GeoNames (CC BY 4.0, `seed/geo_places.json.gz`). |
+| ESPN per-fight competitor statistics (`sports.core.api.espn.com`) | ✅ but position advances are recorded only until February 2021 | Checked for test #17 (grappling position advances); not used. ESPN's athlete `association` (gym) is current only, so not used either (#20). |
 | UFC YouTube channel feed (`youtube.com/feeds/videos.xml`, checked 2026-11-19) | ⛔ robots.txt disallows `/feeds/videos.xml`, so it is not fetched | Log-only collector for a future bonus / card-interest input: a daily snapshot of the views and likes of the channel's latest videos, linked to the fighters / bout / event a title clearly names. Each run checks robots.txt and logs nothing while the rule stands; no model uses it yet ([CONTRACTS.md](CONTRACTS.md) section 10a). |
 
 Every row stores its `source` and `retrieved_at`; every HTTP request is logged (`fetch_log`), and
@@ -1070,6 +1073,135 @@ Before / after (rolling origin 2015-2026, 5,831 bouts; calibration error as in t
   (cached 12 h), and up to 60 early-career profiles (cached 3 days) - about 1-4 minutes a day. Training: the style,
   cards and FightMatrix passes add under a second to `training_data` (23 s in all here); the signature change forces
   one full backtest of both variants.
+
+### Travel, grappling positions, officials, Nevada weigh-ins and camp (batch 3 tests, 2026-11-19)
+
+Five more items, each measured against v8 (KnockoutCast 4.5) with the same walk-forward backtest (each year 2015-2026
+predicted by a model trained on the earlier years only; 5,831 bouts, 2,957 finishes; both variants; the harness
+reproduces v8's per-bout probabilities exactly). Every input uses only information dated before the fight (the
+referee and the weigh-in: before the first bell); `tests/test_batch3_inputs.py` rebuilds the training data with every
+bout after a cutoff deleted (with the later Wikipedia reads and weigh-ins) and checks that the new columns of every
+earlier bout are unchanged. **None was adopted**: the model stays KnockoutCast 4.5 (internal version 8) and the
+feature signature is unchanged. Everything is computed and switched off (groups `travel`, `weighin`, `camp`,
+`referee` in `EXCLUDED_GROUPS`; `REF_NIGHT`, `WI_NIGHT` off), as in v7 / v8.
+
+* **#16 Travel and time zones crossed** (`travel.py`, `sources/wiki_base.py`, table `fighter_bases`, group
+  `travel`). *Base*: the infobox "fighting out of" of the fighter's English Wikipedia article as of the latest
+  revision strictly before a bout day, read through the MediaWiki Action API (the existing client's etiquette,
+  `PoliteFetcher` for the 429 back-off, `WIKIMEDIA_ACCESS_TOKEN` from the environment when set; infobox section
+  only). *Coverage sample first* (40 random fighter-bouts since 2015): 35 had an article, 25 a revision before the
+  fight, 24 the field. Without a token this shared IP got one request per 8-10 seconds (140 HTTP 429 answers to 997
+  requests), so the article is not read before every bout but on a few bout days per fighter (`next_read`: the
+  second bout since 2008, a year later when the article did not exist yet, otherwise every 3 years); a bout uses the
+  latest read on or before its own day. Backfill here: 802 reads in 2 hours (310 with a base, 351 "no article yet"),
+  plus 412 revisions the pre-UFC step had already cached (each fighter's article as of the UFC debut; no request).
+  A base is known for at least one fighter in 2,447 of the 5,831 test bouts (47% of fighter-bouts in 2015, 16% in
+  2026). *Geocoding is offline*: `seed/geo_places.json.gz` (GeoNames cities1000 through the geonamescache package,
+  CC BY 4.0, built by `scripts/build_geo_places.py`; nothing is fetched at run time) holds every base and venue text
+  seen (1,005 texts: 892 to a city, 17 to a region, 96 left to the country fallback; 737 of 743 venues to a city),
+  plus each country's most populous place as the fallback. Columns per fighter: log(1 + km to the venue), hours
+  between the base's and the venue's UTC offsets on the fight day (zoneinfo, so daylight saving counts) and the same
+  signed (positive = flew east).
+* **#17 Grappling position advances** (not built). ESPN's per-fight competitor statistics
+  (`sports.core.api.espn.com/v2/sports/mma/leagues/ufc/events/{e}/competitions/{c}/competitors/{a}/statistics`)
+  expose `advances`, `advanceToBack`, `advanceToMount`, `advanceToSide` and `advanceToHalfGuard` next to control
+  time. *Coverage by year* (random fighter-bouts: 16 a year 2015-2026, 10 a month July 2019 - June 2021): a non-zero
+  advance in 3, 10, 4, 7, 4 and 6 of 16 in 2015-2020 (and in 4 of 7 fights of one career sampled 2008-2018), then
+  **none from March 2021 on** (0 of 40 in March-June 2021, 0 of 96 in 2021-2026; the last non-zero ones are in
+  February 2021) while control time stays non-zero in 9-16 of 16 a year: ESPN stopped recording positions in early
+  2021 and reports zeros since. Point in time, a fighter's advances would come only from fights before 2021, so for
+  the test years 2022-2026 and for every live prediction they would be frozen, or missing for every fighter who
+  debuted later. A backfill (about 12,000 requests) was not worth it, and the item stops here. UFCStats control time,
+  takedowns, ground strikes and submission attempts (already inputs) cover the same ground.
+* **#18 Referee and judges, fight night only** (`officials.py`, group `referee`, `REF_NIGHT`). The referee is
+  assigned by the commission and is known on fight night only, so it may never feed a prediction made days ahead.
+  The test uses it only where it would be known (UFCStats names the referee of 99.7% of the bouts) and only in
+  fight-night forms: per referee, from the bouts he or she refereed before the day, the finish-rate residual
+  against the UFC's finish rate of the 365 days before each of those bouts (shrunk by 30 bouts), the same for KO/TKO
+  and for submissions, and the number of bouts. Tested as (a) a fight-night shift (`FightPickModel(ref_night=True)`:
+  logit P(decision) + g x finish residual and, within each side, logit P(KO | finish) + g' x (KO - submission
+  residual), fitted inside the training data like the decision shifts; it never changes who wins), (b) round-model
+  inputs, (c) inputs of a separate fight-night tree model. The fitted g changed sign from year to year (-0.76 to
+  +1.04): there is no stable referee effect beyond what the model knows about the two fighters. **Judges** were not
+  tested: a judge's name is public per bout only for decisions (UFCStats, ESPN, the Nevada PDFs), so any judge input
+  would leak the outcome; the Nevada card headers list the judges working a show, not who judges which bout. As the
+  item said, with no gain in a backtest that uses officials only when they are known, the fight-night pass stops
+  here: no second prediction pass was built. (Check: the Nevada PDFs and UFCStats name the same referee for 533 of
+  545 bouts.)
+* **#19 Nevada commission weigh-ins and officials** (`sources/nac.py`, tables `nac_weighins`, `nac_status`, group
+  `weighin`, `WI_NIGHT`). The Nevada Athletic Commission publishes a "Mixed Martial Arts Show Results" PDF per card
+  from 2024 on (`www.boxing.nv.gov/results/{year}-results/`; robots.txt disallows only `/episerver/`, `/ui/` and
+  `/utils/`; no terms on reuse found; checked 2026-11-19). Per bout: legal names, hometowns, scheduled rounds, the
+  **official weigh-in weight** and the referee; judges only next to decision scores. The PDFs parse reliably with
+  poppler's `pdftotext -layout` (`parse_results`): 48 UFC cards (2024: 21, 2025: 16, 2026: 11), 572 bouts, 1,090 of
+  1,144 contestants and 545 of the cards' 581 bouts linked to ours by name tokens. The weights are fixed the day
+  before the fight, but the PDF appears days *after* the card (a 2025-03-01 card's PDF was created 2025-03-03), so
+  live they could only ever be history; the test asks what they would be worth on fight night if another source
+  had them. Input: weight minus the division limit (median +0.5 lb, 26% at or under the limit, 3.8% more than a
+  pound over). Tested as a shift of P(A wins) by the difference of the two margins (fitted inside the training data:
+  225 and 402 inner bouts, beta -0.017 and -0.003, i.e. nothing) and in the trees (test years 2025-2026). Only 530
+  test bouts have both weights (2024: 225, 2025: 177, 2026: 128), so only a large effect could show, and none does.
+  The step keeps collecting (a possible BonusCast input later).
+* **#20 Gym / camp** (`camps.py`, group `camp`). ESPN's athlete `association` (and Sherdog's) is the gym a fighter
+  trains at *now*: 17 of 22 cached ESPN athlete records have one, and the oldest record this project holds is from
+  2026-11-16, so no backtest bout comes after the record was first seen, and a current gym leaks the future
+  (fighters who win move to the big camps). It cannot be made point-in-time safe, so it is not used. Tested instead,
+  from the same Wikipedia reads as #16: the infobox "team" of a revision before the bout (the entry marked
+  "present", else the first) and the camp's record before the day from the bouts of its *other* fighters (wins /
+  bouts shrunk toward 50% by 10 bouts, and the number of bouts). Known for at least one fighter in 2,671 test bouts.
+
+**A leak found and closed on the way (#16 and #20).** A base or camp is "known" only when the fighter's article,
+still online today, already had the field before the bout. Articles of fighters who later flopped are often
+deleted, so "known" carries the future (survivorship). The first runs, which left the unknown values missing,
+looked useful for both (travel: winner log loss −0.0014, −0.0028 to −0.0001, stats only, and −0.0015, −0.0026 to
+−0.0003, with betting odds; camp: −0.0011 both), and a control with nothing but the "known" flag scores about as
+well. Unknown values are therefore filled neutrally (`Imputer`: the training median for travel, a camp without a
+record for camp - the project's v3 rule for missing physical data), and the camp record leaves out the fighter's
+own bouts (his own article's survival decides whether they count). Camp then shows nothing. Travel kept a winner
+log-loss gain (−0.0011, −0.0019 to −0.0002) but not an outcome one, so the travel and camp columns were also tested
+with each unknown value replaced by the values of a random known fighter-bout, which leaves the trees no "median"
+mass point to find: the travel gain disappears too (−0.0001, −0.0008 to +0.0004). It was the flag, not the
+distance or the time zones.
+
+Results (Δ = paired bootstrap against v8 of the same variant, 2,000 resamples, 95% interval, negative = better;
+"method" = method of the true winner; "years" = test years with a lower outcome log loss):
+
+| Item | Variant | Winner | Winner log loss | Outcome log loss | Method (log loss) | Round log loss | Years | Adopted |
+|---|---|---|---|---|---|---|---|---|
+| v8 (KnockoutCast 4.5) | stats only | 63.90% | 0.6361 | 1.5753 | 54.18% (0.9392) | 1.0576 | - | - |
+| v8 (KnockoutCast 4.5) | with betting odds | 65.34% | 0.6204 | 1.5543 | 54.83% (0.9339) | 1.0576 | - | - |
+| #16 travel, unknown base left missing (first run) | stats only | +0.29 pts (−0.27 to +0.84) | Δ −0.0014 (−0.0028 to −0.0001) | Δ −0.0009 (−0.0027 to +0.0008) | +0.14 pts; Δ +0.0005 (−0.0006 to +0.0017) | ±0 | 6/12 | no (survivorship leak) |
+| #16 the same | with betting odds | +0.19 pts (−0.29 to +0.69) | Δ −0.0015 (−0.0026 to −0.0003) | Δ −0.0013 (−0.0030 to +0.0003) | +0.07 pts; Δ +0.0001 | ±0 | 7/12 | no (leak) |
+| control: "the article had the field" flag alone | stats only | +0.46 pts (−0.26 to +1.17) | Δ −0.0005 (−0.0028 to +0.0018) | Δ −0.0003 (−0.0028 to +0.0021) | +0.46 pts (+0.02 to +0.93); Δ +0.0002 | ±0 | 8/12 | - |
+| control: the same | with betting odds | +0.39 pts (−0.21 to +0.98) | Δ −0.0009 (−0.0029 to +0.0012) | Δ −0.0008 (−0.0031 to +0.0014) | +0.34 pts; Δ +0.0000 | ±0 | 9/12 | - |
+| #16 travel, unknown = training median (the code) | stats only | +0.07 pts (−0.41 to +0.53) | Δ −0.0011 (−0.0019 to −0.0002) | Δ −0.0006 (−0.0020 to +0.0008) | +0.29 pts; Δ +0.0005 (−0.0006 to +0.0016) | ±0 | 5/12 | no |
+| #16 the same | with betting odds | +0.12 pts (−0.26 to +0.46) | Δ −0.0009 (−0.0016 to −0.0002) | Δ −0.0004 (−0.0017 to +0.0009) | +0.15 pts; Δ +0.0005 | ±0 | 5/12 | no |
+| #16 travel, unknown = a random known fighter-bout | stats only | −0.14 pts (−0.55 to +0.24) | Δ −0.0001 (−0.0008 to +0.0004) | Δ +0.0002 (−0.0011 to +0.0013) | +0.12 pts; Δ +0.0003 (−0.0007 to +0.0013) | ±0 | 5/12 | no |
+| #16 the same | with betting odds | −0.02 pts (−0.31 to +0.26) | Δ −0.0003 (−0.0008 to +0.0001) | Δ −0.0002 (−0.0013 to +0.0009) | ±0.00 pts; Δ +0.0001 | ±0 | 5/12 | no |
+| #20 camp, unknown left missing (first run) | stats only | +0.17 pts (−0.39 to +0.74) | Δ −0.0011 (−0.0025 to +0.0002) | Δ −0.0007 (−0.0024 to +0.0012) | +0.26 pts; Δ +0.0005 | ±0 | 6/12 | no (leak) |
+| #20 the same | with betting odds | +0.22 pts (−0.27 to +0.70) | Δ −0.0011 (−0.0024 to +0.0000) | Δ −0.0010 (−0.0026 to +0.0006) | +0.38 pts; Δ +0.0002 | ±0 | 8/12 | no (leak) |
+| #20 camp, unknown = no record (the code) | stats only | −0.19 pts (−0.67 to +0.29) | Δ −0.0004 (−0.0015 to +0.0006) | Δ −0.0001 (−0.0017 to +0.0015) | +0.03 pts; Δ +0.0003 (−0.0009 to +0.0015) | ±0 | 6/12 | no |
+| #20 the same | with betting odds | −0.19 pts (−0.60 to +0.21) | Δ −0.0003 (−0.0012 to +0.0006) | Δ −0.0003 (−0.0017 to +0.0011) | +0.15 pts; Δ −0.0000 | ±0 | 7/12 | no |
+| #20 camp, unknown = a random known fighter-bout | stats only | −0.17 pts (−0.55 to +0.22) | Δ +0.0000 (−0.0005 to +0.0005) | Δ +0.0003 (−0.0008 to +0.0015) | +0.33 pts; Δ +0.0003 | ±0 | 5/12 | no |
+| #18 referee, fight-night shift | stats only | ±0 | ±0 | Δ +0.0002 (−0.0001 to +0.0005) | +0.05 pts; Δ +0.0002 (−0.0001 to +0.0005) | ±0 | 5/12 | no |
+| #18 the same | with betting odds | ±0 | ±0 | Δ −0.0001 (−0.0004 to +0.0003) | −0.02 pts; Δ −0.0001 (−0.0004 to +0.0003) | ±0 | 6/12 | no |
+| #18 referee in the round model | both | ±0 | ±0 | ±0 | ±0 | Δ +0.0008 (−0.0001 to +0.0016) | - | no |
+| #18 referee in a fight-night tree model | stats only | +0.00 pts (−0.36 to +0.34) | Δ −0.0001 (−0.0006 to +0.0005) | Δ −0.0002 (−0.0013 to +0.0010) | +0.31 pts; Δ −0.0001 (−0.0011 to +0.0009) | ±0 | 7/12 | no |
+| #18 the same | with betting odds | −0.07 pts (−0.33 to +0.19) | Δ −0.0002 (−0.0006 to +0.0002) | Δ −0.0004 (−0.0014 to +0.0007) | +0.09 pts; Δ −0.0002 (−0.0012 to +0.0008) | ±0 | 8/12 | no |
+| #19 weigh-in shift (530 bouts with both weights) | stats only | ±0.00 pts (−0.57 to +0.57) | Δ +0.0001 (−0.0005 to +0.0006) | Δ +0.0001 (−0.0005 to +0.0006) | ±0 | ±0 | 0/3 | no |
+| #19 the same | with betting odds | ±0 | Δ −0.0000 (−0.0002 to +0.0002) | Δ −0.0000 (−0.0003 to +0.0002) | ±0 | ±0 | 1/3 | no |
+| #19 weigh-in in the trees (test years 2025-2026, 1,012 bouts) | stats only | +0.30 pts (−0.59 to +1.09) | Δ −0.0000 (−0.0010 to +0.0010) | Δ −0.0005 (−0.0028 to +0.0017) | −0.20 pts; Δ −0.0005 (−0.0024 to +0.0014) | ±0 | 1/2 | no |
+| #19 the same | with betting odds | +0.49 pts (−0.10 to +1.09) | Δ −0.0002 (−0.0008 to +0.0004) | Δ −0.0007 (−0.0023 to +0.0009) | −0.40 pts; Δ −0.0005 (−0.0020 to +0.0010) | ±0 | 1/2 | no |
+| #17 grappling position advances | - | not built: ESPN records them only until February 2021 | | | | | | no |
+
+The before / after table is therefore unchanged (v8 above). Runtime: the referee, weigh-in, travel and camp passes
+add about a second to `training_data` (25 s here, as before); the backtest is unchanged (same signature). Two new
+update steps collect data for a later re-test and read nothing the model uses today: `nac` (after `fightmatrix`;
+2-minute budget: a results page per year, cached a day, and the new PDFs, 3 s apart - the first build of 48 PDFs
+takes two runs, then seconds a day; the workflow installs poppler-utils when `pdftotext` is missing) and
+`wiki_base` (3-minute budget: with the token about 150 reads a run, so the first build of about 2,000 reads takes
+a couple of weeks of daily runs, then a few reads a week). The export, the site and the simulator are unchanged;
+`export_model` also refuses the batch-3 test columns.
 
 ## 12. Next opponent (MatchCast, `ufcpredictor/matchcast.py`)
 

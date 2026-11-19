@@ -93,7 +93,9 @@ jobs:
 
       - name: Install dependencies
         if: env.REFRESH != '1' || env.FIGHT_NIGHT == '1'
-        run: python -m pip install -r requirements.txt
+        run: |
+          python -m pip install -r requirements.txt
+          # The Nevada commission step "nac" (not in the daily run) needs poppler's pdftotext; install it before running it by hand.
 
       - name: Update all data sources
         # also runs the two log-only collectors (a few requests each, never fail the run): YouTube view counts of the

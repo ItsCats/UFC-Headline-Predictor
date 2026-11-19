@@ -46,6 +46,10 @@ women's bout.
   (``styles.py``), the judges' round scores of earlier decisions (``sources/scorecards.py``), an age curve and the
   line move as a tree input or round signal were tested and left out (groups style / cards / age2, CARDS_DEC,
   MOVE_FEATURES).
+* KnockoutCast 5.0 tests (batch 3), all left out: travel and time zones from the Wikipedia training base
+  (``travel.py``, group "travel"), the Nevada commission's official weigh-in margin (``sources/nac.py``, group
+  "weighin", ``WI_NIGHT``), the camp's record from the Wikipedia infobox team (``camps.py``, group "camp") and the
+  referee's tendencies in a fight-night layer only (``officials.py``, group "referee", ``REF_NIGHT``).
 
 These are statistical estimates from public fight data, not inside information or betting advice.
 """
@@ -63,6 +67,9 @@ from . import db
 from .config import get_settings
 from .errors import InsufficientDataError
 from .logging_setup import get_logger
+from . import camps as _camps
+from . import officials as _officials
+from . import travel as _travel
 from . import styles as _styles
 from .sources import scorecards as _scorecards
 
@@ -112,9 +119,16 @@ FM_ALL_SIDE = ["fm_elo_all", "fm_lrank_all"]
 FM_MAX_UFC_FIGHTS = 3
 # age curve: age against the division (weight), age x wear / activity; recomputed from the imputed age (Imputer)
 AGE2_SIDE = ["age_x_wt", "age_over30", "age_over34", "ufc_min", "age_wear", "age_layoff", "age_chin"]
+# KnockoutCast 5.0 tests (batch 3): travel to the venue from the training base (travel.py, Wikipedia "fighting out
+# of" before the bout) and the official weigh-in weight minus the division limit (Nevada commission PDFs,
+# sources/nac.py; known the day before the fight, so a fight-night input)
+TRAVEL_SIDE = list(_travel.TRAVEL_COLS)
+WEIGHIN_SIDE = ["wi_margin"]
+# the camp's record before the bout (camps.py; the Wikipedia infobox "team" of a revision before the bout)
+CAMP_SIDE = list(_camps.CAMP_COLS)
 SIDE_COLS = (BASE_SIDE + EXTRA_SIDE + STATS2 + REPL_SIDE + FIGHT_WEEK_SIDE + PACE_SIDE + HOME_CROWD_SIDE + STYLE_SIDE
-             + CARD_SIDE + FM_SIDE + FM_ALL_SIDE + AGE2_SIDE)
-V8_SIDE = STYLE_SIDE + CARD_SIDE + FM_SIDE + FM_ALL_SIDE + AGE2_SIDE
+             + CARD_SIDE + FM_SIDE + FM_ALL_SIDE + AGE2_SIDE + TRAVEL_SIDE + WEIGHIN_SIDE + CAMP_SIDE)
+V8_SIDE = STYLE_SIDE + CARD_SIDE + FM_SIDE + FM_ALL_SIDE + AGE2_SIDE + TRAVEL_SIDE + WEIGHIN_SIDE + CAMP_SIDE
 # the side columns the Fight Simulator's fighter snapshots carry: the v8 test columns stay out (the stats-only model
 # does not read them, and the snapshots would only grow)
 # (FightMatrix's all-fighter columns are the exception: the snapshots carry each fighter's rating after the last card
@@ -131,7 +145,11 @@ MARKET_COLS = ["market_p_a", "market_logit_a", "has_market"]
 # blend (FightPickModel(market=True)).
 PROP_COLS = ["mkt_total", "mkt_p_over", "mkt_p_distance", "mkt_log_hazard", "has_total",
              "mkt_m0", "mkt_m1", "mkt_m2", "mkt_m3", "mkt_m4", "mkt_m5", "has_method", "mkt_move_a", "has_open"]
-EXTRA_CONTEXT = ["apex", "crowd", "altitude_m", "glicko_win_prob"] + MARKET_COLS + PROP_COLS + _styles.STYLE_CONTEXT
+# KnockoutCast 5.0 tests (batch 3): the referee's tendencies (officials.py), known on fight night only - read only by
+# the fight-night layer (FightPickModel(ref_night=True)) and never by a prediction made days ahead
+REF_COLS = list(_officials.REF_COLS)
+EXTRA_CONTEXT = (["apex", "crowd", "altitude_m", "glicko_win_prob"] + MARKET_COLS + PROP_COLS + _styles.STYLE_CONTEXT
+                 + REF_COLS)
 TOTAL_MIN_LINE = 1.0     # totals below one round are not round totals (espn_odds.TOTAL_MIN_LINE; stored 2025 rows)
 
 # feature groups that can be switched off (tested one by one in the backtest)
@@ -157,6 +175,11 @@ GROUPS: dict[str, list[str]] = {
     "fm_rank": ["fm_lrank", "fm_nr"],         # the rank alone (what the upcoming cards show)
     "fm_all": FM_ALL_SIDE,
     "age2": AGE2_SIDE,
+    # KnockoutCast 5.0 tests (batch 3)
+    "referee": REF_COLS,
+    "travel": TRAVEL_SIDE,
+    "weighin": WEIGHIN_SIDE,
+    "camp": CAMP_SIDE,
 }
 # groups left out of the production model (backtest 2015-2026, 5,819 bouts; see docs/METHODOLOGY.md section 11).
 # A group is adopted only when a paired bootstrap of the per-bout outcome log loss excludes zero. venue, adjusted and
@@ -177,8 +200,14 @@ GROUPS: dict[str, list[str]] = {
 # +0.0013); age2 (age curve) -0.0008 (-0.0024 to +0.0008); cards (judges' round scores) +0.0003 (-0.0012 to +0.0016)
 # with winner -0.51 points (-0.94 to -0.07); fm (early-career fighters only) -0.0047, superseded by fm_all; fm_rank is
 # a sub-group of fm.
+# KnockoutCast 5.0 tests (batch 3, against v8; docs/METHODOLOGY.md section 11, "Travel, grappling positions,
+# officials, Nevada weigh-ins and camp"; outcome log loss, stats only), none adopted: travel -0.0006 (-0.0020 to
+# +0.0008; with unknown bases filled by random known values +0.0002, -0.0011 to +0.0013); camp -0.0001 (-0.0017 to
+# +0.0015); referee (fight-night tree model) -0.0002 (-0.0013 to +0.0010); weighin (2025-2026 only) -0.0005 (-0.0028
+# to +0.0017). Left unfilled, travel / camp looked better only through "the article had the field" (survivorship).
 EXCLUDED_GROUPS: tuple[str, ...] = ("venue", "adjusted", "glicko", "replacement", "fight_week", "market", "cage",
-                                    "pace", "home_crowd", "props", "style", "cards", "fm", "fm_rank", "age2")
+                                    "pace", "home_crowd", "props", "style", "cards", "fm", "fm_rank", "age2",
+                                    "referee", "travel", "weighin", "camp")
 PRE_UFC_MAX_UFC_FIGHTS = 4      # pre-UFC record used for a fighter's first 3 UFC fights
 
 
@@ -1111,6 +1140,53 @@ def _attach_v8(frame: pd.DataFrame, ids, when: str, style: "_styles.StyleStats |
         frame[c] = v
 
 
+def _wiki_bases() -> dict:
+    """{(bout_id, fighter_id): "fighting out of" text before the bout} (``wiki_base.bases_by_bout``)."""
+    try:
+        from .sources import wiki_base
+
+        return wiki_base.bases_by_bout()
+    except Exception as exc:
+        log.info("training bases unavailable: %s", exc)
+        return {}
+
+
+def _wiki_teams() -> dict:
+    """{(bout_id, fighter_id): Wikipedia infobox camp before the bout} (``wiki_base.teams_by_bout``)."""
+    try:
+        from .sources import wiki_base
+
+        return wiki_base.teams_by_bout()
+    except Exception as exc:
+        log.info("camps unavailable: %s", exc)
+        return {}
+
+
+def _nac_weighins() -> dict:
+    """{(bout_id, fighter_id): Nevada commission row} (``nac.weighins_by_bout``)."""
+    try:
+        from .sources import nac
+
+        return nac.weighins_by_bout()
+    except Exception as exc:
+        log.info("Nevada weigh-ins unavailable: %s", exc)
+        return {}
+
+
+def weighin_margin(weight, limit) -> np.ndarray:
+    """Official weigh-in weight minus the division limit (lbs; NaN for catchweights / unknown)."""
+    return np.asarray(weight, dtype=float) - np.asarray(limit, dtype=float)
+
+
+def _attach_batch3(frame: pd.DataFrame, bases: list[str | None], venues: list[dict | None], when: str,
+                   weights: list[float | None], weight_lbs) -> None:
+    """Add the KnockoutCast 5.0 test side columns (travel, weigh-in margin) to a side frame, in place."""
+    tv = np.array([_travel.travel_values(b, v, when) for b, v in zip(bases, venues)], dtype=float).reshape(len(bases), 3)
+    for j, c in enumerate(TRAVEL_SIDE):
+        frame[c] = tv[:, j]
+    frame["wi_margin"] = weighin_margin([math.nan if w is None else w for w in weights], weight_lbs)
+
+
 def training_data(ctx, start: str = TRAIN_START) -> pd.DataFrame:
     """One row per completed decisive bout (orientation as listed) with features, outcome class, round, date."""
     b = ctx.history.bouts
@@ -1126,7 +1202,13 @@ def training_data(ctx, start: str = TRAIN_START) -> pd.DataFrame:
     style = _styles.StyleStats(ctx)
     cards = _scorecards.CardStats(ctx)
     fm = _fm_ranks()
-    ev = {r["event_id"]: (r["city"], r["venue"]) for r in db.query("SELECT event_id, city, venue FROM events")}
+    refs = _officials.RefereeStats()
+    referee = {r["bout_id"]: r["referee"] for r in db.query("SELECT bout_id, referee FROM bouts")}
+    bases, weighins, teams = _wiki_bases(), _nac_weighins(), _wiki_teams()
+    camps = _camps.CampStats(teams)
+    evrows = db.query("SELECT event_id, city, venue, region, country FROM events")
+    ev = {r["event_id"]: (r["city"], r["venue"]) for r in evrows}
+    venue_place = {r["event_id"]: _travel.place(_travel.venue_text(r["city"], r["region"], r["country"])) for r in evrows}
     lines = _market_lines()
     props = _market_props()
     parts = []
@@ -1147,6 +1229,13 @@ def training_data(ctx, start: str = TRAIN_START) -> pd.DataFrame:
         wl = [DIV_WEIGHT.get((w or "").replace("Women's ", ""), math.nan) for w in wcs]
         for frame, ids_ in ((A, f1), (B, f2)):
             _attach_v8(frame, ids_, d, style, cards, [fm.get((bid, f)) for bid, f in zip(bids, ids_)], wl)
+            _attach_batch3(frame, [bases.get((bid, f)) for bid, f in zip(bids, ids_)],
+                           [venue_place.get(e) for e in g["event_id"]], d,
+                           [(weighins.get((bid, f)) or {}).get("weight_lbs") for bid, f in zip(bids, ids_)], wl)
+            cv = np.array([camps.at(teams.get((bid, f)), d, f) for bid, f in zip(bids, ids_)],
+                          dtype=float).reshape(len(bids), 2)
+            for j, c in enumerate(CAMP_SIDE):
+                frame[c] = cv[:, j]
         rounds = g["scheduled_rounds"].fillna(3).to_numpy()
         ctxr = [_context(w, r, t, wm, ev.get(e, (None, None))[0], et, d, country, ev.get(e, (None, None))[1])
                 for w, r, t, wm, e, et in zip(g["weight_class"], rounds, g["is_title_bout"].fillna(0),
@@ -1156,6 +1245,9 @@ def training_data(ctx, start: str = TRAIN_START) -> pd.DataFrame:
         mk = [market_p_a(lines.get(bid), a, b_) for bid, a, b_ in zip(bids, f1, f2)]
         pc = prop_columns([props.get(bid) for bid in bids], f1, f2, rounds)
         X = pair_matrix(A, B, ctxr, mk, pc)
+        rv = np.array([refs.at(referee.get(bid), d) for bid in bids], dtype=float).reshape(len(bids), len(REF_COLS))
+        for j, c in enumerate(REF_COLS):
+            X[c] = rv[:, j]
         a_won = (g["winner_id"].to_numpy() == g["fighter1_id"].to_numpy())
         y = [CLASSES.index(("A_" if w else "B_") + m) for w, m in zip(a_won, g["mclass"])]
         X["y"] = y
@@ -1260,6 +1352,17 @@ CARDS_DEC = False
 CARDS_DEC_MIN = 200
 MOVE_FEATURES = False
 MOVE_COLS = ("mkt_move_a", "has_open")
+# KnockoutCast 5.0 test (#18): the fight-night layer - the referee's finish and KO-vs-submission tendencies
+# (officials.py) shift P(decision) and each side's KO / submission split, fitted inside the training data like the
+# decision shifts above; applied only to bouts whose referee is known (fight night), never to the pre-fight picks
+REF_NIGHT = False
+REF_NIGHT_MIN = 200
+REF_NIGHT_L2 = 1.0
+# KnockoutCast 5.0 test (#19): the official weigh-in margin (A minus B, lbs over the division limit) shifts P(A wins),
+# fitted inside the training data like the fight-week shift; Nevada cards from 2024 only
+WI_NIGHT = False
+WI_NIGHT_MIN = 100
+WI_NIGHT_L2 = 1.0
 SEEDS = (7,)             # tree seeds averaged (backtest(..., seeds=(7, 11, 13)) for experiments)
 ROUND_PRIOR_YEARS = 10   # round prior: finishes of the last 10 years before the training cutoff
 ROUND_PRIOR_ALPHA = 1.0  # Laplace smoothing per scheduled round
@@ -1278,6 +1381,12 @@ ROUND_MIN_FINISHES = 100  # fewer finishes per method (or to validate on): the p
 IMPUTE_MEDIAN_BY_DIVISION = ("reach", "height")
 IMPUTE_MEDIAN = ("age",)
 IMPUTE_ZERO = ("southpaw", "home", "region_home")
+# KnockoutCast 5.0 tests: a training base / camp exists only when the fighter's Wikipedia article (still online today)
+# already had the field before the bout - articles of fighters who later flopped get deleted, so "known" would carry
+# the future (survivorship). Missing values are filled neutrally: the training median for travel, a camp without a
+# record (50%, no bouts) for camp, so only the values themselves can carry signal.
+IMPUTE_NEUTRAL_MEDIAN = tuple(TRAVEL_SIDE)
+IMPUTE_CONST = {"camp_wr": 0.5, "camp_n": 0.0}
 
 
 def _lgbm(num_class: int, seed: int = 7, params: dict | None = None):
@@ -1309,7 +1418,7 @@ class Imputer:
         self.by_div: dict[str, dict[str, float]] = {}
         self.median: dict[str, float] = {}
         key = self._keys(D)
-        for c in IMPUTE_MEDIAN_BY_DIVISION + IMPUTE_MEDIAN:
+        for c in IMPUTE_MEDIAN_BY_DIVISION + IMPUTE_MEDIAN + IMPUTE_NEUTRAL_MEDIAN:
             if f"a_{c}" not in D:
                 continue
             vals = pd.concat([pd.Series(D[f"a_{c}"].to_numpy(dtype=float), index=key),
@@ -1330,11 +1439,13 @@ class Imputer:
     def transform(self, X: pd.DataFrame) -> pd.DataFrame:
         X = X.copy()
         key = None
-        for c in IMPUTE_MEDIAN_BY_DIVISION + IMPUTE_MEDIAN + IMPUTE_ZERO:
+        for c in IMPUTE_MEDIAN_BY_DIVISION + IMPUTE_MEDIAN + IMPUTE_ZERO + IMPUTE_NEUTRAL_MEDIAN + tuple(IMPUTE_CONST):
             if f"a_{c}" not in X or f"b_{c}" not in X:
                 continue
             if c in IMPUTE_ZERO:
                 fill = np.zeros(len(X))
+            elif c in IMPUTE_CONST:
+                fill = np.full(len(X), IMPUTE_CONST[c])
             elif c in IMPUTE_MEDIAN_BY_DIVISION:
                 key = self._keys(X) if key is None else key
                 g = self.median.get(c, math.nan)
@@ -1635,7 +1746,8 @@ class FightPickModel:
                  market_features: bool | None = None, fight_week: bool | None = None, home_dec: bool | None = None,
                  props_method: bool | None = None, props_round: bool | None = None, market_move: bool | None = None,
                  round_side=None, round_context=None, home_dec_mode: str = "dec", cards_dec: bool | None = None,
-                 move_features: bool | None = None, round_extra=None):
+                 move_features: bool | None = None, round_extra=None, ref_night: bool | None = None,
+                 wi_night: bool | None = None):
         excl = tuple(EXCLUDED_GROUPS if excluded_groups is None else excluded_groups)
         self.fight_week = bool(FIGHT_WEEK if fight_week is None else fight_week)
         self.home_dec = bool(HOME_DEC if home_dec is None else home_dec)
@@ -1645,6 +1757,8 @@ class FightPickModel:
         self.props_round = bool(PROPS_ROUND if props_round is None else props_round) and bool(market)
         self.market_move = bool(MARKET_MOVE if market_move is None else market_move) and bool(market)
         self.cards_dec = bool(CARDS_DEC if cards_dec is None else cards_dec)
+        self.ref_night = bool(REF_NIGHT if ref_night is None else ref_night)
+        self.wi_night = bool(WI_NIGHT if wi_night is None else wi_night)
         self.move_features = bool(MOVE_FEATURES if move_features is None else move_features) and bool(market)
         self.round_extra = tuple(round_extra or ())
         self.round_side = list(ROUND_SIDE if round_side is None else round_side)
@@ -1670,16 +1784,23 @@ class FightPickModel:
                                  + tuple(getattr(self, "round_extra", ()))).fit(D)
         # one inner fit (all but the last few training years) serves the shifts and the blends, fitted in the order
         # they are applied (outcome_proba): home crowd on decisions, fight week, market blend, method blend
-        need = self.fight_week or self.market_blend or self.home_dec or self.props_method or self.cards_dec
+        need = (self.fight_week or self.market_blend or self.home_dec or self.props_method or self.cards_dec
+                or getattr(self, "ref_night", False) or getattr(self, "wi_night", False))
         self._fit_layers(self._inner_predictions(D) if need else None)
         self.n_train = int(len(D))
         return self
 
     def _fit_layers(self, inner: dict[str, Any] | None) -> None:
         """The shifts and blends on top of the outcome model, from one inner fit (``_inner_predictions``)."""
-        self.fw = self.blend = self.hd = self.pm = self.cd = None
+        self.fw = self.blend = self.hd = self.pm = self.cd = self.rn = self.wi = None
         if inner is not None:
             p = inner["p"]
+            if getattr(self, "ref_night", False):
+                self.rn = self._fit_ref_night(inner["va"], p)
+                p = self._rn_p(inner["va"], p)
+            if getattr(self, "wi_night", False):
+                self.wi = self._fit_wi_night(inner["va"], p)
+                p = self._wi_p(inner["va"], p)
             if self.home_dec:
                 self.hd = self._fit_home_dec(inner["va"], p)
                 p = self._hd_p(inner["va"], p)
@@ -1710,9 +1831,10 @@ class FightPickModel:
                                impute=self.impute, market=self.market, market_lr=self.market_lr, market_blend=False,
                                market_features=self.market_features, fight_week=False, home_dec=False,
                                props_method=False, props_round=False, market_move=False, cards_dec=False,
-                               move_features=getattr(self, "move_features", False))
+                               move_features=getattr(self, "move_features", False), ref_night=False,
+                               wi_night=False)
         inner._fit_outcome(tr)
-        inner.blend = inner.fw = inner.hd = inner.pm = inner.cd = None
+        inner.blend = inner.fw = inner.hd = inner.pm = inner.cd = inner.rn = inner.wi = None
         p = inner.outcome_proba(va)
         return {"va": va, "p": p, "pa": np.clip(p[:, :3].sum(axis=1), 1e-9, 1 - 1e-9), "from": cut}
 
@@ -1842,6 +1964,8 @@ class FightPickModel:
         side's method shares."""
         Xi = self.prep(X)
         p = (self._proba_one(Xi) + self._proba_one(_swap(Xi))[:, SWAP]) / 2
+        p = self._rn_p(Xi, p)
+        p = self._wi_p(Xi, p)
         p = self._hd_p(Xi, p)
         p = self._cd_p(Xi, p)
         if getattr(self, "blend", None) is not None or getattr(self, "fw", None):
@@ -1927,6 +2051,80 @@ class FightPickModel:
         out = p.copy()
         out[:, 2], out[:, 5] = d * q2, d * (1 - q2)
         return out
+
+    # ---- fight night: the referee's tendencies (KnockoutCast 5.0 test, #18)
+    @staticmethod
+    def _rn_signals(X: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+        """(ref_fin, ref_ko - ref_sub); zeros where the referee is unknown or the columns are missing."""
+        if "ref_fin" not in X or "ref_ko" not in X or "ref_sub" not in X:
+            return np.zeros(len(X)), np.zeros(len(X))
+        f = np.nan_to_num(X["ref_fin"].to_numpy(dtype=float))
+        k = np.nan_to_num(X["ref_ko"].to_numpy(dtype=float)) - np.nan_to_num(X["ref_sub"].to_numpy(dtype=float))
+        return f, k
+
+    def _fit_ref_night(self, va: pd.DataFrame, p: np.ndarray) -> dict[str, Any] | None:
+        """logit P(decision) + g_dec * ref_fin and, within each side's finishes, logit P(KO | finish) + g_ko *
+        (ref_ko - ref_sub); both fitted (L2, Newton) on the inner validation bouts with the inner model as offset."""
+        s1, s2 = self._rn_signals(va)
+        if int((s1 != 0).sum()) < REF_NIGHT_MIN:
+            return None
+        y = va["y"].to_numpy()
+        dec = np.clip(p[:, 2] + p[:, 5], 1e-6, 1 - 1e-6)
+        g_dec = _newton_shift(_logit(dec), s1, (y % 3 == 2).astype(float), REF_NIGHT_L2)
+        fin = y % 3 != 2
+        ko, sb = p[:, 0] + p[:, 3], p[:, 1] + p[:, 4]
+        q = np.clip(ko / np.clip(ko + sb, 1e-12, None), 1e-6, 1 - 1e-6)
+        g_ko = _newton_shift(_logit(q[fin]), s2[fin], (y[fin] % 3 == 0).astype(float), REF_NIGHT_L2)
+        return {"g_dec": g_dec, "g_ko": g_ko, "n": int((s1 != 0).sum())}
+
+    def _rn_p(self, X: pd.DataFrame, p: np.ndarray) -> np.ndarray:
+        """Outcome probabilities after the fight-night referee shift (unchanged without a fitted shift or for
+        bouts whose referee is unknown); each side's P(win) is kept."""
+        rn = getattr(self, "rn", None)
+        if not rn:
+            return p
+        s1, s2 = self._rn_signals(X)
+        if not (s1.any() or s2.any()):
+            return p
+        out = p.copy()
+        for sd in (0, 3):
+            fin = p[:, sd] + p[:, sd + 1]
+            r = np.clip(p[:, sd] / np.clip(fin, 1e-12, None), 1e-9, 1 - 1e-9)
+            r2 = 1 / (1 + np.exp(-(_logit(r) + rn["g_ko"] * s2)))
+            out[:, sd], out[:, sd + 1] = fin * r2, fin * (1 - r2)
+        dec = np.clip(out[:, 2] + out[:, 5], 1e-9, 1 - 1e-9)
+        tgt = 1 / (1 + np.exp(-(_logit(dec) + rn["g_dec"] * s1)))
+        for i in np.flatnonzero(s1):
+            out[i] = _shift_decision(out[i], float(tgt[i]))
+        return out
+
+    # ---- fight night: the official weigh-in (KnockoutCast 5.0 test, #19)
+    @staticmethod
+    def _wi_signal(X: pd.DataFrame) -> np.ndarray:
+        """wi_margin A minus B, clipped to +-5 lbs; 0 unless both weights are known."""
+        if "a_wi_margin" not in X or "b_wi_margin" not in X:
+            return np.zeros(len(X))
+        d = X["a_wi_margin"].to_numpy(dtype=float) - X["b_wi_margin"].to_numpy(dtype=float)
+        return np.clip(np.nan_to_num(d), -5.0, 5.0)
+
+    def _fit_wi_night(self, va: pd.DataFrame, p: np.ndarray) -> dict[str, Any] | None:
+        s = self._wi_signal(va)
+        known = va["a_wi_margin"].notna().to_numpy() & va["b_wi_margin"].notna().to_numpy() if "a_wi_margin" in va else []
+        if int(np.sum(known)) < WI_NIGHT_MIN:
+            return None
+        pa = np.clip(p[:, :3].sum(axis=1), 1e-6, 1 - 1e-6)
+        beta = _newton_shift(_logit(pa), s, (va["y"].to_numpy() < 3).astype(float), WI_NIGHT_L2)
+        return {"beta": beta, "n": int(np.sum(known))}
+
+    def _wi_p(self, X: pd.DataFrame, p: np.ndarray) -> np.ndarray:
+        wi = getattr(self, "wi", None)
+        if not wi:
+            return p
+        s = self._wi_signal(X)
+        if not s.any():
+            return p
+        pa = np.clip(p[:, :3].sum(axis=1), 1e-9, 1 - 1e-9)
+        return _rescale_sides(p, pa, 1 / (1 + np.exp(-(_logit(pa) + wi["beta"] * s))))
 
     # ---- method pool with the total-rounds / method-of-victory odds (with-market variant, v7)
     @staticmethod

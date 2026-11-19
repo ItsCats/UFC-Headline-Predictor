@@ -33,7 +33,8 @@ STAT_FIELDS = ("kd", "sig_landed", "sig_attempted", "total_landed", "total_attem
                "clinch_landed", "ground_landed")
 # Left out of the daily run because no model uses their data (collecting it would only cost CI time); run them by
 # hand with --steps <name>: "wikipedia_pageviews_intl" (all-language pageviews; the site owner chose not to test them)
-# and "venues" / "contract_status" (batch-3 signals, measured 2026-11-19 and not adopted; docs/METHODOLOGY.md section 4).
+# and "venues" / "contract_status" (batch-3 signals, measured 2026-11-19 and not adopted; docs/METHODOLOGY.md section 4)
+# and "wiki_base" / "nac" (KnockoutCast travel / camp and Nevada weigh-ins, measured 2026-11-19 and not adopted; section 11).
 STEP_ORDER = ["ufcstats_mirror", "espn", "wikipedia_events", "roster", "wikipedia_rankings", "official_rankings",
               "wikipedia_pageviews", "wikidata", "pre_ufc_records", "espn_careers", "sherdog",
               "ufcstats_direct", "espn_odds", "fightmatrix", "youtube_views", "hidden_benchmark", "finalize"]
@@ -1339,6 +1340,31 @@ def step_fightmatrix(progress: Progress = _noop, full: bool = False) -> dict[str
     return fightmatrix.update(progress=progress, max_minutes=budget)
 
 
+def step_wiki_base(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
+    """Wikipedia: each fighter's infobox "fighting out of" and "team" as of a revision before their bouts (hidden
+    KnockoutCast 5.0 test inputs: travel / time zones and camp, switched off). One Action API request per read
+    through the polite fetcher (429 back-off); a 3-minute budget per run, resumable, so the first build (about 2,000
+    reads for the 1,300 fighters with an article) completes over a couple of weeks of daily runs; afterwards a few
+    reads a week (fighters reaching a read day)."""
+    import os
+
+    from ..sources import wiki_base
+
+    return wiki_base.update(progress=progress, max_minutes=0.5 if os.environ.get("UFCP_QUICK") else 3.0)
+
+
+def step_nac(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
+    """Nevada Athletic Commission: official weigh-in weights, hometowns and referees of the UFC cards held in Nevada
+    (results PDFs, from 2024; a hidden test input and a possible BonusCast input, switched off). One results page per
+    year (cached a day) and the new PDFs, 3 s apart, at most 2 minutes; needs poppler's pdftotext (nothing is
+    recorded without it)."""
+    import os
+
+    from ..sources import nac
+
+    return nac.update(progress=progress, max_minutes=0.5 if os.environ.get("UFCP_QUICK") else 2.0)
+
+
 def step_youtube_views(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
     """Log view / like counts of the official UFC channel's latest videos (one feed request; never fails the run)."""
     from ..sources import youtube_feed
@@ -1372,6 +1398,8 @@ STEPS: dict[str, Callable[..., dict]] = {
     "ufcstats_direct": step_ufcstats_direct,
     "espn_odds": step_espn_odds,
     "fightmatrix": step_fightmatrix,
+    "wiki_base": step_wiki_base,
+    "nac": step_nac,
     "youtube_views": step_youtube_views,
     "hidden_benchmark": step_hidden_benchmark,
     "finalize": step_finalize,
@@ -1380,7 +1408,8 @@ STEP_SOURCE = {"ufcstats_mirror": "ufcstats_mirror", "espn": "espn", "wikipedia_
                "wikipedia_rankings": "wikipedia", "official_rankings": None, "wikipedia_pageviews": "wikimedia_pageviews",
                "wikidata": "wikidata", "wikipedia_pageviews_intl": "wikimedia_pageviews_intl", "pre_ufc_records": "wikipedia", "venues": "wikipedia",
                "contract_status": "wikipedia", "espn_careers": "espn",
-               "sherdog": "sherdog", "ufcstats_direct": "ufcstats_direct", "espn_odds": "espn", "fightmatrix": None, "youtube_views": None,
+               "sherdog": "sherdog", "ufcstats_direct": "ufcstats_direct", "espn_odds": "espn", "fightmatrix": None, "wiki_base": None, "nac": None,
+               "youtube_views": None,
                "hidden_benchmark": None, "finalize": None}
 
 
