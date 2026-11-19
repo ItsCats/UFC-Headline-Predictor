@@ -62,6 +62,34 @@ def parse_base(wikitext: str | None) -> str | None:
     return v or None
 
 
+_TEAM_RE = re.compile(r"^[ \t]*\|[ \t]*team[ \t]*=[ \t]*(.*)$", re.I | re.M)
+
+
+def _clean(v: str) -> str:
+    for _ in range(3):
+        v = _TEMPLATE_RE.sub("", v)
+    v = _LINK_RE.sub(r"\1", v)
+    v = re.sub(r"<[^>]+>|'''?|\[|\]", "", v)
+    return re.sub(r"\s+", " ", v).strip(" ,.;|")
+
+
+def parse_team(wikitext: str | None) -> str | None:
+    """The fighter's camp in the infobox "team" field as of that revision: the entry marked "present" when the
+    field lists several, else the first one; None when missing (item #20, a point-in-time gym)."""
+    if not wikitext:
+        return None
+    m = _TEAM_RE.search(wikitext)
+    if not m:
+        return None
+    v = _REF_RE.sub("", m.group(1))
+    parts = [p for p in (_clean(x) for x in re.split(r"<br\s*/?>|\s/\s|/(?=[A-Z])", v, flags=re.I)) if p]
+    if not parts:
+        return None
+    cur = [p for p in parts if re.search(r"present|current", p, re.I)]
+    t = re.sub(r"\(.*?\)|\(.*$", "", (cur or parts)[0]).strip(" ,.;|-–")
+    return t or None
+
+
 def anchors(dates: list[str], every_years: int = ANCHOR_YEARS) -> list[str]:
     """Read days for one fighter's sorted bout days: the first bout, then the first bout at least ``every_years``
     years after the previous read day."""
@@ -131,10 +159,12 @@ def update(progress: ProgressFn | None = None, max_minutes: float = 30.0, since:
                                     "rvslots": "main", "rvsection": "0"})
             pages = (data.get("query") or {}).get("pages") or []
             rev = ((pages[0].get("revisions") or [None])[0] if pages else None) or {}
-            base = parse_base(((rev.get("slots") or {}).get("main") or {}).get("content"))
+            text = ((rev.get("slots") or {}).get("main") or {}).get("content")
+            base = parse_base(text)
             with db.session() as conn:
-                conn.execute("INSERT OR REPLACE INTO fighter_bases(fighter_id, as_of, revid, rev_ts, base_raw, fetched_at) "
-                             "VALUES (?,?,?,?,?,?)", (f, d, rev.get("revid"), rev.get("timestamp"), base, db.utcnow_iso()))
+                conn.execute("INSERT OR REPLACE INTO fighter_bases(fighter_id, as_of, revid, rev_ts, base_raw, team_raw, "
+                             "fetched_at) VALUES (?,?,?,?,?,?,?)", (f, d, rev.get("revid"), rev.get("timestamp"), base,
+                                                                   parse_team(text), db.utcnow_iso()))
             out["done"] += 1
             out["with_base"] += base is not None
             out["no_revision"] += not rev
@@ -148,16 +178,14 @@ def update(progress: ProgressFn | None = None, max_minutes: float = 30.0, since:
     return out
 
 
-def bases_by_bout() -> dict[tuple[str, str], str]:
-    """{(bout_id, fighter_id): raw "fighting out of" text} from the latest read dated on or before the bout's day
-    (each read is of a revision strictly before its own day, so before the bout)."""
+def _by_bout(column: str) -> dict[tuple[str, str], str]:
     try:
-        reads = db.query("SELECT fighter_id, as_of, base_raw FROM fighter_bases ORDER BY fighter_id, as_of")
+        reads = db.query(f"SELECT fighter_id, as_of, {column} AS v FROM fighter_bases ORDER BY fighter_id, as_of")
     except Exception:
         return {}
     by: dict[str, list[tuple[str, str | None]]] = {}
     for r in reads:
-        by.setdefault(r["fighter_id"], []).append((r["as_of"], r["base_raw"]))
+        by.setdefault(r["fighter_id"], []).append((r["as_of"], r["v"]))
     out: dict[tuple[str, str], str] = {}
     for f, fb in _bouts_by_fighter("1993-01-01").items():
         lst = by.get(f)
@@ -169,3 +197,14 @@ def bases_by_bout() -> dict[tuple[str, str], str]:
             if i > 0 and lst[i - 1][1]:
                 out[(bid, f)] = lst[i - 1][1]
     return out
+
+
+def bases_by_bout() -> dict[tuple[str, str], str]:
+    """{(bout_id, fighter_id): raw "fighting out of" text} from the latest read dated on or before the bout's day
+    (each read is of a revision strictly before its own day, so before the bout)."""
+    return _by_bout("base_raw")
+
+
+def teams_by_bout() -> dict[tuple[str, str], str]:
+    """{(bout_id, fighter_id): the infobox camp} from the same reads as ``bases_by_bout``."""
+    return _by_bout("team_raw")

@@ -67,9 +67,13 @@ class RefereeStats:
             lo = bisect.bisect_left(days, (date.fromisoformat(d) - timedelta(days=365)).isoformat())
             hi = bisect.bisect_left(days, d)
             n = hi - lo
-            base = ((cf[hi] - cf[lo]) / n, (ck[hi] - ck[lo]) / n, (cs[hi] - cs[lo]) / n) if n >= 50 else None
-            if ref and base is not None:
-                by[ref].append((d, fin[i] - base[0], ko[i] - base[1], sub[i] - base[2]))
+            if not ref:
+                continue
+            if n >= 50:
+                by[ref].append((d, fin[i] - (cf[hi] - cf[lo]) / n, ko[i] - (ck[hi] - ck[lo]) / n,
+                                sub[i] - (cs[hi] - cs[lo]) / n))
+            else:       # too few earlier bouts for a baseline: counted, residual 0
+                by[ref].append((d, 0.0, 0.0, 0.0))
         self._days: dict[str, list[str]] = {}
         self._cum: dict[str, np.ndarray] = {}
         for ref, lst in by.items():

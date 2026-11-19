@@ -63,6 +63,7 @@ from . import db
 from .config import get_settings
 from .errors import InsufficientDataError
 from .logging_setup import get_logger
+from . import camps as _camps
 from . import officials as _officials
 from . import travel as _travel
 from . import styles as _styles
@@ -119,9 +120,11 @@ AGE2_SIDE = ["age_x_wt", "age_over30", "age_over34", "ufc_min", "age_wear", "age
 # sources/nac.py; known the day before the fight, so a fight-night input)
 TRAVEL_SIDE = list(_travel.TRAVEL_COLS)
 WEIGHIN_SIDE = ["wi_margin"]
+# the camp's record before the bout (camps.py; the Wikipedia infobox "team" of a revision before the bout)
+CAMP_SIDE = list(_camps.CAMP_COLS)
 SIDE_COLS = (BASE_SIDE + EXTRA_SIDE + STATS2 + REPL_SIDE + FIGHT_WEEK_SIDE + PACE_SIDE + HOME_CROWD_SIDE + STYLE_SIDE
-             + CARD_SIDE + FM_SIDE + FM_ALL_SIDE + AGE2_SIDE + TRAVEL_SIDE + WEIGHIN_SIDE)
-V8_SIDE = STYLE_SIDE + CARD_SIDE + FM_SIDE + FM_ALL_SIDE + AGE2_SIDE + TRAVEL_SIDE + WEIGHIN_SIDE
+             + CARD_SIDE + FM_SIDE + FM_ALL_SIDE + AGE2_SIDE + TRAVEL_SIDE + WEIGHIN_SIDE + CAMP_SIDE)
+V8_SIDE = STYLE_SIDE + CARD_SIDE + FM_SIDE + FM_ALL_SIDE + AGE2_SIDE + TRAVEL_SIDE + WEIGHIN_SIDE + CAMP_SIDE
 # the side columns the Fight Simulator's fighter snapshots carry: the v8 test columns stay out (the stats-only model
 # does not read them, and the snapshots would only grow)
 # (FightMatrix's all-fighter columns are the exception: the snapshots carry each fighter's rating after the last card
@@ -172,6 +175,7 @@ GROUPS: dict[str, list[str]] = {
     "referee": REF_COLS,
     "travel": TRAVEL_SIDE,
     "weighin": WEIGHIN_SIDE,
+    "camp": CAMP_SIDE,
 }
 # groups left out of the production model (backtest 2015-2026, 5,819 bouts; see docs/METHODOLOGY.md section 11).
 # A group is adopted only when a paired bootstrap of the per-bout outcome log loss excludes zero. venue, adjusted and
@@ -194,7 +198,7 @@ GROUPS: dict[str, list[str]] = {
 # a sub-group of fm.
 EXCLUDED_GROUPS: tuple[str, ...] = ("venue", "adjusted", "glicko", "replacement", "fight_week", "market", "cage",
                                     "pace", "home_crowd", "props", "style", "cards", "fm", "fm_rank", "age2",
-                                    "referee", "travel", "weighin")
+                                    "referee", "travel", "weighin", "camp")
 PRE_UFC_MAX_UFC_FIGHTS = 4      # pre-UFC record used for a fighter's first 3 UFC fights
 
 
@@ -1138,6 +1142,17 @@ def _wiki_bases() -> dict:
         return {}
 
 
+def _wiki_teams() -> dict:
+    """{(bout_id, fighter_id): Wikipedia infobox camp before the bout} (``wiki_base.teams_by_bout``)."""
+    try:
+        from .sources import wiki_base
+
+        return wiki_base.teams_by_bout()
+    except Exception as exc:
+        log.info("camps unavailable: %s", exc)
+        return {}
+
+
 def _nac_weighins() -> dict:
     """{(bout_id, fighter_id): Nevada commission row} (``nac.weighins_by_bout``)."""
     try:
@@ -1180,7 +1195,8 @@ def training_data(ctx, start: str = TRAIN_START) -> pd.DataFrame:
     fm = _fm_ranks()
     refs = _officials.RefereeStats()
     referee = {r["bout_id"]: r["referee"] for r in db.query("SELECT bout_id, referee FROM bouts")}
-    bases, weighins = _wiki_bases(), _nac_weighins()
+    bases, weighins, teams = _wiki_bases(), _nac_weighins(), _wiki_teams()
+    camps = _camps.CampStats(teams)
     evrows = db.query("SELECT event_id, city, venue, region, country FROM events")
     ev = {r["event_id"]: (r["city"], r["venue"]) for r in evrows}
     venue_place = {r["event_id"]: _travel.place(_travel.venue_text(r["city"], r["region"], r["country"])) for r in evrows}
@@ -1207,6 +1223,9 @@ def training_data(ctx, start: str = TRAIN_START) -> pd.DataFrame:
             _attach_batch3(frame, [bases.get((bid, f)) for bid, f in zip(bids, ids_)],
                            [venue_place.get(e) for e in g["event_id"]], d,
                            [(weighins.get((bid, f)) or {}).get("weight_lbs") for bid, f in zip(bids, ids_)], wl)
+            cv = np.array([camps.at(teams.get((bid, f)), d) for bid, f in zip(bids, ids_)], dtype=float).reshape(len(bids), 2)
+            for j, c in enumerate(CAMP_SIDE):
+                frame[c] = cv[:, j]
         rounds = g["scheduled_rounds"].fillna(3).to_numpy()
         ctxr = [_context(w, r, t, wm, ev.get(e, (None, None))[0], et, d, country, ev.get(e, (None, None))[1])
                 for w, r, t, wm, e, et in zip(g["weight_class"], rounds, g["is_title_bout"].fillna(0),

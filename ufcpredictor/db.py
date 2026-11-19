@@ -564,6 +564,7 @@ CREATE TABLE IF NOT EXISTS fighter_bases (        -- Wikipedia infobox "fighting
     fighter_id TEXT NOT NULL, as_of TEXT NOT NULL,   -- the read day (a bout day of the fighter)
     revid INTEGER, rev_ts TEXT,        -- the latest revision strictly before as_of (NULL: no article yet)
     base_raw TEXT,                     -- NULL when that revision had no such field
+    team_raw TEXT,                     -- the infobox "team" (camp) of the same revision
     fetched_at TEXT,
     PRIMARY KEY (fighter_id, as_of)
 );

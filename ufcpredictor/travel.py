@@ -128,4 +128,5 @@ def travel_values(base_text: str | None, venue: dict | None, day: str) -> list[f
     east = utc_offset(venue.get("tz"), day) - utc_offset(b.get("tz"), day)
     if not math.isnan(east):
         east = (east + 12.0) % 24.0 - 12.0
+        east = 12.0 if east == -12.0 else east
     return [math.log1p(km(b, venue)), abs(east), east]
