@@ -21,6 +21,8 @@ shown on the *Model Performance* page).
 | Octagon API (third-party rankings feed) | ✅ but undated/stale | Last-resort current rankings, flagged *stale* unless it agrees with the newest Wikipedia snapshot. |
 | Sherdog | ✅ (robots.txt allows crawling) | Nationality fallback for active fighters missing one (polite: ≥3 s between requests, capped per run). |
 | Tapology | ❌ Cloudflare challenge; ToS forbids scraping | Not used. |
+| **FightMatrix** (`fightmatrix.com`, checked 2026-11-19) | ✅ robots.txt allows everything; the Terms and Conditions say nothing on automated access | Hidden fight-pick input (v8): each fighter's pre-fight rating and division rank from the card page of every UFC event since 2005 (one page per card, 3 s apart, cached), current ranks of upcoming cards and the current rating of early-career fighters (profile pages). Never shown or exported. |
+| **nlbair/ufc-data** (GitHub, Noah Bair, CC BY 4.0, version 0.1.1; round scores from MMA Decisions) | ✅ | Judges' round-by-round scorecards of UFC decisions since 2013 - tested as a fight-pick input in v8 (not adopted; the reader `sources/scorecards.py` is not part of the daily update). Used internally only; never republished. |
 | UFC YouTube channel feed (`youtube.com/feeds/videos.xml`, checked 2026-11-19) | ⛔ robots.txt disallows `/feeds/videos.xml`, so it is not fetched | Log-only collector for a future bonus / card-interest input: a daily snapshot of the views and likes of the channel's latest videos, linked to the fighters / bout / event a title clearly names. Each run checks robots.txt and logs nothing while the rule stands; no model uses it yet ([CONTRACTS.md](CONTRACTS.md) section 10a). |
 
 Every row stores its `source` and `retrieved_at`; every HTTP request is logged (`fetch_log`), and
@@ -474,7 +476,9 @@ see "Betting market" at the end of this section). The site shows the with-bettin
 with a line and the stats-only picks everywhere else, with a toggle. Since v6 (KnockoutCast 3.5) both variants
 lower the winning chance of a fighter who stepped in on at most two weeks' notice (see "Fight week" at the end).
 Since v7 (KnockoutCast 4.0) the with-betting-odds variant also pools its method with the market's total-rounds and
-method-of-victory odds (see "Method and round inputs" at the end).
+method-of-victory odds (see "Method and round inputs" at the end). Since v8 (KnockoutCast 4.5) both variants read
+FightMatrix's pre-fight rating and division rank of every fighter, which count the fights outside the UFC too (see
+"Style, judges' cards, FightMatrix, age curve and line movement" at the end).
 
 * **Model**: six outcomes (fighter A / B × KO-TKO / submission / decision). Regularised LightGBM (200 trees, 8
   leaves, 120 bouts per leaf, L2 20) blended 70/30 with a multinomial logistic regression (standardised, imputed)
@@ -832,6 +836,133 @@ negative = better; "method" = method of the true winner; every row against the v
   requests) took 16 minutes here, inside one daily run's 20-minute budget; after that a run reads only new and
   upcoming events as before. Training: `PaceStats` and the props load add about a second, the pool's fit half a
   second; the feature signature change forces one full backtest of both variants (as every version bump does).
+
+### Style, judges' cards, FightMatrix, age curve and line movement (v8 tests, 2026-11-19)
+
+Five inputs, each tested on its own against v7 with the same walk-forward backtest (each year 2015-2026 predicted by
+a model trained on the earlier years only; 5,831 bouts, 2,957 finishes; both variants; the harness reproduces v7's
+per-bout probabilities exactly). Every input uses only information dated before the fight; `tests/test_v8_inputs.py`
+rebuilds the training data with every bout after a cutoff deleted (and their FightMatrix rows and judges' scores) and
+checks that the new columns of every earlier bout are unchanged.
+
+* **#12 FightMatrix** (`ufcpredictor/sources/fightmatrix.py`, tables `fightmatrix_ranks`, `fightmatrix_status`).
+  FightMatrix rates the whole professional MMA world, regional circuits included. *Access*: `robots.txt` is
+  `User-agent: * / Disallow:` (everything allowed) and the Terms and Conditions (`/terms-conditions/`, last updated
+  2018-08-16) contain no clause on automated access or reuse (checked 2026-11-19). The reads are gentle: the UFC event
+  list (one page), then one card page per UFC event, at least 3 s apart, completed cards cached for good, resumable,
+  newest first. Each card page gives, per fighter, the division rank "[#N DIV]" ("the most recent generated quarterly
+  rating prior to the fight", in the site's words; "[NR]" = not ranked) and, per rating system (Elo K-170, modified
+  Elo, Glicko-1), the rating *before* and *after* the fight. The model reads the value **before** the fight; the value
+  after is stored only as the rating the fighter carries into a *later* bout (upcoming cards, simulator snapshots).
+  *Point-in-time checks*: on 14,202 pairs of consecutive UFC bouts of a fighter, the rating before bout k+1 equals the
+  rating after bout k in 97.7% of cases (the rest fought outside the UFC in between), so the ratings are sequential;
+  the higher pre-fight Elo wins 59.1% of 8,027 bouts (an ordinary rating, while the post-fight value would "pick"
+  98.0%); and for 8 random top-20 fighters of 2015-2020 the generated rank on the card page is within a few places of
+  the rank FightMatrix *published* that month (13 vs 16, 14 vs 15, 18 vs 17, 3 vs 3, 12 vs 13, 17 vs 16, 14 vs 12;
+  one 8 vs 17). Coverage: 771 UFC cards 2005-2026, 17,298 fighter rows, 96.3% linked to our fighters (by name on the
+  card, else a unique surname), 95.6% ranked; the first build took 41 minutes here (one request per card, ~3 s each).
+  Live: the upcoming cards' pages (current rank; their prices are never read) and, for fighters with fewer than 3 UFC
+  fights, their profile page (the rating after their latest fight), each cached 12 h / 3 days.
+  Columns: `fm_elo_all` (Elo K-170 before the fight) and `fm_lrank_all` (log of the division rank, NaN unranked) for
+  every fighter (group `fm_all`); and, tested first as the item asked, the same plus Glicko-1 and the not-ranked flag
+  only for fighters with fewer than 3 UFC fights (group `fm`).
+* **#4 Fighting style** (`ufcpredictor/styles.py`, group `style`; reusable by BonusCast through
+  `styles.fighter_style(fighter_id, when)` and `styles.style_label`): continuous axes from the fighter's own earlier
+  UFCStats bouts - significant strikes attempted per minute, share of the strikes thrown in the fighter's fights
+  (pressure / volume), accuracy edge over the opponents (counter striking), takedown attempts per 15 min and takedown
+  defence, control share of fight time (for and against), submission attempts per 15 min, distance / ground share of
+  strikes landed, a grappling index and a striking index - plus the style-vs-style match-up of the bout: A's takedown
+  attempts times B's takedown-defence failures, A's control share against B's time controlled, A's grappling times
+  B's striking (and the same for B), both fighters' strike volume and grappling added. Labels (fixed thresholds, no
+  fitting): wrestler, submission grappler, pressure striker, counter striker, striker, unknown (under 5 minutes of
+  statistics). Tested in the trees + regression and as round-model inputs.
+* **#13 Judges' round-by-round scorecards** (`ufcpredictor/sources/scorecards.py`, table `judge_rounds`, group
+  `cards`): Noah Bair, *UFC Data: scorecards, round statistics, and betting odds, 2013 to 2026* (nlbair/ufc-data,
+  version 0.1.1, CC BY 4.0; round scores from MMA Decisions), `data/ufc_judge_rounds.csv`: 29,937 judge-rounds of
+  3,189 decisions from 2013-02, all linked to our bouts (the dataset's fight id is the UFCStats id; 29,919 of 29,937
+  rows also match by name). Per fighter, from the decisions before the fight: share of judge-rounds won (shrunk toward
+  50% by 6 rounds), mean round margin (10-8 = 2), share of close decisions (split, or a card within a point), number
+  of judged decisions. Used internally only; nothing from the scorecards is shown or exported. Tested in the trees +
+  regression, as a shift of P(A wins | decision) by gamma x (share A - share B) fitted inside the training data like
+  the v7 home-crowd shift (`CARDS_DEC`), and as round-model inputs.
+* **#15 Age curve** (group `age2`): (age - 30) x (division weight - 160) / 100, the hinges max(0, age - 30) and
+  max(0, age - 34), UFC minutes fought, and the over-30 hinge times minutes fought (wear), times the layoff and times
+  the KO-loss rate; recomputed from the imputed age, so a missing date of birth looks like a median-age fighter (the
+  v3 missing-data rule). The age gap is the existing `d_` difference of these columns.
+* **#1 Line movement** (with-betting-odds variant only, hidden): v7 found no gain in the winner blend; tested here as
+  an input of the trees + regression (`MOVE_FEATURES`, the opening-to-closing move of logit P(A wins); opening lines
+  exist from late 2023, so only 2024-2026 can differ) and as a round signal (the move's size as a round-model input).
+
+Results (Δ = paired bootstrap against v7 of the same variant, 2,000 resamples, 95% interval, negative = better;
+"method" = method of the true winner; "years" = test years with a lower outcome log loss):
+
+| Item | Variant | Winner | Winner log loss | Outcome log loss | Method (log loss) | Round log loss | Years | Adopted |
+|---|---|---|---|---|---|---|---|---|
+| v7 (KnockoutCast 4.0) | stats only | 62.44% | 0.6463 | 1.5879 | 54.14% (0.9416) | 1.0576 | - | - |
+| v7 (KnockoutCast 4.0) | with betting odds | 64.84% | 0.6251 | 1.5609 | 54.66% (0.9358) | 1.0576 | - | - |
+| **#12 FightMatrix rating + rank, every fighter** | stats only | **63.90%, +1.46 pts (+0.46 to +2.45)** | **Δ −0.0102 (−0.0136 to −0.0070)** | **Δ −0.0126 (−0.0169 to −0.0086)** | +0.03 pts; **Δ −0.0024 (−0.0046 to −0.0002)** | ±0 | **12/12** | **yes** |
+| **#12 the same** | with betting odds | **65.34%, +0.50 pts (−0.21 to +1.25)** | **Δ −0.0047 (−0.0072 to −0.0022)** | **Δ −0.0066 (−0.0100 to −0.0034)** | +0.17 pts; Δ −0.0018 (−0.0039 to +0.0001) | ±0 | 10/12 | **yes** |
+| #12 FightMatrix, early-career fighters only (< 3 UFC fights) | stats only | +0.19 pts (−0.43 to +0.86) | Δ −0.0027 (−0.0044 to −0.0011) | Δ −0.0047 (−0.0069 to −0.0023) | Δ −0.0020 (−0.0036 to −0.0002) | ±0 | 11/12 | no (superseded) |
+| #12 the same | with betting odds | −0.07 pts | Δ −0.0013 (−0.0026 to −0.0000) | Δ −0.0029 (−0.0050 to −0.0010) | Δ −0.0017 | ±0 | 10/12 | no (superseded) |
+| #12 rating only, every fighter | stats only | +1.13 pts (+0.21 to +2.04) | Δ −0.0073 | Δ −0.0086 (−0.0121 to −0.0049) | Δ −0.0012 | ±0 | 12/12 | no (rating + rank better) |
+| #12 rank only, every fighter | stats only | +1.20 pts (+0.27 to +2.18) | Δ −0.0092 | Δ −0.0113 (−0.0151 to −0.0077) | Δ −0.0022 | ±0 | 11/12 | no (rating + rank better) |
+| #12 every-fighter + early-career columns | stats only | +1.47 pts | Δ −0.0103 | Δ −0.0134 (−0.0176 to −0.0094) | Δ −0.0031 | ±0 | 12/12 | no (4 more columns for −0.0008) |
+| #4 style + match-ups (trees + regression) | stats only | +0.12 pts (−0.39 to +0.67) | Δ −0.0001 (−0.0012 to +0.0009) | Δ −0.0008 (−0.0027 to +0.0013) | +0.02 pts; Δ −0.0006 (−0.0022 to +0.0011) | ±0 | 7/12 | no |
+| #4 the same | with betting odds | +0.05 pts (−0.34 to +0.43) | Δ −0.0004 (−0.0012 to +0.0004) | Δ −0.0007 (−0.0024 to +0.0011) | −0.14 pts; Δ −0.0003 | ±0 | 8/12 | no |
+| #4 style in the round model | stats only | ±0 | ±0 | ±0 | ±0 | Δ −0.0000 (−0.0008 to +0.0008) | - | no |
+| #13 judges' cards (trees + regression) | stats only | **−0.51 pts (−0.94 to −0.07)** | Δ +0.0006 (−0.0001 to +0.0013) | Δ +0.0003 (−0.0012 to +0.0016) | ±0.00 pts; Δ −0.0003 | ±0 | 6/12 | no (worse) |
+| #13 the same | with betting odds | **−0.50 pts (−0.81 to −0.17)** | Δ +0.0003 | Δ −0.0002 (−0.0015 to +0.0011) | Δ −0.0005 | ±0 | 8/12 | no (worse) |
+| #13 cards shift on decisions (v7 trees) | stats only | +0.21 pts (−0.17 to +0.62) | Δ −0.0001 (−0.0008 to +0.0006) | Δ −0.0004 (−0.0015 to +0.0006) | +0.10 pts; Δ −0.0003 (−0.0011 to +0.0004) | ±0 | 7/12 | no |
+| #13 the same | with betting odds | +0.02 pts | Δ +0.0000 | Δ −0.0003 (−0.0012 to +0.0006) | +0.10 pts; Δ −0.0003 | ±0 | 7/12 | no |
+| #13 cards in the round model | stats only | ±0 | ±0 | ±0 | ±0 | Δ −0.0001 (−0.0014 to +0.0013) | - | no |
+| #15 age curve (trees + regression) | stats only | +0.19 pts (−0.31 to +0.67) | Δ −0.0005 (−0.0014 to +0.0005) | Δ −0.0008 (−0.0024 to +0.0008) | −0.12 pts; Δ −0.0003 (−0.0016 to +0.0011) | ±0 | 7/12 | no |
+| #15 the same | with betting odds | −0.02 pts | Δ −0.0002 (−0.0009 to +0.0005) | Δ −0.0006 (−0.0021 to +0.0008) | Δ −0.0004 | ±0 | 7/12 | no |
+| #15 age curve in the round model | stats only | ±0 | ±0 | ±0 | ±0 | Δ +0.0001 (−0.0008 to +0.0010) | - | no |
+| #1 line move in the trees + regression, 2024-2026 | with betting odds | −0.20 pts (−0.53 to +0.07) | Δ +0.0005 (−0.0001 to +0.0011) | Δ +0.0024 (−0.0000 to +0.0048) | −0.53 pts; Δ +0.0019 | ±0 | 0/3 | no (worse) |
+| #1 line move in the round model | with betting odds | ±0 | ±0 | ±0 | ±0 | **Δ +0.0085 (+0.0025 to +0.0143)** on the 589 finishes with an opening line | - | no (worse) |
+
+Before / after (rolling origin 2015-2026, 5,831 bouts; calibration error as in the v5 table):
+
+| Model | Winner | Winner log loss | Outcome log loss | Method if winner right (log loss) | Exact | Round (finishes) | Round log loss given method | Calibration error |
+|---|---|---|---|---|---|---|---|---|
+| v7 stats only | 62.44% | 0.6463 | 1.5879 | 54.14% (0.9416) | 33.7% | 49.4% | 1.0576 | 0.022 |
+| **v8 stats only** | **63.90%** | **0.6361** | **1.5753** | 54.18% (0.9392) | 34.8% | 49.3% | 1.0576 | 0.016 |
+| v7 with betting odds | 64.84% | 0.6251 | 1.5609 | 54.66% (0.9358) | 35.8% | 49.4% | 1.0576 | 0.012 |
+| **v8 with betting odds** | **65.34%** | **0.6204** | **1.5543** | 54.83% (0.9339) | 36.4% | 49.3% | 1.0576 | 0.007 |
+
+* **Adopted: FightMatrix rating + rank for every fighter** (KnockoutCast 4.5, internal version 8; group `fm_all`,
+  both variants). Where it helps most is where the UFC statistics are thinnest: on the 1,163 bouts with a UFC
+  debutant, winner +4.30 points (+1.98 to +6.71; 61.4% → 65.7%) and winner log loss −0.0207 (−0.0301 to −0.0114) for
+  stats only, +3.27 points (+1.37 to +5.16) with betting odds; on bouts with a fighter with fewer than 3 UFC fights
+  (2,816) +1.95 points (+0.43 to +3.48). Winner accuracy by year (stats only): 2015 58.4 → 59.3, 2016 64.6 → 62.1,
+  2017 61.8 → 63.8, 2018 60.5 → 65.6, 2019 58.2 → 58.6, 2020 62.9 → 64.3, 2021 62.8 → 64.0, 2022 63.2 → 64.4,
+  2023 60.2 → 63.8, 2024 64.2 → 66.5, 2025 66.3 → 67.4, 2026 65.7 → 66.5 (outcome log loss lower in every year). With
+  betting odds the gain sits on bouts without a line (−0.0118, −0.0187 to −0.0054); on bouts with a line −0.0027
+  (−0.0055 to +0.0000), as the market already knows these records. The with-betting-odds variant stays the default:
+  on bouts with a line it beats v8 stats only by +2.5 points (+1.1 to +4.0), winner log loss −0.0273 (−0.0355 to
+  −0.0186). The early-career-only form that the item first asked for helps too (−0.0047) but less: the wider record
+  of established fighters matters as well.
+* **Not adopted** (intervals include zero, or worse): fighting style and match-ups, the judges' cards in every form,
+  the age curve, the line move as a tree input and as a round signal (#1: with the v7 result, the line move is now
+  tested in the winner blend, the trees and the round model without a gain - stopped). The trees already hold most of
+  what style and age describe (strike positions, control, takedowns, age, layoff); the judges' cards exist only from
+  2013 and only for fighters with decisions; the round picks still say round 1 for almost every finish. The groups stay
+  in the code, switched off (`EXCLUDED_GROUPS` style / cards / fm / age2, `CARDS_DEC`, `MOVE_FEATURES`), and the
+  scorecard reader is not part of the daily update (re-enable `scorecards.update` before testing it again).
+* **"Why" list**: a new factor **Record across all of MMA** says which fighter has the stronger record counting the
+  fights outside the UFC; it never shows a rating, a rank or the source.
+* **Simulator**: the stats-only model now reads `fm_elo_all` / `fm_lrank_all`; the fighter snapshots carry the rating
+  after each fighter's last card before the snapshot date and that card's rank (`fightmatrix.current_ratings`), the
+  browser model needs no change (two more side columns) and still matches the Python model (`tests/test_simulator.py`,
+  run with the frontend's node modules). `export_model` still refuses betting columns, and now also any v8 test column
+  the snapshots do not carry. The other v8 test columns stay out of the snapshots (`SIM_SIDE_COLS`).
+* **Export**: unchanged payload; no FightMatrix values, scorecards, odds or line moves are exported.
+* **Runtime** (pipeline step `fightmatrix`, after `espn_odds`): the first build reads about 770 cards (41 minutes
+  here) with a 45-minute budget while fewer than 700 cards are done (a resumable backfill, like the pre-UFC step's
+  60-minute first build), then a 10-minute budget: one new card a week, the upcoming list and up to 6 upcoming cards
+  (cached 12 h), and up to 60 early-career profiles (cached 3 days) - about 1-4 minutes a day. Training: the style,
+  cards and FightMatrix passes add under a second to `training_data` (23 s in all here); the signature change forces
+  one full backtest of both variants.
 
 ## 12. Next opponent (MatchCast, `ufcpredictor/matchcast.py`)
 

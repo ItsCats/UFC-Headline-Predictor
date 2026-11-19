@@ -535,6 +535,31 @@ CREATE TABLE IF NOT EXISTS bout_props (
 );
 CREATE INDEX IF NOT EXISTS ix_bout_props_bout ON bout_props(bout_id);
 CREATE INDEX IF NOT EXISTS ix_bout_props_event ON bout_props(event_id);
+CREATE TABLE IF NOT EXISTS judge_rounds (         -- judges' round scores of decisions (nlbair/ufc-data, CC BY 4.0)
+    bout_id TEXT NOT NULL, judge INTEGER NOT NULL, round INTEGER NOT NULL,
+    fighter_id TEXT NOT NULL, opponent_id TEXT,
+    margin REAL,                       -- fighter's round score minus the opponent's, before deductions
+    PRIMARY KEY (bout_id, judge, round, fighter_id)
+);
+CREATE INDEX IF NOT EXISTS ix_judge_rounds_fighter ON judge_rounds(fighter_id);
+CREATE TABLE IF NOT EXISTS fightmatrix_ranks (    -- FightMatrix pre-fight division rank per card and fighter (hidden input)
+    fm_event_id TEXT NOT NULL, fm_fighter_id TEXT NOT NULL,
+    event_id TEXT, bout_id TEXT, fighter_id TEXT,
+    event_date TEXT, name TEXT, division TEXT,
+    rank INTEGER,                      -- NULL = unranked
+    unranked INTEGER,                  -- 1 when the card says [NR]
+    elo_pre REAL, elo_mod_pre REAL, glicko_pre REAL,   -- FightMatrix's own ratings *before* this fight
+    elo_post REAL, elo_mod_post REAL, glicko_post REAL,  -- ... after it (only ever used for a LATER bout)
+    capture TEXT,                      -- event (completed card) | upcoming
+    fetched_at TEXT,
+    PRIMARY KEY (fm_event_id, fm_fighter_id)
+);
+CREATE INDEX IF NOT EXISTS ix_fightmatrix_ranks_bout ON fightmatrix_ranks(bout_id);
+CREATE INDEX IF NOT EXISTS ix_fightmatrix_ranks_event ON fightmatrix_ranks(event_id);
+CREATE TABLE IF NOT EXISTS fightmatrix_status (   -- completed cards already read
+    fm_event_id TEXT PRIMARY KEY, event_date TEXT, event_id TEXT, n_fighters INTEGER, n_linked INTEGER,
+    done_at TEXT, version TEXT
+);
 CREATE TABLE IF NOT EXISTS espn_odds_status (     -- historical backfill progress (one row per ESPN event)
     espn_event_id TEXT PRIMARY KEY,
     event_date TEXT, n_competitions INTEGER, n_lines INTEGER, done_at TEXT, version TEXT

@@ -556,7 +556,7 @@ def test_predict_card_variants_contract(tmp_db, monkeypatch):
     v = card["variants"]
     assert set(v) == {"default", "market_name", "stats_name", "with_line"}
     assert v["default"] == "market" and v["with_line"] == 2
-    assert v["market_name"] == "KnockoutCast 4.0 (with betting odds)" and v["stats_name"] == "KnockoutCast 4.0 (stats only)"
+    assert v["market_name"] == "KnockoutCast 4.5 (with betting odds)" and v["stats_name"] == "KnockoutCast 4.5 (stats only)"
     keys = {"p_fighter1_wins", "pick", "outcomes", "p_decision", "p_ko", "p_sub", "finish_by_round", "why"}
     fav_bout, pickem, no_line = card["bouts"]
     for b in card["bouts"]:

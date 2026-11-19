@@ -41,6 +41,11 @@ women's bout.
   ``espn_odds.props_by_bout``). Only who wins is unchanged by it; no odds leave this module. Round-by-round pace and
   chin wear (PaceStats), cage size (UFC Apex), the home fighter in front of a live crowd, the total in the round
   model and the opening-to-closing move were tested and left out.
+* v8 (KnockoutCast 4.5): FightMatrix's pre-fight rating and division rank of every fighter (``sources/fightmatrix.py``,
+  group "fm_all"; they count the fights outside the UFC too), in both variants. Fighting styles and match-ups
+  (``styles.py``), the judges' round scores of earlier decisions (``sources/scorecards.py``), an age curve and the
+  line move as a tree input or round signal were tested and left out (groups style / cards / age2, CARDS_DEC,
+  MOVE_FEATURES).
 
 These are statistical estimates from public fight data, not inside information or betting advice.
 """
@@ -58,6 +63,8 @@ from . import db
 from .config import get_settings
 from .errors import InsufficientDataError
 from .logging_setup import get_logger
+from . import styles as _styles
+from .sources import scorecards as _scorecards
 
 log = get_logger("fight_picks")
 
@@ -93,7 +100,27 @@ SHORT_NOTICE_DAYS = 14
 # home x crowd; crowd = 0 at the UFC Apex and in the empty-arena period, see _context)
 PACE_SIDE = ["rd_win_share", "late_sig_diff_pm", "pace_decay", "kd_scored_decayed", "kd_abs_decayed", "chin_wear"]
 HOME_CROWD_SIDE = ["home_crowd"]
-SIDE_COLS = BASE_SIDE + EXTRA_SIDE + STATS2 + REPL_SIDE + FIGHT_WEEK_SIDE + PACE_SIDE + HOME_CROWD_SIDE
+# v8 tests (docs/METHODOLOGY.md section 11, "Style, scorecards, FightMatrix and age"):
+# fighting style from the fighter's own earlier UFC fights (styles.py) and the style-vs-style match-up columns
+STYLE_SIDE = list(_styles.STYLE_SIDE)
+# the judges' round scores of the fighter's earlier decisions (sources/scorecards.py, nlbair/ufc-data)
+CARD_SIDE = list(_scorecards.CARD_SIDE)
+# FightMatrix (sources/fightmatrix.py): the pre-fight rating and division rank of a fighter with a short UFC record
+# (fewer than FM_MAX_UFC_FIGHTS UFC fights before the bout); NaN for everyone else
+FM_SIDE = ["fm_elo", "fm_glicko", "fm_lrank", "fm_nr"]
+FM_ALL_SIDE = ["fm_elo_all", "fm_lrank_all"]
+FM_MAX_UFC_FIGHTS = 3
+# age curve: age against the division (weight), age x wear / activity; recomputed from the imputed age (Imputer)
+AGE2_SIDE = ["age_x_wt", "age_over30", "age_over34", "ufc_min", "age_wear", "age_layoff", "age_chin"]
+SIDE_COLS = (BASE_SIDE + EXTRA_SIDE + STATS2 + REPL_SIDE + FIGHT_WEEK_SIDE + PACE_SIDE + HOME_CROWD_SIDE + STYLE_SIDE
+             + CARD_SIDE + FM_SIDE + FM_ALL_SIDE + AGE2_SIDE)
+V8_SIDE = STYLE_SIDE + CARD_SIDE + FM_SIDE + FM_ALL_SIDE + AGE2_SIDE
+# the side columns the Fight Simulator's fighter snapshots carry: the v8 test columns stay out (the stats-only model
+# does not read them, and the snapshots would only grow)
+# (FightMatrix's all-fighter columns are the exception: the snapshots carry each fighter's rating after the last card
+# before the snapshot date, ``fightmatrix.current_ratings``)
+SIM_FM_SIDE = list(FM_ALL_SIDE)
+SIM_SIDE_COLS = [c for c in SIDE_COLS if c not in V8_SIDE] + SIM_FM_SIDE
 # the betting market (ufcpredictor/sources/espn_odds.py): the no-vig pre-fight probability that corner A wins, its
 # log-odds (what the market blend uses) and whether a line exists. NaN / 0 without a line (ESPN has lines from 2019).
 MARKET_COLS = ["market_p_a", "market_logit_a", "has_market"]
@@ -104,7 +131,7 @@ MARKET_COLS = ["market_p_a", "market_logit_a", "has_market"]
 # blend (FightPickModel(market=True)).
 PROP_COLS = ["mkt_total", "mkt_p_over", "mkt_p_distance", "mkt_log_hazard", "has_total",
              "mkt_m0", "mkt_m1", "mkt_m2", "mkt_m3", "mkt_m4", "mkt_m5", "has_method", "mkt_move_a", "has_open"]
-EXTRA_CONTEXT = ["apex", "crowd", "altitude_m", "glicko_win_prob"] + MARKET_COLS + PROP_COLS
+EXTRA_CONTEXT = ["apex", "crowd", "altitude_m", "glicko_win_prob"] + MARKET_COLS + PROP_COLS + _styles.STYLE_CONTEXT
 TOTAL_MIN_LINE = 1.0     # totals below one round are not round totals (espn_odds.TOTAL_MIN_LINE; stored 2025 rows)
 
 # feature groups that can be switched off (tested one by one in the backtest)
@@ -123,6 +150,13 @@ GROUPS: dict[str, list[str]] = {
     "pace": PACE_SIDE,
     "home_crowd": HOME_CROWD_SIDE + ["crowd"],
     "props": PROP_COLS,
+    # v8 tests; pair columns ("sty_td_edge" = a_sty_td_edge / b_sty_td_edge) count as side columns here
+    "style": STYLE_SIDE + ["sty_td_edge", "sty_ctrl_edge", "sty_grap_vs_strk"] + _styles.STYLE_CONTEXT,
+    "cards": CARD_SIDE,
+    "fm": FM_SIDE,
+    "fm_rank": ["fm_lrank", "fm_nr"],         # the rank alone (what the upcoming cards show)
+    "fm_all": FM_ALL_SIDE,
+    "age2": AGE2_SIDE,
 }
 # groups left out of the production model (backtest 2015-2026, 5,819 bouts; see docs/METHODOLOGY.md section 11).
 # A group is adopted only when a paired bootstrap of the per-bout outcome log loss excludes zero. venue, adjusted and
@@ -137,8 +171,14 @@ GROUPS: dict[str, list[str]] = {
 # (round-by-round pace and chin wear) -0.0004 (-0.0023 to +0.0015), home_crowd (home x live crowd) +0.0003 (-0.0008
 # to +0.0013); none adopted. props (total-rounds / method / opening lines) never feed the trees or the regression,
 # only the with-market variant's method pool (PROPS_METHOD).
+# v8 tests (5,831 bouts 2015-2026; outcome log loss, stats only, against v7): fm_all (FightMatrix pre-fight rating
+# and division rank of every fighter) -0.0126 (-0.0169 to -0.0086), winner +1.46 points (+0.46 to +2.45), better in
+# all 12 test years: ADOPTED (KnockoutCast 4.5). Left out: style (fighting style + match-ups) -0.0008 (-0.0027 to
+# +0.0013); age2 (age curve) -0.0008 (-0.0024 to +0.0008); cards (judges' round scores) +0.0003 (-0.0012 to +0.0016)
+# with winner -0.51 points (-0.94 to -0.07); fm (early-career fighters only) -0.0047, superseded by fm_all; fm_rank is
+# a sub-group of fm.
 EXCLUDED_GROUPS: tuple[str, ...] = ("venue", "adjusted", "glicko", "replacement", "fight_week", "market", "cage",
-                                    "pace", "home_crowd", "props")
+                                    "pace", "home_crowd", "props", "style", "cards", "fm", "fm_rank", "age2")
 PRE_UFC_MAX_UFC_FIGHTS = 4      # pre-UFC record used for a fighter's first 3 UFC fights
 
 
@@ -147,7 +187,8 @@ def feature_signature() -> str:
     # v5: two variants in the bundle - stats only and with the betting market ("+market")
     # v6: fight week - short-notice replacements (Wikipedia event articles) shift the winner probability
     # v7: the with-market variant pools its method with the total-rounds / method-of-victory odds ("+props")
-    return "v7:" + ",".join(sorted(set(GROUPS) - set(EXCLUDED_GROUPS))) + "+market+fightweek" + (
+    # v8: FightMatrix pre-fight rating and division rank of every fighter (group fm_all)
+    return "v8:" + ",".join(sorted(set(GROUPS) - set(EXCLUDED_GROUPS))) + "+market+fightweek" + (
         "+props" if PROPS_METHOD else "")
 
 
@@ -941,6 +982,8 @@ def pair_matrix(A: pd.DataFrame, B: pd.DataFrame, ctx_rows: list[dict], market=N
 
     ``market``: the betting market's P(A wins) per bout (NaN = no line); None = no lines at all. ``props``: the
     PROP_COLS columns (``prop_columns``); None = no props."""
+    if any(c not in A.columns for c in SIDE_COLS) or any(c not in B.columns for c in SIDE_COLS):
+        A, B = A.reindex(columns=SIDE_COLS), B.reindex(columns=SIDE_COLS)     # e.g. simulator snapshots
     out = {}
     for c in SIDE_COLS:
         a, b = A[c].to_numpy(dtype=float), B[c].to_numpy(dtype=float)
@@ -955,6 +998,7 @@ def pair_matrix(A: pd.DataFrame, B: pd.DataFrame, ctx_rows: list[dict], market=N
     rda, rdb = A["glicko_rd"].to_numpy(dtype=float), B["glicko_rd"].to_numpy(dtype=float)
     gq = 1 / np.sqrt(1 + 3 * Ratings.Q ** 2 * (rda ** 2 + rdb ** 2) / math.pi ** 2)
     out["glicko_win_prob"] = 1 / (1 + 10 ** (-gq * (ga - gb) / 400))
+    out.update(_styles.matchup_columns(A, B))
     ctx = pd.DataFrame(ctx_rows)
     for c in ctx.columns:
         out[c] = ctx[c].to_numpy(dtype=float)
@@ -990,9 +1034,81 @@ def _market_props() -> dict[str, dict]:
         return {}
 
 
+def _fm_ranks() -> dict:
+    """FightMatrix pre-fight rows of completed bouts (``fightmatrix.ranks_by_bout``); empty when not collected."""
+    try:
+        from .sources import fightmatrix
+
+        return fightmatrix.ranks_by_bout()
+    except Exception as exc:
+        log.info("FightMatrix ranks unavailable: %s", exc)
+        return {}
+
+
 def home_crowd(home, crowd) -> np.ndarray:
     """home x crowd: 1 for a fighter at home in front of a live crowd, 0 otherwise (NaN home = unknown = 0)."""
     return np.nan_to_num(np.asarray(home, dtype=float)) * np.asarray(crowd, dtype=float)
+
+
+def age_columns(age, weight_lbs, layoff, ufc_min, ko_loss_rate) -> dict[str, np.ndarray]:
+    """The AGE2_SIDE columns (v8 test): age against the division (age - 30) x (weight - 160) / 100, the hinges
+    max(0, age - 30) and max(0, age - 34), UFC fight minutes so far (wear), and the over-30 hinge times wear (hours
+    fought), times the layoff (years) and times the KO-loss rate. NaN where an input is unknown."""
+    age = np.asarray(age, dtype=float)
+    o30 = np.maximum(age - 30.0, 0.0)
+    o30 = np.where(np.isnan(age), np.nan, o30)
+    um = np.asarray(ufc_min, dtype=float)
+    return {"age_x_wt": (age - 30.0) * (np.asarray(weight_lbs, dtype=float) - 160.0) / 100.0,
+            "age_over30": o30, "age_over34": np.where(np.isnan(age), np.nan, np.maximum(age - 34.0, 0.0)),
+            "ufc_min": um, "age_wear": o30 * um / 60.0, "age_layoff": o30 * np.asarray(layoff, dtype=float) / 365.0,
+            "age_chin": o30 * np.asarray(ko_loss_rate, dtype=float)}
+
+
+def _ufc_minutes(frame: pd.DataFrame) -> np.ndarray:
+    n = frame["n_fights"].to_numpy(dtype=float)
+    return np.where(n > 0, frame["avg_fight_min"].to_numpy(dtype=float) * n, 0.0)
+
+
+def fm_values(rows: list[dict | None], n_ufc) -> dict[str, list[float]]:
+    """The FM_SIDE / FM_ALL_SIDE columns from FightMatrix rows (``fightmatrix.ranks_by_bout`` values; None = no
+    row). FM_SIDE only for fighters with fewer than FM_MAX_UFC_FIGHTS UFC fights before the bout."""
+    from .sources.fightmatrix import log_rank
+
+    out: dict[str, list[float]] = {c: [] for c in FM_SIDE + FM_ALL_SIDE}
+    for r, n in zip(rows, n_ufc):
+        r = r or {}
+        elo = float(r["elo_pre"]) if r.get("elo_pre") is not None else math.nan
+        lr = log_rank(r.get("rank"))
+        nr = float(bool(r.get("unranked"))) if r else math.nan
+        early = not (n is not None and not math.isnan(float(n)) and float(n) >= FM_MAX_UFC_FIGHTS)
+        out["fm_elo_all"].append(elo)
+        out["fm_lrank_all"].append(lr)
+        out["fm_elo"].append(elo if early else math.nan)
+        out["fm_glicko"].append((float(r["glicko_pre"]) if r.get("glicko_pre") is not None else math.nan) if early else math.nan)
+        out["fm_lrank"].append(lr if early else math.nan)
+        out["fm_nr"].append(nr if early else math.nan)
+    return out
+
+
+def _attach_v8(frame: pd.DataFrame, ids, when: str, style: "_styles.StyleStats | None",
+               cards: "_scorecards.CardStats | None", fm_rows: list[dict | None] | None,
+               weight_lbs) -> None:
+    """Add the v8 test columns (style, judges' cards, FightMatrix, age curve) to a side frame, in place; every
+    value from information dated before ``when`` (FightMatrix: the row of this very bout, a pre-fight value)."""
+    if style is not None:
+        v = np.array([style.at(f, when) for f in ids], dtype=float).reshape(len(ids), len(STYLE_SIDE))
+        for j, c in enumerate(STYLE_SIDE):
+            frame[c] = v[:, j]
+    if cards is not None:
+        v = np.array([cards.at(f, when) for f in ids], dtype=float).reshape(len(ids), len(CARD_SIDE))
+        for j, c in enumerate(CARD_SIDE):
+            frame[c] = v[:, j]
+    if fm_rows is not None:
+        for c, v in fm_values(fm_rows, frame["n_fights"].to_numpy(dtype=float)).items():
+            frame[c] = v
+    frame["ufc_min"] = _ufc_minutes(frame)
+    for c, v in age_columns(frame["age"], weight_lbs, frame["layoff"], frame["ufc_min"], frame["ko_loss_rate"]).items():
+        frame[c] = v
 
 
 def training_data(ctx, start: str = TRAIN_START) -> pd.DataFrame:
@@ -1007,6 +1123,9 @@ def training_data(ctx, start: str = TRAIN_START) -> pd.DataFrame:
     career = CareerStats(ctx)
     repl = Replacements(ctx)
     pace = PaceStats(ctx)
+    style = _styles.StyleStats(ctx)
+    cards = _scorecards.CardStats(ctx)
+    fm = _fm_ranks()
     ev = {r["event_id"]: (r["city"], r["venue"]) for r in db.query("SELECT event_id, city, venue FROM events")}
     lines = _market_lines()
     props = _market_props()
@@ -1025,6 +1144,9 @@ def training_data(ctx, start: str = TRAIN_START) -> pd.DataFrame:
             frame["repl"] = [x[0] for x in rp]
             frame["repl_days"] = [x[1] for x in rp]
             frame["short_notice"] = short_notice(frame["repl"], frame["repl_days"])
+        wl = [DIV_WEIGHT.get((w or "").replace("Women's ", ""), math.nan) for w in wcs]
+        for frame, ids_ in ((A, f1), (B, f2)):
+            _attach_v8(frame, ids_, d, style, cards, [fm.get((bid, f)) for bid, f in zip(bids, ids_)], wl)
         rounds = g["scheduled_rounds"].fillna(3).to_numpy()
         ctxr = [_context(w, r, t, wm, ev.get(e, (None, None))[0], et, d, country, ev.get(e, (None, None))[1])
                 for w, r, t, wm, e, et in zip(g["weight_class"], rounds, g["is_title_bout"].fillna(0),
@@ -1057,6 +1179,9 @@ def _swap(X: pd.DataFrame) -> pd.DataFrame:
             S[f"d_{c}"] = -X[f"d_{c}"].to_numpy()
     if "a_ko_vs_b_chin" in cols:
         S["a_ko_vs_b_chin"], S["b_ko_vs_a_chin"] = X["b_ko_vs_a_chin"].to_numpy(), X["a_ko_vs_b_chin"].to_numpy()
+    for ca, cb in _styles.STYLE_SWAP:
+        if ca in cols and cb in cols:
+            S[ca], S[cb] = X[cb].to_numpy(), X[ca].to_numpy()
     if "elo_win_prob" in cols:
         S["elo_win_prob"] = 1 - X["elo_win_prob"].to_numpy()
     if "glicko_win_prob" in cols:
@@ -1128,6 +1253,13 @@ PROPS_MIN_BOUTS = 200
 PROPS_GRID = tuple(round(float(w), 2) for w in np.linspace(0, 1, 11))   # pool weights tried
 MARKET_MOVE = False
 MARKET_MOVE_MIN_BOUTS = 150
+# v8 test: the judges' cards shift P(A wins | decision) by gamma * (jr_share_A - jr_share_B), fitted inside the
+# training data like the home-crowd decision shift (CARDS_DEC); MOVE_FEATURES (with-market variant only): the
+# opening-to-closing line move as an input of the trees + regression
+CARDS_DEC = False
+CARDS_DEC_MIN = 200
+MOVE_FEATURES = False
+MOVE_COLS = ("mkt_move_a", "has_open")
 SEEDS = (7,)             # tree seeds averaged (backtest(..., seeds=(7, 11, 13)) for experiments)
 ROUND_PRIOR_YEARS = 10   # round prior: finishes of the last 10 years before the training cutoff
 ROUND_PRIOR_ALPHA = 1.0  # Laplace smoothing per scheduled round
@@ -1214,6 +1346,16 @@ class Imputer:
                 X[f"{s}_{c}"] = np.where(np.isnan(v), fill, v)
             if f"d_{c}" in X:
                 X[f"d_{c}"] = X[f"a_{c}"].to_numpy(dtype=float) - X[f"b_{c}"].to_numpy(dtype=float)
+        # the age-curve columns follow the imputed age (a missing date of birth must not show through them)
+        if "a_age_over30" in X and "a_age" in X:
+            for sd in "ab":
+                ac = age_columns(X[f"{sd}_age"], X["weight_lbs"] if "weight_lbs" in X else np.nan, X[f"{sd}_layoff"],
+                                 X[f"{sd}_ufc_min"], X[f"{sd}_ko_loss_rate"])
+                for c, v in ac.items():
+                    X[f"{sd}_{c}"] = v
+            for c in AGE2_SIDE:
+                if f"d_{c}" in X:
+                    X[f"d_{c}"] = X[f"a_{c}"].to_numpy(dtype=float) - X[f"b_{c}"].to_numpy(dtype=float)
         return X
 
 
@@ -1492,7 +1634,8 @@ class FightPickModel:
                  impute: bool = True, market: bool = False, market_lr: bool = True, market_blend: bool | None = None,
                  market_features: bool | None = None, fight_week: bool | None = None, home_dec: bool | None = None,
                  props_method: bool | None = None, props_round: bool | None = None, market_move: bool | None = None,
-                 round_side=None, round_context=None, home_dec_mode: str = "dec"):
+                 round_side=None, round_context=None, home_dec_mode: str = "dec", cards_dec: bool | None = None,
+                 move_features: bool | None = None, round_extra=None):
         excl = tuple(EXCLUDED_GROUPS if excluded_groups is None else excluded_groups)
         self.fight_week = bool(FIGHT_WEEK if fight_week is None else fight_week)
         self.home_dec = bool(HOME_DEC if home_dec is None else home_dec)
@@ -1501,6 +1644,9 @@ class FightPickModel:
         self.props_method = bool(PROPS_METHOD if props_method is None else props_method) and bool(market)
         self.props_round = bool(PROPS_ROUND if props_round is None else props_round) and bool(market)
         self.market_move = bool(MARKET_MOVE if market_move is None else market_move) and bool(market)
+        self.cards_dec = bool(CARDS_DEC if cards_dec is None else cards_dec)
+        self.move_features = bool(MOVE_FEATURES if move_features is None else move_features) and bool(market)
+        self.round_extra = tuple(round_extra or ())
         self.round_side = list(ROUND_SIDE if round_side is None else round_side)
         self.round_context = list(ROUND_CONTEXT if round_context is None else round_context)
         self.market = bool(market)
@@ -1520,22 +1666,26 @@ class FightPickModel:
     def fit(self, D: pd.DataFrame) -> "FightPickModel":
         self._fit_outcome(D)
         self.rounds = RoundModel(side=self.round_side, context=self.round_context,
-                                 extra=PROPS_ROUND_COLS if self.props_round else ()).fit(D)
+                                 extra=tuple(PROPS_ROUND_COLS if self.props_round else ())
+                                 + tuple(getattr(self, "round_extra", ()))).fit(D)
         # one inner fit (all but the last few training years) serves the shifts and the blends, fitted in the order
         # they are applied (outcome_proba): home crowd on decisions, fight week, market blend, method blend
-        need = self.fight_week or self.market_blend or self.home_dec or self.props_method
+        need = self.fight_week or self.market_blend or self.home_dec or self.props_method or self.cards_dec
         self._fit_layers(self._inner_predictions(D) if need else None)
         self.n_train = int(len(D))
         return self
 
     def _fit_layers(self, inner: dict[str, Any] | None) -> None:
         """The shifts and blends on top of the outcome model, from one inner fit (``_inner_predictions``)."""
-        self.fw = self.blend = self.hd = self.pm = None
+        self.fw = self.blend = self.hd = self.pm = self.cd = None
         if inner is not None:
             p = inner["p"]
             if self.home_dec:
                 self.hd = self._fit_home_dec(inner["va"], p)
                 p = self._hd_p(inner["va"], p)
+            if getattr(self, "cards_dec", False):
+                self.cd = self._fit_cards_dec(inner["va"], p)
+                p = self._cd_p(inner["va"], p)
             pa = np.clip(p[:, :3].sum(axis=1), 1e-9, 1 - 1e-9)
             inner = {**inner, "p": p, "pa": pa}
             self.fw = self._fit_fight_week(inner) if self.fight_week else None
@@ -1559,9 +1709,10 @@ class FightPickModel:
         inner = FightPickModel(self.excluded_groups, seeds=self.seeds, params=self.params, lr_weight=self.lr_weight,
                                impute=self.impute, market=self.market, market_lr=self.market_lr, market_blend=False,
                                market_features=self.market_features, fight_week=False, home_dec=False,
-                               props_method=False, props_round=False, market_move=False)
+                               props_method=False, props_round=False, market_move=False, cards_dec=False,
+                               move_features=getattr(self, "move_features", False))
         inner._fit_outcome(tr)
-        inner.blend = inner.fw = inner.hd = inner.pm = None
+        inner.blend = inner.fw = inner.hd = inner.pm = inner.cd = None
         p = inner.outcome_proba(va)
         return {"va": va, "p": p, "pa": np.clip(p[:, :3].sum(axis=1), 1e-9, 1 - 1e-9), "from": cut}
 
@@ -1610,7 +1761,8 @@ class FightPickModel:
         return 1 / (1 + np.exp(-(_logit(pa) + fw["beta"] * s)))
 
     def _fit_outcome(self, D: pd.DataFrame) -> "FightPickModel":
-        drop = (group_columns(self.excluded_groups) | set(PROP_COLS)
+        drop = ((group_columns(self.excluded_groups) | set(PROP_COLS))
+                - (set(MOVE_COLS) if getattr(self, "move_features", False) else set())
                 | (set() if getattr(self, "market_features", True) else set(MARKET_COLS)))
         cols = [c for c in _feature_cols(D) if c not in drop]
         self.cols = cols
@@ -1691,6 +1843,7 @@ class FightPickModel:
         Xi = self.prep(X)
         p = (self._proba_one(Xi) + self._proba_one(_swap(Xi))[:, SWAP]) / 2
         p = self._hd_p(Xi, p)
+        p = self._cd_p(Xi, p)
         if getattr(self, "blend", None) is not None or getattr(self, "fw", None):
             pa = np.clip(p[:, :3].sum(axis=1), 1e-9, 1 - 1e-9)
             pa2, _ = self._blend_pa(Xi, self._fw_pa(Xi, pa))
@@ -1737,6 +1890,40 @@ class FightPickModel:
         d = p[:, 2] + p[:, 5]
         q = np.clip(p[:, 2] / np.clip(d, 1e-12, None), 1e-9, 1 - 1e-9)
         q2 = 1 / (1 + np.exp(-(_logit(q) + hd["gamma"] * s)))
+        out = p.copy()
+        out[:, 2], out[:, 5] = d * q2, d * (1 - q2)
+        return out
+
+    # ---- judges' cards on decisions (v8 test)
+    @staticmethod
+    def _cd_signal(X: pd.DataFrame) -> np.ndarray:
+        """jr_share A minus B (a fighter without a scored decision counts 0.5)."""
+        if "a_jr_share" not in X or "b_jr_share" not in X:
+            return np.zeros(len(X))
+        return (np.nan_to_num(X["a_jr_share"].to_numpy(dtype=float), nan=0.5)
+                - np.nan_to_num(X["b_jr_share"].to_numpy(dtype=float), nan=0.5))
+
+    def _fit_cards_dec(self, va: pd.DataFrame, p: np.ndarray) -> dict[str, Any] | None:
+        """gamma of the cards shift on the inner validation decisions (L2, Newton, the inner split as offset)."""
+        s = self._cd_signal(va)
+        y = va["y"].to_numpy()
+        dec = y % 3 == 2
+        if int((s[dec] != 0).sum()) < CARDS_DEC_MIN:
+            return None
+        q = np.clip(p[dec, 2] / np.clip(p[dec, 2] + p[dec, 5], 1e-9, None), 1e-6, 1 - 1e-6)
+        beta = _newton_shift(_logit(q), s[dec], (y[dec] == 2).astype(float), HOME_DEC_L2)
+        return {"gamma": beta, "n": int((s[dec] != 0).sum())}
+
+    def _cd_p(self, X: pd.DataFrame, p: np.ndarray) -> np.ndarray:
+        cd = getattr(self, "cd", None)
+        if not cd:
+            return p
+        s = self._cd_signal(X)
+        if not s.any():
+            return p
+        d = p[:, 2] + p[:, 5]
+        q = np.clip(p[:, 2] / np.clip(d, 1e-12, None), 1e-9, 1 - 1e-9)
+        q2 = 1 / (1 + np.exp(-(_logit(q) + cd["gamma"] * s)))
         out = p.copy()
         out[:, 2], out[:, 5] = d * q2, d * (1 - q2)
         return out
@@ -1871,6 +2058,9 @@ FACTORS: list[tuple[str, str, tuple[str, ...], tuple[str, str, str]]] = [
                                           "pre_ufc_sub_rate", "pre_ufc_streak", "pro_fights"), ("pre_ufc_win_rate", "pct", " pre-UFC win rate")),
     ("adjusted", "Opponent-adjusted stats", ("adj_strike_off", "adj_strike_def", "adj_td_off", "adj_td_def"), ("adj_strike_off", "dec2", "")),
     ("glicko", "Rating certainty", ("glicko", "glicko_rd", "glicko_win_prob"), ("glicko", "int", "")),
+    # v8: FightMatrix's rating / rank (hidden input): the detail says who rates higher, never a number or the source
+    ("wider_mma", "Record across all of MMA", ("fm_elo_all", "fm_lrank_all", "fm_elo", "fm_glicko", "fm_lrank", "fm_nr"),
+     ("fm_elo_all", "wider", "")),
     # with-market variant only; the detail names the favourite, never a price
     ("market", "Betting favourite", ("market",), ("market", "favourite", "")),
 ]
@@ -2028,6 +2218,15 @@ def explain_picks(model, X: pd.DataFrame, A: pd.DataFrame, B: pd.DataFrame, name
                         return "original booking"
                     return f"stepped in on {d:.0f} days' notice" if not math.isnan(d) else "stepped in on short notice"
                 va, vb = notice(A), notice(B)
+            elif kind == "wider":
+                ea = float(A["fm_elo_all"][i]) if "fm_elo_all" in A else math.nan
+                eb = float(B["fm_elo_all"][i]) if "fm_elo_all" in B else math.nan
+                if math.isnan(ea) or math.isnan(eb):
+                    continue
+                better = names_a[i] if ea > eb else names_b[i]
+                items.append({"key": fk, "label": label, "impact": round(imp, 4),
+                              "detail": f"{better} has the stronger record counting fights outside the UFC too."})
+                continue
             else:
                 va = _fmt(float(A[disp][i]), kind) if disp in A else "—"
                 vb = _fmt(float(B[disp][i]), kind) if disp in B else "—"
@@ -2444,6 +2643,37 @@ def _live_pace(ctx) -> "PaceStats":
     return _PACE[key]
 
 
+_V8: dict[int, tuple] = {}
+
+
+def _live_v8(ctx) -> tuple["_styles.StyleStats", "_scorecards.CardStats"]:
+    key = id(ctx)
+    if key not in _V8:
+        _V8.clear()
+        _V8[key] = (_styles.StyleStats(ctx), _scorecards.CardStats(ctx))
+    return _V8[key]
+
+
+def fm_current(fighter_ids, when: str) -> dict:
+    """FightMatrix ratings fighters carry into a bout after ``when`` (``fightmatrix.current_ratings``)."""
+    try:
+        from .sources import fightmatrix
+
+        return fightmatrix.current_ratings(fighter_ids, when)
+    except Exception:
+        return {}
+
+
+def _upcoming_fm(event_id: str | None, fighter_ids=(), when: str | None = None) -> dict:
+    """FightMatrix values of an upcoming card's fighters (``fightmatrix.upcoming_ranks``); empty without."""
+    try:
+        from .sources import fightmatrix
+
+        return fightmatrix.upcoming_ranks(event_id or "", fighter_ids, when)
+    except Exception:
+        return {}
+
+
 def bout_format(weight_class: str | None, f1: str | None, f2: str | None, is_main_event: bool,
                 champions: dict[str, dict[str, str | None]]) -> tuple[float, float]:
     """(title fight, scheduled rounds) of an announced bout.
@@ -2557,8 +2787,12 @@ def predict_card(event: dict) -> dict[str, Any]:
     career, repl = _live_sequential(ctx)
     pace = _live_pace(ctx)
     replacement = repl.live(event, card)
+    style, cards = _live_v8(ctx)
+    fm_up = _upcoming_fm(event.get("event_id"), ids_a + ids_b, when)
+    wl = [DIV_WEIGHT.get((w or "").replace("Women's ", ""), math.nan) for w in wcs]
     for frame, ids_ in ((A, ids_a), (B, ids_b)):
         _attach_sequential(frame, ids_, when, ratings, career, pace=pace)
+        _attach_v8(frame, ids_, when, style, cards, [fm_up.get(f) if f else None for f in ids_], wl)
         frame["repl"] = [float(rp == f) if f else math.nan for f, (rp, _) in zip(ids_, replacement)]
         frame["repl_days"] = [d if f and rp == f else math.nan for f, (rp, d) in zip(ids_, replacement)]
         frame["short_notice"] = short_notice(frame["repl"], frame["repl_days"])
