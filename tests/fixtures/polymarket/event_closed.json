@@ -1,0 +1,16 @@
+{"id": "900009", "slug": "ufc-who-will-song-yadong-fight-next", "title": "UFC: Who Will Song Yadong Fight Next?",
+ "endDate": "2027-08-31T03:59:00Z", "active": true, "closed": true, "closedTime": "2027-02-17T05:42:29Z",
+ "markets": [
+  {"id": "800091", "question": "Will Song Yadong fight Petr Yan next?", "groupItemTitle": "Petr Yan",
+   "outcomes": "[\"Yes\", \"No\"]", "outcomePrices": "[\"1\", \"0\"]", "closed": true, "active": true,
+   "umaResolutionStatus": "resolved", "closedTime": "2027-02-17 05:42:26+00"},
+  {"id": "800092", "question": "Will Song Yadong fight Sean O'Malley next?", "groupItemTitle": "Sean O'Malley",
+   "outcomes": "[\"Yes\", \"No\"]", "outcomePrices": "[\"0\", \"1\"]", "closed": true, "active": true,
+   "umaResolutionStatus": "resolved", "closedTime": "2027-02-17 05:41:09+00"},
+  {"id": "800093", "question": "Will Song Yadong fight Placeholder C next?", "groupItemTitle": "Placeholder C",
+   "outcomes": "[\"Yes\", \"No\"]", "outcomePrices": "[\"0\", \"1\"]", "closed": true, "active": false,
+   "umaResolutionStatus": "resolved"},
+  {"id": "800094", "question": "Will Song Yadong fight someone else next?", "groupItemTitle": "Other",
+   "outcomes": "[\"Yes\", \"No\"]", "outcomePrices": "[\"0\", \"1\"]", "closed": true, "active": false,
+   "negRiskOther": true, "umaResolutionStatus": "resolved"}
+ ]}

@@ -1,0 +1,50 @@
+[
+ {"id": "900001", "slug": "ufc-who-will-petr-yan-fight-next", "title": "UFC: Who Will Petr Yan Fight Next?",
+  "endDate": "2027-10-28T03:59:00Z", "active": true, "closed": false,
+  "markets": [
+   {"id": "800001", "question": "Will Petr Yan fight Sean O'Malley next?", "groupItemTitle": "Sean O'Malley",
+    "outcomes": "[\"Yes\", \"No\"]", "outcomePrices": "[\"0.65\", \"0.35\"]", "lastTradePrice": 0.74, "bestBid": 0.64,
+    "bestAsk": 0.66, "closed": false, "active": true, "negRiskOther": false, "endDate": "2027-10-28T03:59:00Z"},
+   {"id": "800002", "question": "Will Petr Yan fight Song Yadong next?", "groupItemTitle": "Song Yadong",
+    "outcomes": "[\"Yes\", \"No\"]", "outcomePrices": "[\"0.19\", \"0.81\"]", "lastTradePrice": 0.23, "bestBid": 0.16,
+    "bestAsk": 0.22, "closed": false, "active": true, "negRiskOther": false, "endDate": "2027-10-28T03:59:00Z"},
+   {"id": "800003", "question": "Will Petr Yan fight Umar Nurmagomedovv next?", "groupItemTitle": "Umar Nurmagomedovv",
+    "outcomes": "[\"Yes\", \"No\"]", "outcomePrices": "[\"0.05\", \"0.95\"]", "lastTradePrice": 0.05, "bestBid": 0.04,
+    "bestAsk": 0.06, "closed": false, "active": true, "negRiskOther": false, "endDate": "2027-10-28T03:59:00Z"},
+   {"id": "800004", "question": "Will Petr Yan fight Fighter A next?", "groupItemTitle": "Fighter A",
+    "outcomes": "[\"Yes\", \"No\"]", "outcomePrices": "[\"0.5\", \"0.5\"]", "closed": false, "active": false,
+    "negRiskOther": false},
+   {"id": "800005", "question": "Will Petr Yan fight someone else next?", "groupItemTitle": "Other",
+    "outcomes": "[\"Yes\", \"No\"]", "outcomePrices": "[\"0.11\", \"0.89\"]", "closed": false, "active": true,
+    "negRiskOther": true}
+  ]},
+ {"id": "900002", "slug": "who-will-be-ufc-lightweight-champion-at-the-end-of-2027",
+  "title": "Who will be UFC Lightweight champion at the end of 2027?", "endDate": "2028-01-01T04:59:00Z",
+  "active": true, "closed": false,
+  "markets": [
+   {"id": "800011", "question": "Will Arman Tsarukyan be the UFC Lightweight Champion on December 31, 2027?",
+    "groupItemTitle": "Arman Tsarukyan", "outcomes": "[\"Yes\", \"No\"]", "outcomePrices": "[\"0.2\", \"0.8\"]",
+    "lastTradePrice": 0.21, "bestBid": 0.19, "bestAsk": 0.21, "closed": false, "active": true,
+    "endDate": "2028-01-01T04:59:00Z"},
+   {"id": "800012", "question": "Will Justin Gaethje be the UFC Lightweight Champion on December 31, 2027?",
+    "groupItemTitle": "Justin Gaethje", "outcomes": "[\"Yes\", \"No\"]", "outcomePrices": "[\"0.5\", \"0.5\"]",
+    "lastTradePrice": 0.5, "bestBid": 0.49, "bestAsk": 0.51, "closed": false, "active": true,
+    "endDate": "2028-01-01T04:59:00Z"},
+   {"id": "800013", "question": "Will Placeholder B be the UFC Lightweight Champion on December 31, 2027?",
+    "groupItemTitle": "Placeholder B", "outcomes": "[\"Yes\", \"No\"]", "outcomePrices": null, "closed": false,
+    "active": false}
+  ]},
+ {"id": "900003", "slug": "who-will-become-a-ufc-champion-in-2027", "title": "Who will become a UFC champion in 2027?",
+  "endDate": "2028-01-01T04:59:00Z", "active": true, "closed": false,
+  "markets": [
+   {"id": "800021", "question": "Will Arman Tsarukyan become UFC champion in 2027?", "groupItemTitle": "Arman Tsarukyan",
+    "outcomes": "[\"Yes\", \"No\"]", "outcomePrices": "[\"0.3\", \"0.7\"]", "closed": false, "active": true},
+   {"id": "800022", "question": "Will Sean O'Malley become UFC champion in 2027?", "groupItemTitle": "Sean O'Malley",
+    "outcomes": "[\"Yes\", \"No\"]", "outcomePrices": "[\"1\", \"0\"]", "closed": true, "active": true,
+    "umaResolutionStatus": "resolved", "closedTime": "2027-03-08 05:42:26+00"}
+  ]},
+ {"id": "900004", "slug": "ufc-fight-night-a-vs-b", "title": "UFC Fight Night: Petr Yan vs. Song Yadong (Bantamweight, Main Card)",
+  "active": true, "closed": false, "markets": []},
+ {"id": "900005", "slug": "ufc-p4p-1", "title": "Who will be UFC Pound-For-Pound #1 at the end of 2027?",
+  "active": true, "closed": false, "markets": []}
+]

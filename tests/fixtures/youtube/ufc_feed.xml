@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SYNTHETIC fixture in the structure of https://www.youtube.com/feeds/videos.xml?channel_id=... (Atom + yt + media
+     namespaces). Video ids, titles and counts are made up for the tests; not captured from YouTube. -->
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+ <link rel="self" href="http://www.youtube.com/feeds/videos.xml?channel_id=UCvgfXK4nTYKudb0rFR6noLA"/>
+ <id>yt:channel:vgfXK4nTYKudb0rFR6noLA</id>
+ <yt:channelId>vgfXK4nTYKudb0rFR6noLA</yt:channelId>
+ <title>UFC</title>
+ <link rel="alternate" href="https://www.youtube.com/channel/UCvgfXK4nTYKudb0rFR6noLA"/>
+ <author>
+  <name>UFC</name>
+  <uri>https://www.youtube.com/channel/UCvgfXK4nTYKudb0rFR6noLA</uri>
+ </author>
+ <published>2009-01-13T18:05:44+00:00</published>
+ <entry>
+  <id>yt:video:testvid0001</id>
+  <yt:videoId>testvid0001</yt:videoId>
+  <yt:channelId>UCvgfXK4nTYKudb0rFR6noLA</yt:channelId>
+  <title>UFC 323: Merab Dvalishvili vs Petr Yan 2 | Full Fight</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=testvid0001"/>
+  <author>
+   <name>UFC</name>
+   <uri>https://www.youtube.com/channel/UCvgfXK4nTYKudb0rFR6noLA</uri>
+  </author>
+  <published>2026-11-18T20:00:06+00:00</published>
+  <updated>2026-11-19T01:00:00+00:00</updated>
+  <media:group>
+   <media:title>UFC 323: Merab Dvalishvili vs Petr Yan 2 | Full Fight</media:title>
+   <media:content url="https://www.youtube.com/v/testvid0001?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i1.ytimg.com/vi/testvid0001/hqdefault.jpg" width="480" height="360"/>
+   <media:description>Synthetic description.</media:description>
+   <media:community>
+    <media:starRating count="18234" average="5.00" min="1" max="5"/>
+    <media:statistics views="904512"/>
+   </media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:testvid0002</id>
+  <yt:videoId>testvid0002</yt:videoId>
+  <yt:channelId>UCvgfXK4nTYKudb0rFR6noLA</yt:channelId>
+  <title>Jon Jones Octagon Interview</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=testvid0002"/>
+  <author>
+   <name>UFC</name>
+   <uri>https://www.youtube.com/channel/UCvgfXK4nTYKudb0rFR6noLA</uri>
+  </author>
+  <published>2026-11-17T15:30:00+00:00</published>
+  <updated>2026-11-18T09:00:00+00:00</updated>
+  <media:group>
+   <media:title>Jon Jones Octagon Interview</media:title>
+   <media:content url="https://www.youtube.com/v/testvid0002?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i2.ytimg.com/vi/testvid0002/hqdefault.jpg" width="480" height="360"/>
+   <media:description>Synthetic description.</media:description>
+   <media:community>
+    <media:statistics views="120045"/>
+   </media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:testvid0003</id>
+  <yt:videoId>testvid0003</yt:videoId>
+  <yt:channelId>UCvgfXK4nTYKudb0rFR6noLA</yt:channelId>
+  <title>Best Knockouts of the Year So Far</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=testvid0003"/>
+  <author>
+   <name>UFC</name>
+   <uri>https://www.youtube.com/channel/UCvgfXK4nTYKudb0rFR6noLA</uri>
+  </author>
+  <published>2026-11-16T12:00:00+00:00</published>
+  <updated>2026-11-18T09:00:00+00:00</updated>
+  <media:group>
+   <media:title>Best Knockouts of the Year So Far</media:title>
+   <media:content url="https://www.youtube.com/v/testvid0003?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i3.ytimg.com/vi/testvid0003/hqdefault.jpg" width="480" height="360"/>
+   <media:description>Synthetic description.</media:description>
+   <media:community>
+    <media:starRating count="0" average="0.00" min="1" max="5"/>
+    <media:statistics views="0"/>
+   </media:community>
+  </media:group>
+ </entry>
+</feed>
