@@ -12,10 +12,10 @@ shown on the *Model Performance* page).
 | **UFCStats mirror** (`Greco1899/scrape_ufc_stats`, GitHub CSVs refreshed daily) | ✅ works | Primary history: every UFC event, every bout **in card order (first bout = main event)**, result, method, round/time, scheduled rounds, title-bout flags, round-by-round strike/takedown stats, fighter DOB/height/reach. Downloaded with ETags (HTTP 304 when unchanged). |
 | UFCStats.com directly | ❌ serves a JavaScript proof-of-work "Checking your browser" page to automated clients | Health check only. The challenge is detected and reported as *blocked*; it is **not bypassed**. If it ever serves normal pages (e.g. from a home network), its upcoming-events list is parsed. |
 | **ESPN** public JSON API (`site.api.espn.com`) | ✅ works | Event calendars 1993–2027, every event's card (bout order, fighter nationality), upcoming cards (incl. "TBA" placeholders), cross-check of the main-event label. ESPN's *rankings* endpoint is stale (2021) – detected automatically and never used. |
-| **Wikipedia** API | ✅ works (heavily rate-limited from shared IPs; the client honours `Retry-After`) | *UFC rankings* article: current rankings **and its revision history since 2017**, i.e. point-in-time rankings for the backtest, with nationality flags and each ranked fighter's announced *next fight* (2023+) and injury notes. *List of UFC events*: scheduled events, venues. Event articles: announced cards, and (v6, `fight_week.py`) the fight-week notes of every event since 1994: who missed weight at the weigh-ins and by how much, and who stepped in as a replacement with the date of the cited report. |
+| **Wikipedia** API | ✅ works (heavily rate-limited from shared IPs; the client honours `Retry-After`) | *UFC rankings* article: current rankings **and its revision history since 2017**, i.e. point-in-time rankings for the backtest, with nationality flags and each ranked fighter's announced *next fight* (2023+) and injury notes. *List of UFC events*: scheduled events, venues. Event articles: announced cards, and (v6, `fight_week.py`) the fight-week notes of every event since 1994: who missed weight at the weigh-ins and by how much, and who stepped in as a replacement with the date of the cited report. Venue articles (capacity) and the fighters' own articles with their revision history (UFC contract-status sentences dated by the first revision that contains them, §4 batch-3). |
 | **Wikipedia** *List of current UFC fighters* | ✅ works | Who is still under UFC contract (fighters missing from it are retired or released), recent departures with the reason, and anti-doping suspensions with the date a fighter may fight again. Current state only, so it is used for live predictions and the Future Champions forecast, never as a backtest feature. |
 | **Wikimedia pageviews** REST API | ✅ works (data from July 2015) | Popularity / drawing power: monthly views of each fighter's article. Only full months before the prediction date are used. |
-| **Wikidata** Action API (`wbgetentities`, `sources/wikidata.py`) | ✅ works (rate-limited from shared IPs; `Retry-After` honoured) | Each fighter's item (matched through the English article, or an exact-name title kept only when the item says *mixed martial artist*): birthplace and its country, residence, citizenship, country for sport, and the article titles in other languages (sitelinks). 50 items per request; derived rows stored, items re-read every 90 days. The SPARQL endpoint is not used (robots.txt). |
+| **Wikidata** Action API (`wbgetentities`, `sources/wikidata.py`) | ✅ works (rate-limited from shared IPs; `Retry-After` honoured) | Each fighter's item (matched through the English article, or an exact-name title kept only when the item says *mixed martial artist*): birthplace and its country, residence, citizenship, country for sport, the article titles in other languages (sitelinks) and dated social-media follower counts (P8687 with a point-in-time qualifier, §4 batch-3). 50 items per request; derived rows stored, items re-read every 90 days. The SPARQL endpoint is not used (robots.txt). |
 | **Wikimedia pageviews**, other languages | ✅ works, but anonymous access from a shared IP gets about 60–500 requests/hour | Monthly views of the same fighters' Portuguese, Spanish, Russian, French, German, Polish, Japanese, Georgian, Kazakh, Chinese, Korean, Azerbaijani and Czech articles (`wiki_pageviews`; the `fighter_pageviews` view unions them with English per fighter and language for every model). |
 | UFC.com rankings | ❌ HTTP 403 from cloud/datacenter IPs (CDN block) | Implemented with strict validation; used automatically when reachable (it often is from home networks). |
 | Octagon API (third-party rankings feed) | ✅ but undated/stale | Last-resort current rankings, flagged *stale* unless it agrees with the newest Wikipedia snapshot. |
@@ -205,6 +205,72 @@ the all-language popularity features off, and they could not be tested. The colu
 of the model (`EXCLUDED_PAIR_FEATURES`) until a backtest with full coverage supports them; with the access token the
 daily pipeline uses, the backfill completes in about three daily runs.
 
+### Batch-3 data: bonuses, follower counts, venue capacity, contract status (2026-11-19)
+
+Four more data types were collected and tested in CardCast, MatchCast and CrownCast (each against the current
+version on the same rows; CrownCast results in §10). Every input is dated before the cutoff and has a no-leakage test
+(`tests/test_batch3_signals.py`: deleting every row dated on or after the cutoff leaves the lookup unchanged).
+
+1. **Promotional push (#22)** - fight-night bonuses a fighter earned at events before the cutoff
+   (`features/promo_signals.py` `PromoHistory`, from `bonus_awards`, which the event-article step already fills):
+   Fight of the Night (both fighters), Performance of the Night (Knockout / Submission of the Night before 2014) and,
+   from the 2026 regime (UFC 324, 24 January 2026: $100k FOTN / POTN, $25k for every other finish), each finish win
+   that did not already earn a POTN. Coverage: 2,286 awards (590 FOTN bouts, 1,696 POTN) for 834 fighters from 770
+   event articles, 2006-2026, every award matched to a bout; plus 192 2026 finish bonuses. Features: career bonuses,
+   bonuses in the last 2 years, bonuses per UFC fight, last bout earned one (NaN before 2006). No request.
+2. **Dated social-media follower counts (#8)** - Wikidata P8687 statements with a P585 point-in-time qualifier, read
+   with `wbgetentities` (50 items per request) for the 1,614 matched fighters (`sources/wikidata.py`
+   `update_followers`; afterwards the 90-day profile re-check stores them from the same request). Only counts dated
+   strictly before the cutoff and within 3 years are used (log10 of the largest platform); a month / year precision
+   date counts from the last day of that month / year; like the Wikidata birthplaces, only for fighters notable at the
+   cutoff. Coverage: 438 of 1,614 items carry a dated count (1,530 values: X 1,342 for 428 fighters, 2018-05 to
+   2024-06; YouTube 188 for 47 fighters); by year 85 (2018), 223 (2020), 426 (2021), 321 (2022), 348 (2023), then
+   66 / 49 / 12 (2024-2026) - the X counts stop in 2024. In a CardCast candidate pool 210 of 887 fighters have a count
+   in mid-2021, 30 of 875 in March 2026: sparse and mostly stars. 33 requests (5 minutes anonymously with 429 waits).
+3. **Venue capacity (#21)** (`sources/venues.py`) - the venue linked in each event article's infobox (777 events, 274
+   venue articles; read from the event articles already in the HTTP cache, no request) and the venue article's
+   infobox capacity (combat-sports figure, else basketball, else the largest; UFC Apex "~1,000"): capacity known for
+   246 venues / 712 of 775 events (hotel ballrooms such as the Palms and Fight Island on Yas Island have none).
+   14 requests. As for the event country, the venue is the one the event was held at and the capacity is today's
+   article's. Features: centred log capacity × best rank / numbered main events / title fight / pageviews (an event
+   constant alone cannot change a conditional logit's choice).
+   **Broadcast slot (CBS vs Paramount+ only)** was checked and not collected: the event articles do state it ("Main
+   card (Paramount+ / CBS)"), but only 4 of the 49 2026 event articles have a CBS segment, CBS simulcasts start in
+   March 2026 so no backtest fold could learn them, and the CBS decision was announced only weeks before the card
+   (UFC 326: 25 days), i.e. usually after a 60-day cutoff.
+4. **Contract status (#9)** (`sources/contract_status.py`) - sentences of the fighters' English articles about
+   their UFC contract: last fight of the contract / fought out the contract / not re-signed, re-signed or signed a new
+   contract, became a free agent (rumours, other promotions and other sports skipped). The current article only
+   says *which* sentences exist; each sentence is dated by the first revision that contains it (a 20-ary search over
+   the revision history, ~3 requests per sentence) and used only when that revision predates the cutoff. Coverage
+   of a first scan: TBD_CONTRACT. Dating needs ~3 requests per sentence; anonymously the shared IP was answered at
+   about one request per minute after a burst, so a full backfill was not feasible here and the step runs in the
+   daily pipeline with an 8-minute budget, resuming where it stopped (with the access token: one or two runs).
+   Because the evaluation database has no dated sentence, contract status is **not testable yet**; its columns are
+   computed (all zero) and switched off.
+
+None of these are stage-A inputs, so the ablation compares models on identical candidate sets. CardCast,
+conditional-logit ablation (§7 recipe, test years 2017-2026, 60 days ahead, 413 events, the same store; Δ log loss
+against CardCast 6.0 with a 90% bootstrap interval over events):
+
+| Variant | Top-1 | Top-3 | Top-5 | Log loss | Δ log loss [90%] | Numbered (126): log loss | Not yet announced (262): log loss |
+|---|---|---|---|---|---|---|---|
+| **CardCast 6.0 inputs (current)** | **14.5%** | 21.3% | 24.0% | 4.481 | | **4.623** | 4.949 |
+| + promotional push (bonuses) | 13.6% | 20.8% | 24.0% | 4.472 | −0.009 [−0.025, +0.007] | 4.623 | 4.946 |
+| + social-media followers | 13.1% | 20.3% | 23.0% | 4.531 | +0.051 | 4.685 | 4.961 |
+| + venue capacity | 14.3% | 21.6% | 23.7% | 4.476 | −0.004 [−0.017, +0.009] | 4.666 (+0.043 [+0.012, +0.076]) | 4.940 |
+| + bonuses + venue capacity | 13.8% | 20.8% | 23.7% | 4.470 | −0.010 [−0.030, +0.010] | 4.664 | 4.938 |
+| + bonuses + followers | 12.8% | 19.4% | 22.5% | 4.518 | +0.038 | 4.675 | 4.954 |
+| all batch-3 columns | 12.6% | 19.1% | 22.3% | 4.512 | +0.032 | 4.711 | 4.942 |
+TBD_CONTRACT_CC
+
+Not adopted: bonuses lower the log loss a little but cost 4 top-1 hits, the interval includes zero and the
+year-by-year changes go both ways (−0.057 to +0.070); venue capacity helps Fight Nights but makes numbered events
+clearly worse; follower counts make everything worse (sparse, and missing for most fighters after 2023). The 6.0
+baseline reproduced the published ablation exactly (top-1 14.5%, log loss 4.481). The batch-3 columns are computed
+and stored but excluded (`EXCLUDED_PAIR_FEATURES`); `FEATURE_VERSION` stays f11 (CardCast 6.0). No walk-forward
+backtest was run, since nothing was adopted.
+
 ## 5. Models compared
 
 All are trained on the same candidate sets and calibrated with the same 2-parameter calibrator
@@ -336,6 +402,9 @@ custom/hypothetical predictions and the job controls.
 * Cancelled bouts and eliminator billing come from the current event article, dated by the sources each sentence
   cites; a sentence edited after the event that cites only pre-event sources would still be read as pre-event.
 * Debuts and returning legends (e.g. a champion coming back after 3+ years) are mostly "other".
+* Contract status (fighters' articles) is collected but not yet usable: dating each sentence by its first revision
+  costs ~3 requests, and the anonymous development IP could not finish the backfill (§4 batch-3). Broadcast slots
+  (CBS vs Paramount+) are not modelled: too few 2026 cards, usually decided after the 60-day horizon.
 
 ## 10. Future Champions forecast (1-10 years)
 
@@ -433,6 +502,27 @@ custom/hypothetical predictions and the job controls.
     division: neutral at 1-2 years, worse at 3 (Brier +0.00012, interval above zero), better at 10 (0.2457).
 
   These features are still computed in the panel (`_title_picture`) so they can be re-measured.
+* **CrownCast 3.0 candidates (measured 2026-11-19, none adopted - the model stays CrownCast 2.5)**. Same
+  `evaluate()`, same panel (11,951 snapshot rows), published stage; each input added to the 2.5 features on its own;
+  Δ log loss against 2.5 with a 90% interval from a bootstrap over forecast years (data: §4, "Batch-3 data"). The
+  2.5 baseline reproduced the table above exactly (AUC 0.909 / 0.881 / 0.846 / 0.821 / 0.787 / 0.744).
+
+  | Input added to 2.5 | Rows with a value | Δ log loss 1 / 2 / 3 / 5 years (all forecast years) | Δ log loss 2012+ (1 / 2 / 3 / 5 / 7 / 10 years) |
+  |---|---|---|---|
+  | Title-eliminator win in the last bout (`bout_billing`) | 21 of 11,951 | 0.0000 / +0.0002 [0.0000, +0.0003] / +0.0002 [+0.0001, +0.0004] / +0.0002 [−0.0001, +0.0005] | 0.0000 / +0.0002 / +0.0002 / +0.0001 / +0.0001 / −0.0002 |
+  | the same with a log-horizon interaction | 21 | +0.0002 / +0.0003 [+0.0001, +0.0005] / +0.0003 [+0.0001, +0.0006] / +0.0004 | +0.0002 / +0.0003 / +0.0004 / +0.0001 / +0.0002 / +0.0005 |
+  | Promotional push: bonuses (career, last 2 years, per UFC fight) | 96% (47% at least one) | +0.0013 [+0.0002, +0.0026] / +0.0014 [+0.0001, +0.0029] / +0.0028 [+0.0014, +0.0044] / +0.0022 [+0.0008, +0.0037] | +0.0008 / +0.0010 / +0.0022 / +0.0023 / +0.0020 / +0.0013 |
+  | the same, bonuses in the last 2 years × log horizon | 96% | +0.0009 / +0.0012 / +0.0029 [+0.0015, +0.0045] / +0.0028 [+0.0010, +0.0043] | +0.0004 / +0.0008 / +0.0023 / +0.0030 / +0.0028 / +0.0030 |
+  | Social-media followers (log10, dated before the snapshot) | 901 (snapshots 2019-2026 only) | +0.0001 / −0.0001 / 0.0000 / −0.0001 (intervals ±0.0003) | +0.0001 / −0.0001 / 0.0000 / −0.0001 / 0.0000 / 0.0000 |
+  | Contract status | not testable: no dated contract sentence in the evaluation database (§4) | | |
+
+  The 21 eliminator winners are too few to move anything and the effect is slightly negative (the model already
+  knows their rank and recent wins: 7 of them won a title within 3 years). Bonuses made the 1-5 year forecasts
+  worse, intervals above zero; only the 7 / 10-year log loss over all years improved (−0.0038 / −0.0189, intervals
+  including zero) and that gain disappears on the forecasts made since 2012 - bonus-heavy fighters are finishers and
+  brawlers, which the finish and striking rates already describe. Follower counts exist only for 2019+ snapshots
+  (901 rows, mostly stars) and changed nothing. The columns stay in the panel (`ELIMINATOR_FEATURES`,
+  `PROMO_FEATURES`, `FOLLOWER_FEATURES`, `CONTRACT_FEATURES`) for re-measurement; `CHAMPIONS_VERSION` stays 4.
 * **Calibration**: the per-horizon Platt step, fitted the nested way (only on earlier snapshots' forecasts whose
   outcome was known), made the hazard model worse at every horizon where it could be fitted (with caps: Brier
   0.0088 → 0.0089 at 1 year, 0.0290 → 0.0301 at 5, 0.0433 → 0.0447 at 7; AUC lower), and so did a
@@ -930,6 +1020,24 @@ Cancelled pairings carry the gain; the eliminator flag adds a little on top of t
 move the totals), and the regional ties did not help, so they are left out. All-language pageviews could not be tested
 (no coverage yet, see §4). The selected model is still LightGBM. Explanations name the new factors ("Booked before, the
 bout fell through", "Title eliminator winner vs the champion"). The tables above this paragraph describe MatchCast 1.0.
+
+**Batch-3 data (2026-11-19, not adopted - the model stays MatchCast 1.5).** Pair features from the data in §4
+("Batch-3 data"): promotional push (bonuses of F and X in the last 2 years, X's bonuses per fight, both with a recent
+bonus), social-media followers (F, X, gap) and contract status (F / X last fight on the contract, X re-signed). Same
+rolling backtest and choice sets (11,830 examples, 9,317 predictions), LightGBM (the selected scorer):
+
+| Variant | Top-1 | Top-3 | Top-5 | Log loss |
+|---|---|---|---|---|
+| **MatchCast 1.5 features (current)** | 12.7% | **28.7%** | **39.0%** | 3.202 |
+| + promotional push | 12.2% | 28.3% | 38.1% | 3.206 |
+| + social-media followers | 12.8% | 28.6% | 38.8% | 3.202 (−0.0003) |
+| all batch-3 columns | 12.5% | 28.2% | 38.7% | 3.203 |
+TBD_CONTRACT_MC
+
+The 1.5 baseline reproduced the published numbers exactly. Bonuses made every metric worse; follower counts moved
+the log loss by 0.0003 with top-3 / top-5 slightly lower - noise, not a clear gain. The columns are computed in
+`pair_features` (`CANDIDATE_FEATURES`, groups in `NEW_FEATURE_GROUPS`) but not given to the model; `MODEL_VERSION`
+stays 2.
 
 **Live.** `python -m ufcpredictor matchcast` trains (with the year-by-year backtest weekly in the pipeline, ~15–25
 minutes; `--no-backtest` daily). The "track" step (`live_record.run`) scores announcements and logs today's #1 and top

@@ -48,6 +48,7 @@ SCAN_SINCE = "2014-01-01"       # scan every fighter with a UFC bout since then 
 ACTIVE_DAYS = 3 * 365           # ... and re-read the articles of fighters with a bout this recent
 RESCAN_DAYS = 30                # ... after this many days
 SCAN_BATCH = 20
+INDEX_FLOOR = "2016-01-01"      # ContractStatus.START minus its one-year window
 KINDS = ("last_fight", "resigned", "free_agent")
 
 _UFC = re.compile(r"\bUFC\b|Ultimate Fighting Championship|\bZuffa\b|Dana White", re.I)
@@ -303,14 +304,18 @@ def update(client=None, progress: Callable[[float, str], None] | None = None, ma
                           FROM contract_notes n JOIN contract_state s ON s.fighter_id = n.fighter_id
                           WHERE n.visible_from IS NULL ORDER BY n.fighter_id, COALESCE(n.event_date, '0000')""")
         # one revision list per article, from the earliest date any of its sentences needs (shared by its sentences)
-        def not_before(n: dict) -> str | None:
-            return (date.fromisoformat(n["event_date"]) - timedelta(days=31)).isoformat() if n["event_date"] else None
+        # Revisions before INDEX_FLOOR are never listed: the features start in 2017 and look back one year, so a
+        # sentence already there earlier is dated to the first listed revision (later than the truth: safe) and
+        # behaves the same for every cutoff the features use. This keeps old, long article histories cheap.
+        def not_before(n: dict) -> str:
+            nb = (date.fromisoformat(n["event_date"]) - timedelta(days=31)).isoformat() if n["event_date"] else INDEX_FLOOR
+            return max(nb, INDEX_FLOOR)
 
         start_of: dict[str, str | None] = {}
         for n in und:
             nb = not_before(n)
             t = n["wiki_title"]
-            start_of[t] = None if (t in start_of and start_of[t] is None) or nb is None else min(nb, start_of.get(t) or nb)
+            start_of[t] = min(nb, start_of.get(t, nb))
         indexes: dict[str, list] = {}
         for j, n in enumerate(und):
             target = {"kind": n["kind"], "event_date": n["event_date"], "key": n["sentence_key"]}
