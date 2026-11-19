@@ -160,6 +160,17 @@ def test_live_predictions_and_export_contract(trained):
         assert set(fct) == {"label", "detail"}
     json.dumps(index)
     json.dumps(one)
+    # keep_all (internal benchmark log) adds every candidate's probability and changes nothing else
+    full = M.live_predictions(data=data, bundle=M.load(), with_factors=False, keep_all=True)
+    for f, r in fighters.items():
+        g = full["fighters"][f]
+        assert [(c["opponent_id"], c["p"]) for c in g["candidates"]] == [(c["opponent_id"], c["p"]) for c in r["candidates"]]
+        if r["candidates"]:
+            assert all(g["p_all"][c["opponent_id"]] == pytest.approx(c["p"]) for c in r["candidates"])
+            assert len(g["p_all"]) >= len(r["candidates"]) and sum(g["p_all"].values()) + g["p_other"] <= 1.0 + 1e-6
+        else:
+            assert "p_all" not in g or not g["p_all"]
+    assert M.export_payloads(full)[1][free[0]["fighter"]["fighter_id"]].keys() == one.keys()
 
 
 # ------------------------------------------------------------------------------------------- log + calls

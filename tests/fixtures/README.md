@@ -25,3 +25,6 @@ parsers can be tested offline. Wikipedia-derived fixtures are © Wikipedia contr
 (<https://en.wikipedia.org/wiki/UFC_rankings>, <https://en.wikipedia.org/wiki/List_of_UFC_events> and the
 event articles named in the file names); other fixtures remain the property of their publishers and are included
 solely for interoperability testing.
+
+`tests/fixtures/youtube/` and `tests/fixtures/polymarket/` are **synthetic**: they copy the structure of the live
+responses (YouTube channel Atom feed, Gamma API events) with made-up ids, titles and numbers.

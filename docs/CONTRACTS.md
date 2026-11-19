@@ -484,3 +484,67 @@ type Evaluation = { years: [number, number]; n_cards: number;
 (`seo.bonus_section` / `seo.bonus_bout`; the React pages show `model` and the lines verbatim - the same text as the
 prerendered HTML). `data/live_record.json` gains `bonus: { n_events; fotn_top1_hits; potn_top2_hits; potn_top2_picks;
 recent_events: { event_name; event_date; fotn_pick; fotn_p; fotn_hit; fotn_winner; potn_top2_hits }[] } | null`.
+
+## 10. Log-only collectors (no model reads them yet)
+
+Both run every pipeline run (daily and fight-night) as update steps placed before `finalize`, make a few requests,
+and **never fail the run**: every error is caught, recorded in `collector_runs` (`collector`, `started_at`, `status` =
+`ok | robots_disallowed | offline | error`, `n_rows`, `message`) and the step returns normally. Neither registers a
+`source_status` row or writes `data_issues`. Their tables live in `data/ufc.sqlite3`, so they persist between
+workflow runs exactly like `pick_log`: the Actions cache of `data/`, plus the `data-backup` release asset (a
+`sqlite3` backup of the whole database, restored when the cache is lost).
+
+### 10a. `ufcpredictor/sources/youtube_feed.py` (step `youtube_views`) - future BonusCast / CardCast input
+
+* Source: the official UFC channel's Atom feed `https://www.youtube.com/feeds/videos.xml?channel_id=UCvgfXK4nTYKudb0rFR6noLA`
+  (no key; ~15 latest uploads with `media:statistics views` and `media:starRating count` = likes).
+* **robots.txt (2026-11-19): `Disallow: /feeds/videos.xml` for `User-agent: *`.** The fetch goes through `HttpClient`,
+  which checks robots.txt first, so while that rule stands every run logs `robots_disallowed` and no snapshot. Nothing
+  works around it; the collector starts logging by itself if the rule is lifted.
+* `parse_feed(xml) -> [{video_id, title, published, views, likes}]` (pure; `likes` None when the feed has no rating;
+  raises `FeedParseError` on non-Atom / DOCTYPE input). `update(progress=None, client=None) -> dict` (never raises).
+* `youtube_video_stats(video_id, fetched_at, title, published, views, likes)`: append-only, one row per video per run
+  (`fetched_at` = the run's UTC timestamp). Fetched with `cache_ttl=None`, so a stale cached copy is never logged.
+* `youtube_video_links(video_id, event_id, bout_id, fighter_ids JSON, method, linked_at)`: `TitleLinker` re-links
+  videos seen in the last 120 days on every run, offline. `UFC 3xx` -> event (exactly one event with that number);
+  `A vs B` -> the bout whose two fighters match both sides (full name, surname-first order, or surname), preferring
+  that event, then bouts within 200 days of the upload; several bouts of one pair (rematch) -> fighters only, no bout;
+  several different pairs -> nothing. Otherwise exact full names (one owner) -> `fighter_ids`. Unsure -> NULL.
+
+### 10b. `ufcpredictor/market_benchmark.py` (step `hidden_benchmark`) - INTERNAL ONLY
+
+Hidden benchmark for MatchCast (#25) and CrownCast's 1-year view (#30): Polymarket prices of UFC "Who will X fight
+next?" and division-champion questions. **Never public:** no export file, UI text, SEO page or site doc may contain
+these prices, market names, or the platform's name, and the site never links to prediction markets or sportsbooks.
+`export.py` and the public modules never import this module (asserted in `tests/test_collectors.py`, which also exports
+a site from a database holding these tables and checks no file mentions them). User-visible strings (step name,
+progress messages, CLI output, the `track` summary key) say "hidden benchmark".
+
+* Source: the public read-only Gamma API `https://gamma-api.polymarket.com` (no key). robots.txt answers 404 (no
+  rules; `polymarket.com/robots.txt` allows everything). Per run: robots.txt, `GET /events?tag_slug=ufc&closed=false
+  &limit=50&offset=..` (50 open UFC events on 2026-11-19; pages above 50 require gzip) and at most 8 `GET /events/{id}`
+  for events that left the open listing, to read their resolution. Fetched by a small dedicated client (20 s timeout,
+  no retries, robots.txt checked) instead of `HttpClient`, deliberately: `HttpClient` writes every URL to `fetch_log`,
+  which the app's Diagnostics page shows.
+* `classify_event(title)`: `next_fight` ("Who will X fight next?"), `division_champion` ("Who will be UFC <division>
+  champion at the end of <year>?") or `title_window` ("Who will become a UFC champion in <year>?"); anything else
+  (bouts, pound-for-pound, props) is ignored. `parse_outcomes(event)`: one binary market per outcome; placeholders
+  ("Fighter A", "Placeholder B") and unlaunched outcomes are dropped; "Other" is kept (`is_other = 1`, never mapped);
+  resolution = closed with a price of exactly 0 / 1.
+* `polymarket_markets` (one row per outcome: kind, subject / outcome name and fighter id, division, end date,
+  `resolved_yes`, `resolved_at`). Fighter ids come from `FighterIndex.resolve` and are kept only for `exact`,
+  `exact+context` or `variant` matches (misspellings stay NULL). `polymarket_prices(market_id, fetched_at, price_yes,
+  best_bid, best_ask, last_trade)`: append-only snapshot of every open outcome per run.
+* `benchmark_model_probs(market_id, made_on, model, p, model_version, note, made_at)`: the model's number for the same
+  question on the same UTC day, written by the `track` step: `snapshot_matchcast(live)` from `matchcast.track` (uses
+  `live_predictions(..., keep_all=True)`, whose extra `p_all` holds every candidate's probability; booked fighters and
+  opponents outside the candidates get `p = NULL` with a note) and `snapshot_crowncast()` from `live_record.run`
+  (`p_within["1"]`; current champions and fighters outside the forecast get NULL).
+* `evaluate(write=True, min_lead_days=1)` / `python -m ufcpredictor benchmark [--collect] [--snapshot]`: on resolved
+  questions only, same-day (price, model) pairs at least `min_lead_days` before resolution; each question counts once
+  (mean of its daily losses, plus its last pair alone). Brier score and log loss (clipped to [1e-4, 1 - 1e-4]),
+  model vs benchmark, by model, with coverage counts and a CrownCast `one_year` subset (question windows ending
+  300-430 days after the pair). Questions without a model number are dropped for both sides. Written to
+  `data/artifacts/internal/hidden_benchmark_eval.json`, which nothing exports. Caveats: CrownCast's number is "first
+  UFC title (undisputed or interim) within a year", the questions ask "undisputed champion on a date"; "fight next"
+  resolves on the official announcement.

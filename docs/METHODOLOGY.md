@@ -19,6 +19,7 @@ shown on the *Model Performance* page).
 | Octagon API (third-party rankings feed) | ✅ but undated/stale | Last-resort current rankings, flagged *stale* unless it agrees with the newest Wikipedia snapshot. |
 | Sherdog | ✅ (robots.txt allows crawling) | Nationality fallback for active fighters missing one (polite: ≥3 s between requests, capped per run). |
 | Tapology | ❌ Cloudflare challenge; ToS forbids scraping | Not used. |
+| UFC YouTube channel feed (`youtube.com/feeds/videos.xml`, checked 2026-11-19) | ⛔ robots.txt disallows `/feeds/videos.xml`, so it is not fetched | Log-only collector for a future bonus / card-interest input: a daily snapshot of the views and likes of the channel's latest videos, linked to the fighters / bout / event a title clearly names. Each run checks robots.txt and logs nothing while the rule stands; no model uses it yet ([CONTRACTS.md](CONTRACTS.md) section 10a). |
 
 Every row stores its `source` and `retrieved_at`; every HTTP request is logged (`fetch_log`), and
 each source's health, last success, data-as-of date and last error (with traceback) are shown on the
