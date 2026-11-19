@@ -1739,8 +1739,8 @@ class FightPickModel:
         return 1 / (1 + np.exp(-(_logit(pa) + fw["beta"] * s)))
 
     def _fit_outcome(self, D: pd.DataFrame) -> "FightPickModel":
-        drop = (group_columns(self.excluded_groups)
-                | (set(PROP_COLS) - (set(MOVE_COLS) if getattr(self, "move_features", False) else set()))
+        drop = ((group_columns(self.excluded_groups) | set(PROP_COLS))
+                - (set(MOVE_COLS) if getattr(self, "move_features", False) else set())
                 | (set() if getattr(self, "market_features", True) else set(MARKET_COLS)))
         cols = [c for c in _feature_cols(D) if c not in drop]
         self.cols = cols
