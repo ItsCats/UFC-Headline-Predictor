@@ -875,7 +875,9 @@ checks that the new columns of every earlier bout are unchanged.
   attempts times B's takedown-defence failures, A's control share against B's time controlled, A's grappling times
   B's striking (and the same for B), both fighters' strike volume and grappling added. Labels (fixed thresholds, no
   fitting): wrestler, submission grappler, pressure striker, counter striker, striker, unknown (under 5 minutes of
-  statistics). Tested in the trees + regression and as round-model inputs.
+  statistics). Tested in the trees + regression and as round-model inputs. BonusCast 2.5 reads the same profiles
+  (as of each event) in its Fight of the Night scorer: FOTN log loss lower in 13 of 15 years, no gain for Performance
+  of the Night (section 13).
 * **#13 Judges' round-by-round scorecards** (`ufcpredictor/sources/scorecards.py`, table `judge_rounds`, group
   `cards`): Noah Bair, *UFC Data: scorecards, round statistics, and betting odds, 2013 to 2026* (nlbair/ufc-data,
   version 0.1.1, CC BY 4.0; round scores from MMA Decisions), `data/ufc_judge_rounds.csv`: 29,937 judge-rounds of
@@ -1111,7 +1113,8 @@ earlier event are skipped, so the backtest only uses what was public on fight da
 10 with both fighters; FOTN rate 3.9% vs 7.4%, POTN 12.6% vs 21.2%). Live, the update step re-reads the upcoming event's article on every run (the daily run and the
 fight-night refreshes, all before the "track" and export steps), so Friday's weigh-ins reach the Saturday predictions
 and the bonus log before the card starts. Live, the card order is the announced card's (`scheduled_bouts`) and the
-title / five-round flags come from `fight_picks.bout_format`.
+title / five-round flags come from `fight_picks.bout_format`. From BonusCast 2.5 the FOTN scorer also reads both
+fighters' fighting styles (`style_inputs`, see "BonusCast 2.5" below).
 
 **Within-card normalisation.** A scorer gives each bout a log-odds score s; the probabilities are
 
@@ -1232,7 +1235,7 @@ version, which uses only the within-card difference, gained nothing. The other s
 featured prelim, main-card opener, position in the segment) were worse. #37: the highlight counts helped POTN top-2
 precision by 0.2 points but raised the log loss in every form; the finishing rates, knockdowns and earlier bonuses
 already carry most of what a spectacular past finish says. Not tested here: pageview popularity (the backfill is not
-complete) and fighting styles (waiting for KnockoutCast's style module).
+complete) and fighting styles (tested in BonusCast 2.5, below).
 
 **BonusCast 2.0: a tuned scorer (4b) and a chosen K window (4c) (2026-11-19, internal version 3).** Both items choose
 a setting, so the setting of each test year Y is chosen inside its training window only: each of the three years
@@ -1330,18 +1333,91 @@ pool with and without it chose the same windows in every year, so it stays. Live
 2023-2025): 80 cards for both awards; with the restart that is every one of the regime's 39 cards so far, so the
 expected awards per upcoming card move from 0.73 to 0.74 FOTN and from 2.53 to 2.51 POTN bouts.
 
-**Backtest** (rolling origin by year: every card of year Y predicted by scorers fitted on all cards before 1 January
-Y; 578 cards, 6,876 bouts, 2012-2026). Baselines go through the same normalisation: equal shares; "main event" (a
+**BonusCast 2.5: fighting styles (batch 4d, 2026-11-19, internal version 4).** Both fighters' styles from
+KnockoutCast's style module (`styles.py`, METHODOLOGY section 11, "#4 Fighting style"): the style axes and label of each
+fighter from their own UFCStats bouts dated strictly before the event day (`StyleStats.at`, `style_label`; under 5
+minutes of statistics = "unknown"), combined per bout so that the corner order never matters (`bonuscast.style_inputs`,
+`STYLE_INPUTS`):
+
+* `sty_pace` - both fighters' significant strikes *attempted* per minute added (the striking-volume sum; the 1.0
+  inputs only had strikes *landed*);
+* `sty_strikers` - striker vs striker (both labelled striker, pressure striker or counter striker);
+* `sty_high_pace` - both high-pace strikers: both strikers and both at 10 or more attempts a minute (the threshold was
+  fixed from the inputs alone, before any result: about the top quarter of 2022-2025 fighters; 114 of the 8,130 rows);
+* `sty_grapplers` - fighters labelled wrestler or submission grappler (0-2: a grappler involved);
+* `sty_sub_threat` - both fighters' submission attempts per 15 minutes added (the submission-threat sum);
+* `sty_mixed` and `sty_grap_vs_strk` - the style pair: striker vs grappler, and the larger of A's grappling index x
+  B's striking index and the reverse (`styles.matchup_columns`);
+* `sty_unknown` - fighters without a style yet (0-2).
+
+A sum with an unknown fighter is NaN (median-imputed by the scorer, as every input). Coverage: 5,745 of the 8,130 rows
+have both styles; 8% are striker vs striker, 26% striker vs grappler. The definitions, the seven variants below and the
+adoption rule were written down before the first run (rule: per award, a lower log loss with a card-bootstrap interval
+below zero or a lower loss in at least 10 of 15 years, and top-1 / top-2 precision not worse by more than 0.5 points;
+among several qualifying variants the one with the fewest inputs). The scorer is unchanged (logistic, C = 0.01); each
+variant's K window is re-chosen from its own scores on the three earlier years, as in production. Same backtest as 2.0
+(2012-2026, 578 cards); "diff. 95% CI" against 2.0 in units of 0.00001 per bout. The two awards have separate scorers,
+so each row is the FOTN-only and the POTN-only result side by side: a style input added to one award cannot change
+the other.
+
+| Variant | FOTN top-1 | FOTN top-2 prec. / hit | FOTN log loss (years) | FOTN diff. 95% CI | POTN top-1 | POTN top-2 prec. / hit | POTN log loss (years) | POTN diff. 95% CI | Verdict |
+|---|---|---|---|---|---|---|---|---|---|
+| BonusCast 2.0 | 28.9% | 21.6% / 43.0% | 0.22261 | - | 43.1% | 38.8% / 64.2% | 0.48987 | - | - |
+| **S1 all eight style inputs** | **29.3%** | **22.4% / 44.5%** | **0.22175 (13)** | **-171 to +4** | 43.0% | 38.5% / 63.8% | 0.49050 (5) | -13 to +145 | **adopted for FOTN**; POTN not |
+| S2 striking-volume sum | 29.7% | 21.3% / 42.3% | 0.22218 (10) | -93 to +9 | 43.3% | 38.9% / 64.3% | 0.48992 (7) | -3 to +15 | not adopted (see notes) |
+| S3 striker vs striker + both high-pace strikers | 29.1% | 22.0% / 43.8% | 0.22254 (8) | -64 to +52 | 42.8% | 38.9% / 64.2% | 0.49029 (7) | -10 to +100 | not adopted |
+| S4 grapplers in the bout (0-2) | 28.2% | 21.8% / 43.4% | 0.22239 (9) | -56 to +12 | 43.5% | 39.0% / 64.3% | 0.48981 (7) | -44 to +35 | not adopted |
+| S5 submission-threat sum | 28.6% | 21.6% / 43.0% | 0.22261 (6) | -22 to +21 | 43.3% | 38.8% / 64.0% | 0.48992 (8) | -5 to +17 | not adopted |
+| S6 style pair (striker vs grappler, grappling x striking) | 28.6% | 21.7% / 43.2% | 0.22271 (8) | -19 to +38 | 43.3% | 38.5% / 64.2% | 0.48995 (9) | -42 to +60 | not adopted |
+| S7 targeted: FOTN volume + striker pair + high pace + grapplers; POTN submission threat + volume + grappling x striking | 29.3% | 21.8% / 43.4% | 0.22190 (12) | -145 to +10 | 43.3% | 38.8% / 64.0% | 0.49001 (7) | -3 to +32 | not adopted (S1 better) |
+| *Check (added after the first run):* the input set chosen per year on the 3 earlier years from 2.0 / S1 | 29.3% | 22.4% / 44.5% | 0.22175 (13) | -171 to +4 | 43.1% | 38.7% / 64.0% | 0.48990 (0) | -14 to +23 | S1 chosen for FOTN in all 15 years; 2.0 for POTN in 14 |
+| *the same from 2.0 / S2* | 29.7% | 21.1% / 42.1% | 0.22240 (8) | -70 to +28 | 43.1% | 38.9% / 64.3% | 0.48992 (0) | -2 to +12 | S2 for FOTN in 13 years |
+| *the same from 2.0 / S7* | 29.3% | 21.8% / 43.4% | 0.22190 (12) | -145 to +10 | 43.3% | 38.8% / 64.2% | 0.48991 (0) | -4 to +11 | S7 for FOTN in all 15 |
+| *the same from 2.0 / S1-S7* | 29.7% | 21.9% / 43.6% | 0.22218 (11) | -124 to +44 | 43.3% | 38.6% / 64.0% | 0.49043 (4) | -4 to +125 | the choice wanders |
+
+Notes (4d). **FOTN: adopted, all eight style inputs (S1).** FOTN log loss 0.22261 -> 0.22175 (-0.00086; for
+comparison, 2.0 gained 0.00011), lower in 13 of 15 years (by year, in 0.00001 per bout: 2012
+-374, 2013 -21, 2014 -1, 2015 -114, 2016 -20, 2017 -379, 2018 -110, 2019 +76, 2020 -134, 2021 -84, 2022 -203,
+2023 -9, 2024 -21, 2025 -82, 2026 +30), with better rankings (top-1 28.9% -> 29.3%, top-2 precision 21.6% -> 22.4%,
+top-2 hit 43.0% -> 44.5%; top-1 higher in 2013, 2017 and 2019, lower in 2014 and 2023, the same in 10 years) and Brier
+0.05875 -> 0.05864. Honest caveats: the card-bootstrap interval only just reaches zero (-0.00171 to +0.00004), so the
+adoption rests on the year-by-year consistency; seven variants x two awards were tested; and the pre-committed
+tie-break (fewest inputs) named **S2** (the volume sum alone), which also met the rule on paper (10 of 15 years). S2 was
+not taken because it makes the FOTN top-2 rankings worse (precision 21.6% -> 21.3%, hit 43.0% -> 42.3%), its gain
+is half of S1's and less regular (5 years worse by up to +0.00093), and under the 2.0 rule for settings - each test
+year's choice made on the three years before it - S2 wins only 8 of 15 years while S1 is chosen over 2.0 in every
+year from 2012 to 2026 and wins 13; this is a deviation from the written tie-break, stated here. Which inputs carry the
+gain (a check, not used for any choice): the volume sum - S1 without `sty_pace` keeps only -0.00020 (9 of 15 years);
+leaving out any other single input changes the gain by at most 0.00022 (the submission threat). On all cards the
+volume sum has one of the largest coefficients of the FOTN scorer (+0.20 per standard deviation, about as much as the card position), the
+submission threat +0.12, grapplers in the bout -0.10, grappling x striking -0.08. **POTN: not adopted** - no variant
+clearly lowered the log loss (best S4, 0.48981, lower in only 7 of 15 years, interval -0.00044 to +0.00035) and all
+eight inputs made it worse (0.49050, 5 of 15); a POTN is a finish, and the finishing rates, knockdowns and earlier bonuses already carry
+what a fighter's style says about it. The inputs are computed for every bout and only the FOTN scorer reads them
+(`AWARD_FEATURES`).
+
+Reason lines (BonusCast 2.5): a new factor group "style" (the eight inputs); when it is the strongest positive group
+of a bout's FOTN chance the line reads, in this order: "Two high-volume strikers: A and B throw 12 and 11 significant
+strikes a minute" (`sty_high_pace`); "Striker vs striker: A and B both do most of their work on the feet"; "High-volume
+styles: 24 significant strikes thrown per minute between them" (20 or more); "Striker vs grappler: A (pressure
+striker) against B (wrestler)"; "Submission threats: 3.1 submission attempts per 15 minutes between them" (2.5 or more);
+otherwise the next group speaks. On the 2026 cards (scorer fitted on the cards before 2026) the style group is the
+strongest for 15 of the 117 top-3 FOTN picks. Live on 2026-11-19 (data copy): 5 of the 45 announced bouts had a
+style line, all "High-volume styles". The K window chosen for 2026 is unchanged (80 cards for both awards).
+
+**Backtest** (BonusCast 2.5; rolling origin by year: every card of year Y predicted by scorers fitted on all cards
+before 1 January Y; 578 cards, 6,876 bouts, 2012-2026). Baselines go through the same normalisation: equal shares; "main event" (a
 logistic fit on the main-event flag, the main event ranked first); card position (main / co-main, relative position,
 five rounds); highest combined finish rate. Top-1 / top-2 are over the cards that had that award (FOTN 454 cards, POTN
 575); log loss / Brier are per bout (binary).
 
 | Fight of the Night | Top-1 (the #1 pick won FOTN) | Top-2 precision | Top-2 hit | Log loss | Brier |
 |---|---|---|---|---|---|
-| **BonusCast 2.0 (logistic, selected)** | **28.9%** | **21.6%** | **43.0%** | **0.2226** | **0.0588** |
+| **BonusCast 2.5 (logistic, selected)** | **29.3%** | **22.4%** | **44.5%** | **0.2218** | **0.0586** |
+| BonusCast 2.0 (logistic, K window chosen) | 28.9% | 21.6% | 43.0% | 0.2226 | 0.0588 |
 | BonusCast 1.5 (logistic, K window 30) | 28.9% | 21.6% | 43.0% | 0.2227 | 0.0588 |
 | BonusCast 1.0 (logistic) | 28.4% | 21.6% | 43.0% | 0.2229 | 0.0588 |
-| LightGBM | 25.1% | 20.5% | 40.7% | 0.2267 | 0.0597 |
+| LightGBM (2.5 inputs) | 26.7% | 20.9% | 41.6% | 0.2263 | 0.0596 |
 | Main event always FOTN | 25.6% | 17.3% | 34.6% | 0.2358 | 0.0607 |
 | Card position | 25.6% | 20.3% | 40.3% | 0.2289 | 0.0598 |
 | Highest combined finish rate | 19.4% | 15.6% | 31.3% | 0.2389 | 0.0614 |
@@ -1349,7 +1425,7 @@ five rounds); highest combined finish rate. Top-1 / top-2 are over the cards tha
 
 | Performance of the Night | Top-1 (the #1 bout produced a POTN) | Top-2 precision | Top-2 hit | Top-3 precision | Log loss |
 |---|---|---|---|---|---|
-| **BonusCast 2.0 (logistic, selected)** | 43.1% | **38.8%** | **64.2%** | **34.9%** | **0.4899** |
+| **BonusCast 2.5 = 2.0 (logistic, selected; no style inputs)** | 43.1% | **38.8%** | **64.2%** | **34.9%** | **0.4899** |
 | BonusCast 1.5 (logistic, K window 30) | 43.1% | 38.8% | 64.2% | 34.9% | 0.4900 |
 | BonusCast 1.0 (logistic) | 43.1% | 38.9% | 64.2% | 34.6% | 0.4917 |
 | LightGBM | 41.2% | 36.7% | 62.1% | 33.6% | 0.4947 |
@@ -1358,13 +1434,15 @@ five rounds); highest combined finish rate. Top-1 / top-2 are over the cards tha
 | Highest combined finish rate | 38.3% | 35.9% | 61.2% | 32.3% | 0.5035 |
 | Equal shares | 21.5% | 21.8% | 39.3% | 22.6% | 0.5155 |
 
-Honest reading: the card slot carries most of the signal. BonusCast beats "main event always FOTN" by about 3 points
-of top-1 (28.9% vs 25.6%) and the card-position baseline by 0.006 in log loss; for POTN its #1 pick is no better than
+Honest reading: the card slot carries most of the signal. BonusCast beats "main event always FOTN" by under 4 points
+of top-1 (29.3% vs 25.6%) and the card-position baseline by 0.007 in log loss; for POTN its #1 pick is no better than
 simply naming the main event (43.1% vs 44.2%), and its gain is in ranking the rest of the card (top-2 precision 38.8%
 vs 33.0-36.1%). Version 1.5 mostly improves the POTN probabilities (log loss 0.4917 -> 0.4900, the weight-miss rule
 and the 2026 K); the rankings barely move (FOTN top-1 +0.5 points = about two cards, POTN top-2 precision -0.1).
 Version 2.0 changes only K, so every ranking is the same as 1.5's and only the probabilities move, slightly (log loss
-FOTN 0.22272 -> 0.22261, POTN 0.49000 -> 0.48987; Brier 0.05876 -> 0.05875 and 0.15805 -> 0.15798). By
+FOTN 0.22272 -> 0.22261, POTN 0.49000 -> 0.48987; Brier 0.05876 -> 0.05875 and 0.15805 -> 0.15798). Version
+2.5 changes only the FOTN scorer (the fighters' styles): FOTN log loss 0.22261 -> 0.22175, top-1 28.9% -> 29.3%
+(about two cards), top-2 hit 43.0% -> 44.5%; every POTN number is 2.0's. By
 year FOTN top-1 ranges from 18% (2018) to 38% (2022); POTN top-2 precision from 29% (2013) to 46% (2026). Calibration
 is good below 45%; the few POTN chances above 45% (mostly main events) came in 47% of the time against 53% predicted. Report: `data/artifacts/bonuscast_backtest.json` (+ a per-bout CSV), rewritten
 only by a full run.

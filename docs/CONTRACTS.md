@@ -451,7 +451,7 @@ Probabilities are 0..1; on a card the `p_fotn` add up to the expected number of 
 ```ts
 // data/bonuses/index.json
 {
-  model: { name: "BonusCast"; label: string };            // label e.g. "BonusCast 2.0"
+  model: { name: "BonusCast"; label: string };            // label e.g. "BonusCast 2.5"
   as_of: string;                                          // YYYY-MM-DD
   evaluation: Evaluation | null;                          // null before the first backtest
   events: { event_id: string; name: string; date: string; bouts: number; top_fotn: string | null }[];
@@ -467,7 +467,7 @@ Probabilities are 0..1; on a card the `p_fotn` add up to the expected number of 
            is_main_event: boolean; card_position: number;  // 0 = main event
            title_fight: boolean; weight_class: string | null;
            p_fotn: number; p_potn: number; rank_fotn: number; rank_potn: number;   // rank 1 = most likely on the card
-           fotn_reason: string; potn_reason: string;      // one line each
+           fotn_reason: string; potn_reason: string;      // one line each (2.5: FOTN may name the fighters' styles)
            potn_lean: { fighter_id: string | null; name: string };      // the fighter more likely to earn the POTN
            missed_weight: string[] }[];                   // fighters who missed weight at the weigh-ins (not eligible)
   top_fotn: { fight: string; p: number; reason: string }[];              // top 3
@@ -501,6 +501,25 @@ highlight finishes) and with all three, plus a per-group penalty; none gave a cl
 highlight finishes with a tuned C, 0.48950 but lower in only 7 of 15 years, interval -0.00198 to +0.00100, POTN top-1
 42.1% vs 43.1%). For K: a decay half-life (FOTN 0.22263, POTN 0.49001), and windows fixed on the test years (not a
 fair test).
+
+**BonusCast 2.5** (internal version 4, 2026-11-19, batch 4d): the Fight of the Night scorer also reads both fighters'
+fighting styles (`styles.py`, as of the event: striking volume, striker vs striker, two high-volume strikers,
+grapplers in the bout, submission threat, striker vs grappler; METHODOLOGY section 13). The shape above is unchanged
+(no field added or removed); `model.label` reads "BonusCast 2.5", the `p_fotn` / `rank_fotn` values move, and
+`fotn_reason` (and so `top_fotn[].reason`) can now be a style line - "Two high-volume strikers: A and B throw 12 and 11
+significant strikes a minute", "Striker vs striker: A and B both do most of their work on the feet", "High-volume
+styles: 24 significant strikes thrown per minute between them", "Striker vs grappler: A (pressure striker) against B
+(wrestler)" or "Submission threats: 3.1 submission attempts per 15 minutes between them". No style label or axis is
+exported as a field. POTN (`p_potn`, `rank_potn`, `potn_reason`, `potn_lean`) is computed exactly as in 2.0. Backtest,
+2012-2026, 578 cards, against 2.0:
+
+| | FOTN top-1 | FOTN top-2 prec. / hit | FOTN log loss | POTN |
+|---|---|---|---|---|
+| BonusCast 2.0 | 28.9% | 21.6% / 43.0% | 0.22261 | 43.1% top-1, 0.48987 |
+| **BonusCast 2.5** | **29.3%** | **22.4% / 44.5%** | **0.22175** (lower in 13 of 15 years; -0.00171 to +0.00004) | unchanged |
+
+Tested for 2.5 and not adopted: the style inputs in the POTN scorer (all eight 0.49050; the best single group, grapplers
+in the bout, 0.48981 in 7 of 15 years, interval -0.00044 to +0.00035), and six smaller FOTN sets (METHODOLOGY section 13).
 
 `data/pages/event/<slug>.json` (upcoming events) gains `bonuses: { model; intro; fotn: { fight; p; line }[]; potn:
 { fight; p; line }[] }` and `data/pages/fight/<slug>.json` gains `bonus: { model; p_fotn; p_potn; line; reasons: string[] }`

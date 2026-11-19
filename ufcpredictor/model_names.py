@@ -18,6 +18,8 @@ NAMES = {
     "simulator": ("FightSim", "Any two fighters, as they were in any year"),
     # internal version = matchcast.MODEL_VERSION (2: cancelled pairings + title eliminators -> 1.5)
     "matchcast": ("MatchCast", "Each fighter's most likely next opponent"),
+    # internal version = bonuscast.MODEL_VERSION (3: K window chosen from earlier years -> 2.0; 4: fighting styles in the
+    # Fight of the Night scorer -> 2.5)
     "bonus": ("BonusCast", "Fight of the Night and Performance of the Night chances for every fight"),
 }
 # Future Champions: 1 hazard model, 2 nested Wilson cap, 3 soft cap + booked title fights blended with fight picks,
