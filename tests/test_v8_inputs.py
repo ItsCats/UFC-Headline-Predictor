@@ -14,7 +14,7 @@ from ufcpredictor import styles as S
 from ufcpredictor.sources import fightmatrix as FM
 from ufcpredictor.sources import scorecards as SC
 
-from .helpers import add_detail_stats, make_world, truncate_after
+from .helpers import add_detail_stats, add_fightmatrix_rows, make_world, truncate_after
 
 
 def _ctx():
@@ -50,31 +50,18 @@ def _decisions_with_cards(rnd_seed: int = 4) -> int:
     return len(rows)
 
 
-def _fightmatrix_rows():
-    """A FightMatrix row (rank, pre-fight rating) for both fighters of every bout."""
-    rows = []
-    for k, b in enumerate(db.query("SELECT b.bout_id, b.event_id, e.date, b.fighter1_id, b.fighter2_id FROM bouts b "
-                                   "JOIN events e USING(event_id)")):
-        for f in (b["fighter1_id"], b["fighter2_id"]):
-            rows.append((f"e{b['event_id']}", f"fm{f}", b["event_id"], b["bout_id"], f, b["date"], f, "Lightweight",
-                         (k % 300) + 1, 0, 1500.0 + k, 1490.0 + k, 1510.0 + k, "event", "now"))
-    with db.session() as conn:
-        conn.executemany("INSERT OR REPLACE INTO fightmatrix_ranks(fm_event_id, fm_fighter_id, event_id, bout_id, "
-                         "fighter_id, event_date, name, division, rank, unranked, elo_pre, elo_mod_pre, glicko_pre, "
-                         "capture, fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
-
-
 def test_v8_inputs_ignore_everything_after_the_fight(tmp_db):
     """The style, judges' cards, FightMatrix and age columns of every bout before a cutoff are identical whether or
     not the database holds the bouts after the cutoff (nothing later leaks back)."""
     make_world(n_events=50)
     add_detail_stats()
     assert _decisions_with_cards() > 100
-    _fightmatrix_rows()
+    assert add_fightmatrix_rows() > 100
     D_full = F.training_data(_ctx(), start="2000-01-01")
     cols = _v8_cols(D_full)
     assert D_full["a_sty_att_pm"].notna().mean() > 0.5 and D_full["a_jr_share"].notna().any()
-    assert D_full["a_fm_elo"].notna().any() and D_full["a_age_x_wt"].notna().any()
+    assert D_full["a_fm_elo"].notna().any() and D_full["a_fm_elo_all"].notna().all()
+    assert D_full["a_age_x_wt"].notna().any()
     cutoff = sorted(D_full["date"].unique())[len(D_full["date"].unique()) * 2 // 3]
     truncate_after(cutoff)
     with db.session() as conn:      # also drop the later cards' FightMatrix rows and judges' scores

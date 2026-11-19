@@ -135,3 +135,27 @@ def add_detail_stats(seed: int = 5) -> None:
                 conn.execute("UPDATE bout_stats SET " + ", ".join(f"{k}=?" for k in tot) +
                              " WHERE bout_id=? AND fighter_id=?", (*tot.values(), bid, fid))
         db.upsert_many(conn, "bout_round_stats", rows, ["bout_id", "fighter_id", "round"])
+
+
+def add_fightmatrix_rows() -> int:
+    """FightMatrix-like card rows for every bout: a sequential Elo per fighter (the value before the bout, and after
+    it +-30 by the result) and a rank by that rating among the fighters seen so far."""
+    elo: dict[str, float] = {}
+    rows = []
+    bouts = db.query("SELECT b.bout_id, b.event_id, e.date, b.fighter1_id, b.fighter2_id, b.winner_id FROM bouts b "
+                     "JOIN events e USING(event_id) ORDER BY e.date, b.bout_order DESC")
+    for b in bouts:
+        pre = {f: elo.get(f, 1500.0) for f in (b["fighter1_id"], b["fighter2_id"])}
+        order = sorted(elo.values(), reverse=True)
+        for f in pre:
+            post = pre[f] + (30.0 if b["winner_id"] == f else -30.0 if b["winner_id"] else 0.0)
+            rank = 1 + sum(1 for v in order if v > pre[f])
+            rows.append((f"e{b['event_id']}", f"fm{f}", b["event_id"], b["bout_id"], f, b["date"], f, "Lightweight",
+                         rank, 0, pre[f], pre[f] - 5, pre[f] + 5, post, post - 5, post + 5, "event", "now"))
+            elo[f] = post
+    with db.session() as conn:
+        conn.executemany("INSERT OR REPLACE INTO fightmatrix_ranks(fm_event_id, fm_fighter_id, event_id, bout_id, "
+                         "fighter_id, event_date, name, division, rank, unranked, elo_pre, elo_mod_pre, glicko_pre, "
+                         "elo_post, elo_mod_post, glicko_post, capture, fetched_at) "
+                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+    return len(rows)

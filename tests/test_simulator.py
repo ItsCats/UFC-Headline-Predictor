@@ -12,7 +12,7 @@ import pytest
 from ufcpredictor import fight_picks as F
 from ufcpredictor import simulator as S
 
-from .helpers import make_world
+from .helpers import add_fightmatrix_rows, make_world
 
 ROOT = Path(__file__).resolve().parents[1]
 ESBUILD = ROOT / "frontend" / "node_modules" / ".bin" / "esbuild"
@@ -27,6 +27,7 @@ def _ctx():
 @pytest.fixture()
 def trained(tmp_db, monkeypatch):
     make_world(n_events=70)
+    add_fightmatrix_rows()          # v8: the stats-only model reads FightMatrix's rating / rank of every fighter
     D = F.training_data(_ctx(), start="2000-01-01")
     model = F.FightPickModel().fit(D)
     # the small test world may leave the round model at the prior: fix its penalty / blend so the export carries it
@@ -47,6 +48,28 @@ def test_export_and_snapshots(trained):
     one = next(iter(snaps.values()))
     assert len(one["snapshots"][0]["side"]) == len(mj["side_cols"])
     json.dumps(mj), json.dumps(one)          # serialisable (no NaN)
+
+
+def test_snapshots_carry_fightmatrix_as_of_the_snapshot(trained):
+    """v8: the model reads fm_elo_all / fm_lrank_all; a past year's snapshot carries the rating after the fighter's
+    last card before the end of that year (never a later card's value)."""
+    from datetime import date
+
+    from ufcpredictor import db
+
+    mj = S.export_model(trained)
+    assert "fm_elo_all" in mj["side_cols"] and any(c.endswith("fm_elo_all") for c in mj["cols"])
+    j = mj["side_cols"].index("fm_elo_all")
+    checked = 0
+    for fid, f in S.fighter_snapshots(_ctx()).items():
+        for snap in f["snapshots"]:
+            if snap["year"] >= date.today().year:
+                continue
+            last = db.query("SELECT elo_post FROM fightmatrix_ranks WHERE fighter_id=? AND event_date < ? "
+                            "ORDER BY event_date DESC LIMIT 1", (fid, f"{snap['year'] + 1}-01-01"))
+            assert last and snap["side"][j] == pytest.approx(last[0]["elo_post"])
+            checked += 1
+    assert checked > 10
 
 
 def test_dream_fights_have_no_fight_week_shift(trained):
