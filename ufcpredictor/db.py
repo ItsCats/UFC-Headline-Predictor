@@ -240,6 +240,45 @@ CREATE TABLE IF NOT EXISTS wiki_pageviews_fetch (
     status TEXT,                     -- ok | missing | error
     PRIMARY KEY (project, title)
 );
+-- Dated social-media follower counts of the fighters' Wikidata items (P8687 with a P585 point-in-time qualifier;
+-- sources/wikidata.py update_followers). Only values dated before a prediction's cutoff are used.
+CREATE TABLE IF NOT EXISTS wikidata_followers (
+    fighter_id TEXT NOT NULL,
+    qid TEXT,
+    platform TEXT NOT NULL,          -- x | instagram | youtube | tiktok | facebook | other
+    account TEXT,
+    point_in_time TEXT NOT NULL,     -- YYYY-MM-DD (end of the month / year for coarser dates)
+    followers INTEGER NOT NULL,
+    PRIMARY KEY (fighter_id, platform, point_in_time)
+);
+CREATE TABLE IF NOT EXISTS wikidata_followers_state (
+    fighter_id TEXT PRIMARY KEY, qid TEXT, checked_at TEXT, n_values INTEGER
+);
+-- Contract status sentences of the fighters' English Wikipedia articles (sources/contract_status.py): what an
+-- article said about the fighter's UFC contract, dated by the first revision that contained the sentence.
+CREATE TABLE IF NOT EXISTS contract_notes (
+    fighter_id TEXT NOT NULL,
+    kind TEXT NOT NULL,              -- last_fight | resigned | free_agent | released
+    event_date TEXT,                 -- the date the sentence gives (YYYY-MM-DD; month / year precision -> 1st)
+    sentence_key TEXT NOT NULL,      -- normalised sentence (identifies it across revisions)
+    sentence TEXT,
+    visible_from TEXT,               -- timestamp of the first revision found to contain it (NULL = not dated yet)
+    revid INTEGER,
+    PRIMARY KEY (fighter_id, sentence_key)
+);
+CREATE TABLE IF NOT EXISTS contract_state (
+    fighter_id TEXT PRIMARY KEY, wiki_title TEXT, revid INTEGER, parser_version TEXT, checked_at TEXT,
+    n_notes INTEGER, n_dated INTEGER
+);
+-- Venue capacity (Wikipedia venue articles linked from the event infoboxes; sources/venues.py).
+CREATE TABLE IF NOT EXISTS venue_capacity (
+    venue_title TEXT PRIMARY KEY,    -- Wikipedia article of the venue
+    capacity INTEGER,                -- seats for combat sports / basketball / the largest listed configuration
+    capacity_text TEXT, revid INTEGER, checked_at TEXT
+);
+CREATE TABLE IF NOT EXISTS event_venues (
+    event_id TEXT PRIMARY KEY, venue_title TEXT, source_revid INTEGER
+);
 -- Monthly views per fighter and language (en from pageviews via wiki_titles, the others via wiki_sitelinks).
 CREATE VIEW IF NOT EXISTS fighter_pageviews AS
     SELECT w.fighter_id, 'en' AS lang, p.month, p.views FROM wiki_titles w JOIN pageviews p ON p.wiki_title = w.wiki_title

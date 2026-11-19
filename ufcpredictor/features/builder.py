@@ -61,6 +61,19 @@ WIKI_PAIR_GROUPS = {
     "cancelled_pairing": ["pair_cancelled", "pair_cancelled_main", "pair_cancel_days"],
     "title_eliminator": ["won_eliminator_count", "eliminator_x_title"],
 }
+# Fighter-frame columns of the batch-3 data (features/promo_signals.py, sources/contract_status.py): promotional push
+# (fight-night bonuses incl. the 2026 $25k finish bonus), dated social-media follower counts (Wikidata P8687) and
+# UFC contract status. Matchup inputs only (never stage A), like WIKI_FIGHTER_FEATURES.
+PROMO_FIGHTER_FEATURES = ["bonus_career", "bonus_2y", "bonus_per_fight", "bonus_last", "followers_log",
+                          "contract_last_fight", "contract_resigned", "contract_free_agent"]
+PROMO_PAIR_GROUPS = {
+    "promo_push": ["bonus_career_max", "bonus_career_sum", "bonus_2y_max", "bonus_2y_sum", "bonus_per_fight_max",
+                   "bonus_last_count", "bonus2y_x_numbered"],
+    "social_followers": ["followers_log_max", "followers_log_min", "followers_x_numbered"],
+    "venue_capacity": ["venue_cap_x_rankbest", "venue_cap_x_mains", "venue_cap_x_title", "venue_cap_x_pv"],
+    "contract_status": ["contract_last_fight_count", "contract_resigned_count", "contract_free_agent_count"],
+}
+VENUE_CAP_CENTER = 4.2      # log10 seats of a typical arena card (~16,000); unknown capacity -> 0 after centring
 
 PAIR_SYMMETRIC = [
     "elo", "rank_eff", "main_events", "numbered_mains", "fn_mains", "title_fights", "title_wins", "win_streak",
@@ -131,6 +144,13 @@ class FeatureContext:
         from ..booking_notes import BookingNotes
 
         self.notes = BookingNotes()        # cancelled pairings, title-eliminator billing (eve-of-event articles)
+        from ..sources.contract_status import ContractStatus
+        from .promo_signals import Followers, PromoHistory, VenueCapacity
+
+        self.promo = PromoHistory()        # fight-night bonuses earned before the cutoff
+        self.followers = Followers()       # dated social-media follower counts (Wikidata P8687)
+        self.venues = VenueCapacity()      # seats of the event's venue
+        self.contracts = ContractStatus()  # UFC contract status sentences, dated by their first revision
         self.nat = nationalities()
         fr = db.query("SELECT fighter_id, name, dob FROM fighters")
         self.dob = {r["fighter_id"]: r["dob"] for r in fr if r["dob"]}
@@ -354,6 +374,14 @@ class FeatureContext:
         f["wd_host_tie"] = [t[0] for t in ties]
         f["affinity_tie"] = [t[1] for t in ties]
         f["won_eliminator"] = [self.notes.won_eliminator(x, b, cutoff) for x, b in zip(pool, st["bout_id"])]
+        # batch-3 data (PROMO_FIGHTER_FEATURES): bonuses, follower counts, contract status - all dated before the cutoff
+        pr = [self.promo.features(x, cutoff, k, b) for x, k, b in zip(pool, n, st["bout_id"])]
+        for i, c in enumerate(("bonus_career", "bonus_2y", "bonus_per_fight", "bonus_last")):
+            f[c] = [p[i] for p in pr]
+        f["followers_log"] = [self.followers.log_followers(x, cutoff, a) for x, a in zip(pool, notable)]
+        cs = [self.contracts.at(x, cutoff, d) for x, d in zip(pool, st["date"])]
+        for i, c in enumerate(("contract_last_fight", "contract_resigned", "contract_free_agent")):
+            f[c] = [p[i] for p in cs]
         # host country. An UNKNOWN nationality counts as "not from the host country" (0), never NaN: which fighters
         # have a stored nationality depends on later data (ESPN athlete flags of later cards, later rankings, Sherdog
         # lookups of currently active fighters), so a missing-value signal would leak future careers into the
@@ -542,6 +570,26 @@ class FeatureContext:
         P["eliminator_x_title"] = np.nan_to_num(P["won_eliminator_count"], nan=0.0) * P["is_title_fight"]
         P["affinity_x_nonus"] = np.nan_to_num(P["affinity_tie_count"], nan=0.0) * float(
             bool(event.country) and event.country != "United States")
+        # batch-3 data (PROMO_PAIR_GROUPS)
+        for c in ("bonus_career", "bonus_2y"):
+            x, y = A[c].to_numpy(dtype=float), B[c].to_numpy(dtype=float)
+            P[f"{c}_max"] = np.fmax(x, y)
+            P[f"{c}_sum"] = x + y
+        P["bonus_per_fight_max"] = np.fmax(A["bonus_per_fight"].to_numpy(dtype=float), B["bonus_per_fight"].to_numpy(dtype=float))
+        for c in ("bonus_last", "contract_last_fight", "contract_resigned", "contract_free_agent"):
+            xa, xb = A[c].to_numpy(dtype=float), B[c].to_numpy(dtype=float)
+            P[f"{c}_count"] = np.where(np.isnan(xa) & np.isnan(xb), np.nan, np.nansum(np.vstack([xa, xb]), axis=0))
+        P["bonus2y_x_numbered"] = np.nan_to_num(P["bonus_2y_max"], nan=0.0) * float(event.event_type == "numbered")
+        x, y = A["followers_log"].to_numpy(dtype=float), B["followers_log"].to_numpy(dtype=float)
+        P["followers_log_max"] = np.fmax(x, y)
+        P["followers_log_min"] = np.fmin(x, y)
+        P["followers_x_numbered"] = np.nan_to_num(P["followers_log_max"], nan=0.0) * float(event.event_type == "numbered")
+        cap = self.venues.capacity(event.event_id)
+        capc = 0.0 if math.isnan(cap) or cap <= 0 else math.log10(cap) - VENUE_CAP_CENTER
+        P["venue_cap_x_rankbest"] = np.nan_to_num(P["rank_eff_best"], nan=UNRANKED) * capc
+        P["venue_cap_x_mains"] = np.nan_to_num(P["numbered_mains_max"], nan=0.0) * capc
+        P["venue_cap_x_title"] = P["is_title_fight"] * capc
+        P["venue_cap_x_pv"] = np.nan_to_num(P["pv_3m_max"], nan=0.0) * capc
         # rematch features (+ pairings booked before that fell through: booking_notes)
         n_meet, days_meet, inconcl, meet_title = [], [], [], []
         canc, canc_main, canc_days = [], [], []

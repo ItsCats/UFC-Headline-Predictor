@@ -119,7 +119,11 @@ def fingerprint(cfg: ModelConfig) -> str:
                 "SELECT COUNT(*), SUM(status IN ('ok','missing')) FROM wiki_pageviews_fetch",
                 "SELECT COUNT(*) FROM wiki_pageviews", "SELECT COUNT(*), COUNT(qid) FROM wikidata_fighters",
                 "SELECT COUNT(*), COUNT(country) FROM wikidata_places",
-                "SELECT (SELECT COUNT(*) FROM bout_cancellations), (SELECT COUNT(*) FROM bout_billing)"):
+                "SELECT (SELECT COUNT(*) FROM bout_cancellations), (SELECT COUNT(*) FROM bout_billing)",
+                # batch-3 inputs: bonuses, follower counts, venue capacity, contract status
+                "SELECT (SELECT COUNT(*) FROM bonus_awards), (SELECT COUNT(*) FROM wikidata_followers), "
+                "(SELECT COUNT(*) FROM event_venues), (SELECT COUNT(capacity) FROM venue_capacity), "
+                "(SELECT COUNT(visible_from) FROM contract_notes)"):
         with db.reader() as conn:
             parts.append(str(tuple(conn.execute(sql).fetchone())))
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:16]
