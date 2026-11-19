@@ -1035,6 +1035,72 @@ constant per card cancels in the normalisation anyway, so it is tested as the K 
 worse (10 cards: FOTN 0.2236, POTN 0.4922). Not part of the items: a longer window (50 cards) lowered the log loss to
 0.22259 / 0.48971 (12 and 10 of 15 years); it was chosen on the test years, so it is left for a later version.
 
+**BonusCast 2.0 candidates: what was tested (2026-11-19, none adopted - BonusCast stays 1.5, internal version 2).**
+`research_notes` items #36-#38, each added on its own to BonusCast 1.5 in the same year-by-year backtest (2012-2026,
+578 cards, logistic scorer, C = 0.01), with the same rule: adopted only if the log loss clearly improves without
+hurting top-1 / top-2 or the other award. The inputs are computed for every training row and every live bout
+(`bonuscast.extra_inputs`: `RANK_INPUTS`, `SEGMENT_INPUTS`, `HIGHLIGHT_INPUTS`) but no scorer uses them
+(`AWARD_FEATURES`), so the predictions and the payload are unchanged.
+
+* **#36 ranking status** (`rank_inputs`): from the latest official / Wikipedia rankings snapshot published before the
+  event day (`RankingsHistory.at`, at most 120 days old): ranked fighters in the bout (0-2), best and worst rank
+  (champion 0, outside the top 15 = 16), ranked vs ranked, fighters on a pound-for-pound list, and a "title-shot" bout
+  (not a title fight, both in the same division's top 5; 142 bouts, POTN 31.7%, FOTN 12.7%). The Wikipedia snapshot
+  history starts on 15 September 2017, so 4,642 of the 8,130 rows (384 cards) have it; a card without a snapshot
+  gets NaN (imputed to one value for the whole card, so it cancels in the normalisation), and only the 9 test years
+  2018-2026 can change.
+* **#38 exact running order** (`segment_inputs`): ESPN's `matchNumber` for the 5,940 completed bouts it lists
+  (`bout_start_times`, 2015 on) equals the stored UFCStats bout order on every one of them, and that order is already
+  in the model (`bout_order`, `order_from_bottom`, `rel_pos`, main / co-main). What ESPN adds is the card segment of
+  each bout (main card / prelims / early prelims, with the segment's start time): main-card flag, early-prelims flag,
+  position from the top and the bottom of the segment, featured prelim (top of the prelims), main-card opener. Used
+  only when ESPN lists every bout of the card (483 cards, 5,808 rows; live, the upcoming cards ESPN lists in full),
+  else NaN, so the existing slot features carry the position alone; the test years 2016-2026 (11) can change. A
+  "fallback" variant fills the main-card flag from the slot (top five bouts) on the other cards.
+* **#37 highlight-finish history** (`HighlightHistory`): each fighter's wins at earlier events by a head-kick KO,
+  a spinning attack (back fist, back elbow, back / wheel kick) or a flying attack (flying knee, flying triangle),
+  read from the UFCStats finish details in `bouts` (229 such finishes by 184 fighters, 156 of them head kicks; 1,386
+  rows have at least one fighter with one: POTN 26.4% vs 19.7%, FOTN 10.9% vs 6.5%). Sum and maximum of the two
+  fighters, fighters with at least one (0-2), and head kicks / spinning-flying separately.
+
+Log loss per bout to 5 decimals; "(years)" = test years with a lower log loss, out of the years the input can change
+(9 for #36, 11 for #38 unless noted, 15 for #37); "centred" = minus the card mean (0 on a card without the input).
+
+| Item | Award(s) | FOTN top-1 | FOTN top-2 prec. / hit | FOTN log loss (years) | POTN top-1 | POTN top-2 prec. / hit | POTN log loss (years) | Verdict |
+|---|---|---|---|---|---|---|---|---|
+| BonusCast 1.5 | - | 28.9% | 21.6% / 43.0% | 0.22272 | 43.1% | 38.8% / 64.2% | 0.49000 | - |
+| #36 all ranking inputs | FOTN | 29.3% | 22.2% / 44.5% | 0.22290 (4) | - | - | - | not adopted |
+| #36 all ranking inputs | POTN | - | - | - | 43.5% | 38.8% / 63.7% | 0.49123 (3) | not adopted |
+| #36 ranked count + title-shot bout | both | 29.3% | 21.6% / 43.2% | 0.22277 (5) | 43.1% | 39.1% / 64.7% | 0.49083 (2) | not adopted |
+| #36 ranked vs ranked only | FOTN | 28.9% | 21.6% / 43.2% | 0.22284 (6) | - | - | - | not adopted |
+| #36 ranked count, best rank, title shot, centred | FOTN | 28.6% | 21.6% / 43.2% | 0.22307 (8) | - | - | - | not adopted |
+| #36 the same | POTN | - | - | - | 43.3% | 38.9% / 64.3% | 0.49116 (6) | not adopted |
+| #36 title-shot bout only, centred | both | 29.1% | 21.7% / 43.2% | 0.22277 (7) | 43.1% | 39.0% / 64.5% | 0.49053 (3) | not adopted |
+| #38 all segment inputs | FOTN | 28.2% | 22.5% / 44.7% | 0.22304 (5) | - | - | - | not adopted |
+| #38 all segment inputs | POTN | - | - | - | 43.5% | 38.3% / 63.1% | 0.49157 (3) | not adopted |
+| #38 main-card flag only | both | 28.9% | 21.9% / 43.6% | 0.22271 (5) | 44.0% | 38.7% / 63.8% | 0.48978 (6) | not adopted (see notes) |
+| #38 main-card flag, fallback top five | both | 29.3% | 22.0% / 43.8% | 0.22280 (9 of 15) | 43.5% | 38.4% / 63.7% | 0.48997 (10 of 15) | not adopted |
+| #38 main-card flag, centred | both | 28.9% | 21.6% / 43.0% | 0.22280 (8) | 43.1% | 38.9% / 64.2% | 0.49004 (5) | not adopted |
+| #37 highlight finishes (sum, max) | POTN | - | - | - | 43.5% | 39.0% / 64.3% | 0.49026 (8) | not adopted |
+| #37 the same | FOTN | 28.9% | 21.7% / 43.2% | 0.22290 (8) | - | - | - | not adopted |
+| #37 head kicks / spinning-flying separately | POTN | - | - | - | 42.6% | 39.0% / 64.9% | 0.49034 (5) | not adopted |
+| #37 fighters with a highlight finish (0-2) | POTN | - | - | - | 43.1% | 38.6% / 63.8% | 0.49015 (6) | not adopted |
+| #37 the same | FOTN | 28.9% | 21.7% / 43.2% | 0.22274 (5) | - | - | - | not adopted |
+| #37 highlight finishes capped at 2 | POTN | - | - | - | 43.3% | 39.0% / 64.5% | 0.49024 (5) | not adopted |
+
+Notes. The FOTN and POTN scorers are fitted separately, so a "both" row is the FOTN-only and the POTN-only result
+side by side. #36: ranked fighters do win more bonuses (POTN 28% of ranked-vs-ranked bouts against 20% with nobody
+ranked), but almost all of that is the card slot, five rounds, experience and Elo the model already has; every
+variant made the log loss worse; with all the ranking inputs the POTN loss rose most in 2018 (trained on only four
+months of rankings) and 2020 (+0.007 and +0.009 per bout). #38: the main-card flag is the only item that lowered both log losses, but by 0.00001 (FOTN)
+and 0.00022 (POTN), in 5 and 6 of 11 years, with a card-bootstrap 95% interval that includes zero for both (FOTN
+-0.00029 to +0.00026, POTN -0.00063 to +0.00020) and a lower POTN top-2 hit rate (63.8% vs 64.2%); the centred
+version, which uses only the within-card difference, gained nothing. The other segment inputs (early prelims,
+featured prelim, main-card opener, position in the segment) were worse. #37: the highlight counts helped POTN top-2
+precision by 0.2 points but raised the log loss in every form; the finishing rates, knockdowns and earlier bonuses
+already carry most of what a spectacular past finish says. Not tested here: pageview popularity (the backfill is not
+complete) and fighting styles (waiting for KnockoutCast's style module).
+
 **Backtest** (rolling origin by year: every card of year Y predicted by scorers fitted on all cards before 1 January
 Y; 578 cards, 6,876 bouts, 2012-2026). Baselines go through the same normalisation: equal shares; "main event" (a
 logistic fit on the main-event flag, the main event ranked first); card position (main / co-main, relative position,

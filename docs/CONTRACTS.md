@@ -479,6 +479,10 @@ type Evaluation = { years: [number, number]; n_cards: number;
   potn: { /* same keys */ } };
 ```
 
+The BonusCast 2.0 candidates tested on 2026-11-19 (ranking status, ESPN card segments, highlight-finish history;
+METHODOLOGY section 13) were not adopted: they are computed internally but not exported, so this shape is unchanged
+and the label stays "BonusCast 1.5".
+
 `data/pages/event/<slug>.json` (upcoming events) gains `bonuses: { model; intro; fotn: { fight; p; line }[]; potn:
 { fight; p; line }[] }` and `data/pages/fight/<slug>.json` gains `bonus: { model; p_fotn; p_potn; line; reasons: string[] }`
 (`seo.bonus_section` / `seo.bonus_bout`; the React pages show `model` and the lines verbatim - the same text as the

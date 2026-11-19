@@ -32,7 +32,8 @@ official weigh-ins is not eligible for bonus money, so the bout's POTN score is 
 (``potn_offset``) and the FOTN scorer sees how many of the two missed (``miss_n``); and from UFC 324 (24 January
 2026, $100k bonuses + $25k for every other finish) K is the mean of that regime's own cards once there are
 REGIME_MIN_CARDS of them. Tested and left out (docs/METHODOLOGY.md section 13): closeness from the pre-fight line, a
-card-level K from the expected finishes, and "entertainment history" features.
+card-level K from the expected finishes, and "entertainment history" features. Tested for 2.0 and left out (computed,
+not used - ``extra_inputs``): ranking status, ESPN's card segments, and each fighter's highlight-finish history.
 
 Evaluation
 ----------
