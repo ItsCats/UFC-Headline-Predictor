@@ -138,9 +138,7 @@ class TitleLinker:
         if len(t) == 2:
             forms.add(f"{t[1]} {t[0]}")           # surname-first order ("Zhang Weili")
         if len(t) >= 3:
-            forms.add(" ".join(t[-2:]))
-        if len(t) == 2 and len(t[0]) <= 3:        # "du plessis", "de ridder": the surname is both words
-            forms.add(" ".join(t))
+            forms.add(" ".join(t[-2:]))           # two-word surnames: "du plessis", "saint denis"
         return any(s in forms for s in strings)
 
     @staticmethod
