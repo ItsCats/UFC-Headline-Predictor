@@ -301,6 +301,12 @@ def run() -> dict[str, Any]:
     except Exception as exc:
         log.warning("MatchCast logging skipped: %s", exc)
         out["nextfight"] = {"error": str(exc)}
+    try:   # internal benchmark log (market_benchmark.py): CrownCast's 1-year numbers for logged questions
+        from .market_benchmark import snapshot_crowncast
+
+        out["hidden_benchmark"] = snapshot_crowncast()
+    except Exception as exc:
+        log.warning("hidden benchmark snapshot skipped: %s", exc)
     try:   # BonusCast: score finished cards against the bonus log, then log today's bonus picks
         from .bonuscast import track as track_bonus
 

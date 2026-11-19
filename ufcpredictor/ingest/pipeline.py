@@ -32,7 +32,8 @@ STAT_FIELDS = ("kd", "sig_landed", "sig_attempted", "total_landed", "total_attem
                "sub_att", "rev", "ctrl_sec", "head_landed", "body_landed", "leg_landed", "distance_landed",
                "clinch_landed", "ground_landed")
 STEP_ORDER = ["ufcstats_mirror", "espn", "wikipedia_events", "roster", "wikipedia_rankings", "official_rankings",
-              "wikipedia_pageviews", "pre_ufc_records", "espn_careers", "sherdog", "ufcstats_direct", "espn_odds", "finalize"]
+              "wikipedia_pageviews", "pre_ufc_records", "espn_careers", "sherdog", "ufcstats_direct", "espn_odds", "youtube_views",
+              "hidden_benchmark", "finalize"]
 
 
 def _noop(p: float, msg: str) -> None:
@@ -1253,6 +1254,21 @@ def step_espn_odds(progress: Progress = _noop, full: bool = False) -> dict[str, 
     return espn_odds.update(progress=progress, max_minutes=1.0 if os.environ.get("UFCP_QUICK") else 20.0)
 
 
+def step_youtube_views(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
+    """Log view / like counts of the official UFC channel's latest videos (one feed request; never fails the run)."""
+    from ..sources import youtube_feed
+
+    return youtube_feed.update(progress=progress)
+
+
+def step_hidden_benchmark(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
+    """INTERNAL: log the external benchmark's current numbers (market_benchmark.py; a few requests, never fails the
+    run, never exported)."""
+    from .. import market_benchmark
+
+    return market_benchmark.collect(progress=progress)
+
+
 STEPS: dict[str, Callable[..., dict]] = {
     "ufcstats_mirror": step_ufcstats_mirror,
     "espn": step_espn,
@@ -1266,11 +1282,14 @@ STEPS: dict[str, Callable[..., dict]] = {
     "sherdog": step_sherdog,
     "ufcstats_direct": step_ufcstats_direct,
     "espn_odds": step_espn_odds,
+    "youtube_views": step_youtube_views,
+    "hidden_benchmark": step_hidden_benchmark,
     "finalize": step_finalize,
 }
 STEP_SOURCE = {"ufcstats_mirror": "ufcstats_mirror", "espn": "espn", "wikipedia_events": "wikipedia", "roster": "wikipedia",
                "wikipedia_rankings": "wikipedia", "official_rankings": None, "wikipedia_pageviews": "wikimedia_pageviews", "pre_ufc_records": "wikipedia", "espn_careers": "espn",
-               "sherdog": "sherdog", "ufcstats_direct": "ufcstats_direct", "espn_odds": "espn", "finalize": None}
+               "sherdog": "sherdog", "ufcstats_direct": "ufcstats_direct", "espn_odds": "espn", "youtube_views": None,
+               "hidden_benchmark": None, "finalize": None}
 
 
 def update_all(progress: Progress | None = None, full: bool = False, steps: list[str] | None = None) -> dict[str, Any]:

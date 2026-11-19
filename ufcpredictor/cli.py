@@ -1,7 +1,7 @@
 """Command-line interface: ``python -m ufcpredictor <command>``.
 
 Commands: init, update, backtest, train, refresh, predict, picks, forecast, matchcast, bonuscast, track, export, serve,
-status, diagnose.
+status, diagnose, benchmark (internal only).
 Add ``--debug`` to any command for DEBUG logging and full tracebacks.
 """
 from __future__ import annotations
@@ -110,6 +110,11 @@ def main(argv: list[str] | None = None) -> int:
     bc.add_argument("--fetch", action="store_true", help="first read the bonus awards from the Wikipedia event articles")
     ex = sub.add_parser("export", help="write a static snapshot of the site (for Netlify) to a folder")
     ex.add_argument("--out", default="site")
+    hb = sub.add_parser("benchmark", help="internal: score MatchCast / CrownCast against the hidden benchmark log "
+                                          "(writes data/artifacts/internal/, never exported)")
+    hb.add_argument("--collect", action="store_true", help="first log the benchmark's current numbers (a few requests)")
+    hb.add_argument("--snapshot", action="store_true", help="first log today's CrownCast / MatchCast numbers for them")
+    hb.add_argument("--min-lead-days", type=int, default=1, help="ignore pairs logged this close to the resolution")
     sub.add_parser("status", help="data sources + model status")
     d = sub.add_parser("diagnose", help="network / environment / database diagnostics")
     d.add_argument("--no-network", action="store_true")
@@ -275,6 +280,29 @@ def main(argv: list[str] | None = None) -> int:
             acc = live_accuracy()
             print(f"Live track record: {acc['n_scored_events']} scored events, {acc['pending_events']} pending; "
                   f"estimated top-3 accuracy {acc['metrics']['top3']['estimate']:.1%}")
+        elif args.cmd == "benchmark":
+            from . import market_benchmark as MB
+
+            if args.collect:
+                print(json.dumps(MB.collect(_progress), default=str))
+            if args.snapshot:
+                print(json.dumps({"crowncast": MB.snapshot_crowncast()}, default=str))
+                from . import matchcast
+
+                if matchcast.load() is not None:
+                    live = matchcast.live_predictions(with_factors=False, keep_all=True)
+                    print(json.dumps({"matchcast": MB.snapshot_matchcast(live)}, default=str))
+            res = MB.evaluate(min_lead_days=args.min_lead_days)
+            for name in ("matchcast", "crowncast"):
+                r = res[name]
+                if not r.get("n_questions"):
+                    print(f"{name}: no resolved questions with both numbers yet")
+                    continue
+                mk, md = r["mean"]["market"], r["mean"]["model"]
+                print(f"{name}: {r['n_questions']} resolved questions ({r['n_events']} events, {r['n_pairs']} daily "
+                      f"pairs): Brier model {md['brier']:.4f} vs benchmark {mk['brier']:.4f}, log loss model "
+                      f"{md['log_loss']:.4f} vs benchmark {mk['log_loss']:.4f}")
+            print(f"coverage: {json.dumps(res['coverage'])}\nwritten to {res.get('path')}")
         elif args.cmd == "export":
             from pathlib import Path
 

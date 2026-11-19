@@ -509,6 +509,80 @@ CREATE TABLE IF NOT EXISTS jobs (
     traceback TEXT,
     log TEXT
 );
+
+-- Data collectors that only log for now (no model reads them yet). One row per collector run with its outcome.
+CREATE TABLE IF NOT EXISTS collector_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    collector TEXT NOT NULL,           -- youtube_views | hidden_benchmark
+    started_at TEXT NOT NULL,
+    status TEXT NOT NULL,              -- ok | robots_disallowed | offline | error
+    n_rows INTEGER,
+    message TEXT
+);
+
+-- Official UFC YouTube channel feed (sources/youtube_feed.py): one row per video per pipeline run (append-only).
+CREATE TABLE IF NOT EXISTS youtube_video_stats (
+    video_id TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    title TEXT,
+    published TEXT,
+    views INTEGER,
+    likes INTEGER,                     -- media:starRating count; NULL when the feed has none
+    PRIMARY KEY (video_id, fetched_at)
+);
+-- Entities a video title clearly names (redone offline every run); a column stays NULL when unsure.
+CREATE TABLE IF NOT EXISTS youtube_video_links (
+    video_id TEXT PRIMARY KEY,
+    event_id TEXT,
+    bout_id TEXT,                      -- completed bout (NULL for an upcoming bout: event_id + fighter_ids then)
+    fighter_ids TEXT,                  -- JSON list of fighter ids, in title order
+    method TEXT,
+    linked_at TEXT
+);
+
+-- INTERNAL hidden benchmark (market_benchmark.py). Never exported to the site, never shown in the UI.
+-- One row per market outcome ("Will X fight Y next?", "Will Y be <division> champion on <date>?").
+CREATE TABLE IF NOT EXISTS polymarket_markets (
+    market_id TEXT PRIMARY KEY,
+    event_id TEXT NOT NULL,
+    event_slug TEXT,
+    event_title TEXT,
+    kind TEXT NOT NULL,                -- next_fight | division_champion | title_window
+    subject_name TEXT,                 -- next_fight: the fighter whose next opponent is asked
+    subject_fighter_id TEXT,           -- NULL unless confidently mapped
+    division TEXT,                     -- division_champion: canonical division
+    question TEXT,
+    outcome_name TEXT,
+    outcome_fighter_id TEXT,           -- NULL unless confidently mapped (always NULL for "Other")
+    map_method TEXT,
+    is_other INTEGER NOT NULL DEFAULT 0,
+    end_date TEXT,
+    first_seen_at TEXT,
+    last_seen_at TEXT,
+    closed INTEGER NOT NULL DEFAULT 0,
+    resolved_yes INTEGER,              -- 1 / 0 once resolved, NULL before
+    resolved_at TEXT
+);
+CREATE TABLE IF NOT EXISTS polymarket_prices (     -- append-only snapshots of open outcomes
+    market_id TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    price_yes REAL,
+    best_bid REAL,
+    best_ask REAL,
+    last_trade REAL,
+    PRIMARY KEY (market_id, fetched_at)
+);
+-- The model's probability for the same question on the same day (written by the track step).
+CREATE TABLE IF NOT EXISTS benchmark_model_probs (
+    market_id TEXT NOT NULL,
+    made_on TEXT NOT NULL,             -- YYYY-MM-DD (UTC)
+    model TEXT NOT NULL,               -- matchcast | crowncast
+    p REAL,                            -- NULL when the model has no number for it (note says why)
+    model_version TEXT,
+    note TEXT,
+    made_at TEXT,
+    PRIMARY KEY (market_id, made_on, model)
+);
 """
 
 _init_lock = threading.Lock()

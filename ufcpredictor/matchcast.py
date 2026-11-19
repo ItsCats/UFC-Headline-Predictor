@@ -1036,8 +1036,11 @@ def active_roster(ff: pd.DataFrame) -> list[str]:
 
 
 def live_predictions(data: MatchCastData | None = None, bundle: dict | None = None,
-                     with_factors: bool = True, today: str | None = None) -> dict[str, Any]:
-    """MatchCast for every active roster fighter: booked fighters keep their bout, the others get a ranked list."""
+                     with_factors: bool = True, today: str | None = None, keep_all: bool = False) -> dict[str, Any]:
+    """MatchCast for every active roster fighter: booked fighters keep their bout, the others get a ranked list.
+
+    ``keep_all`` adds ``p_all`` ({opponent_id: p} over every candidate, not only the top ``TOP_N``) to each unbooked
+    fighter's record - used by the internal benchmark log only; the predictions themselves are unchanged."""
     from .predict import live_cutoff
     from .sources import roster
 
@@ -1083,6 +1086,8 @@ def live_predictions(data: MatchCastData | None = None, bundle: dict | None = No
             order = np.argsort(-p[s:s + n], kind="stable")[:TOP_N]
             rows = s + order
             preds[str(gi.ids[g])] = {"rows": rows, "p": p[rows], "p_other": float(po[g])}
+            if keep_all:
+                preds[str(gi.ids[g])]["all"] = {str(cs.cand[s + i]): float(p[s + i]) for i in range(n)}
         if with_factors:
             all_rows = np.concatenate([v["rows"] for v in preds.values()]) if preds else np.zeros(0, dtype=int)
             C = model.contributions(cs.X.iloc[all_rows]) if len(all_rows) else None
@@ -1105,6 +1110,8 @@ def live_predictions(data: MatchCastData | None = None, bundle: dict | None = No
                 rec["candidates"].append({"opponent_id": x, "name": xi["name"], "division": xi["division"],
                                           "rank": xi["rank"], "ufc_record": xi["ufc_record"], "p": float(pv), **fac})
             rec["p_other"] = pr["p_other"]
+            if keep_all:
+                rec["p_all"] = pr.get("all", {})
         fighters[f] = rec
     return {"as_of": db.utcnow_iso(), "cutoff": cutoff, "fighters": fighters, "seconds": round(time.time() - t0, 1),
             "model": model_info(), "evaluation": bundle.get("evaluation")}
@@ -1409,8 +1416,14 @@ def track(train_if_missing: bool = False) -> dict[str, Any]:
             return {**out, "logged": {"error": "MatchCast is not trained (python -m ufcpredictor matchcast)"}}
         train(with_backtest=False)
     t0 = time.time()
-    live = live_predictions(with_factors=False)
+    live = live_predictions(with_factors=False, keep_all=True)
     out["logged"] = log_predictions(live)
+    try:   # internal benchmark log (market_benchmark.py): today's probability of each logged question; never exported
+        from .market_benchmark import snapshot_matchcast
+
+        out["hidden_benchmark"] = snapshot_matchcast(live)
+    except Exception as exc:
+        log.warning("hidden benchmark snapshot skipped: %s", exc)
     out["seconds"] = round(time.time() - t0, 1)
     return out
 
