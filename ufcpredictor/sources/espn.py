@@ -846,6 +846,12 @@ def fetch_fightcenter(espn_id: str, http: HttpClient | None = None, cache_ttl: f
     return parse_fightcenter(data, expected_event_id=str(espn_id))
 
 
+def _missing_methods(card: dict) -> bool:
+    """A finished bout with a winner but no method (ESPN fills the method in after the winner)."""
+    return any(b.get("status") == "post" and b.get("result") == "win" and not b.get("method")
+               for b in card.get("bouts") or [] if not b.get("cancelled"))
+
+
 def _build_card(event_json: dict, http: HttpClient, enrich: bool, completed_ttl: float = FOREVER) -> dict:
     eid = str(event_json.get("id"))
     fc = None
@@ -859,6 +865,14 @@ def _build_card(event_json: dict, http: HttpClient, enrich: bool, completed_ttl:
                          "method/title fields unknown"
             log.warning("ESPN event %s: %s", eid, fc_warning)
     card = parse_event(event_json, fc)
+    if fc is not None and _missing_methods(card):
+        # the fightcenter copy was taken while ESPN had posted winners but not yet methods (fight night): it must not be
+        # kept as the final word, so fetch it again
+        try:
+            fc = fetch_fightcenter(eid, http, cache_ttl=SIX_HOURS, force_refresh=True)
+            card = parse_event(event_json, fc)
+        except UFCPError as exc:
+            log.info("ESPN event %s: fightcenter refresh failed: %s", eid, exc)
     if fc_warning:
         card["warnings"].append(fc_warning)
     return card
@@ -901,7 +915,8 @@ def event_card(espn_id: str, start_iso: str, http: HttpClient | None = None, enr
             data, res = _fetch_scoreboard(http, window, SIX_HOURS, force_refresh=True)
             ev = _find_event(data, espn_id)
         if ev is not None:
-            card = _build_card(ev, http, enrich)
+            # a card that ended in the last two days: ESPN can still be filling in methods, so no permanent cache yet
+            card = _build_card(ev, http, enrich, completed_ttl=FOREVER if likely_done else 3600)
             if res.stale:
                 card["warnings"].append("served from a stale cached copy (ESPN unreachable)")
             return card

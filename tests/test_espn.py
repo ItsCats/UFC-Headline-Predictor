@@ -495,3 +495,25 @@ def test_live_espn_main_event_is_last_competition(tmp_settings):
         assert card["bouts"][0]["is_main_event"] and card["bouts"][0]["winner_name"] is not None
     h = espn.health_check(http=http)
     assert h.status == "ok", h.message
+
+
+def test_build_card_refetches_fightcenter_without_methods(monkeypatch):
+    """ESPN posts a winner before the method: a fightcenter copy taken then must be fetched again, not kept forever."""
+    from ufcpredictor.sources import espn as E
+
+    calls = []
+
+    def fc(eid, http=None, cache_ttl=None, **kw):
+        calls.append(kw.get("force_refresh", False))
+        return {"m": "KO/TKO" if kw.get("force_refresh") else None}
+
+    monkeypatch.setattr(E, "fetch_fightcenter", fc)
+    monkeypatch.setattr(E, "parse_event", lambda ev, f: {"bouts": [{"status": "post", "result": "win", "method": (f or {}).get("m")}],
+                                                          "warnings": []})
+    monkeypatch.setattr(E, "_status_of", lambda st: ("post", None, None))
+    card = E._build_card({"id": "1", "competitions": [{}]}, http=object(), enrich=True)
+    assert calls == [False, True] and card["bouts"][0]["method"] == "KO/TKO"
+    calls.clear()
+    monkeypatch.setattr(E, "fetch_fightcenter", lambda *a, **k: (calls.append(k.get("force_refresh", False)), {"m": "SUB"})[1])
+    E._build_card({"id": "1", "competitions": [{}]}, http=object(), enrich=True)   # complete copy: no refetch
+    assert calls == [False]
