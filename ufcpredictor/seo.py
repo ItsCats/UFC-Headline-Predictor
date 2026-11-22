@@ -69,9 +69,14 @@ def fighter_slugs(fighters: list[tuple[str, str]]) -> dict[str, str]:
 
 
 def fighter_path(fid: str | None) -> str:
-    if not fid:
+    if not fid or fid.startswith("name:"):   # "name:<slug>": a logged fighter without a UFCStats page (live_record)
         return "/fighters"
     return f"/fighters/{_FIGHTER_SLUGS.get(fid) or quote(fid, safe='')}"
+
+
+def _real_id(fid: str | None) -> str | None:
+    """A fighter id the site has a page for (None for live_record's "name:<slug>" stand-ins)."""
+    return None if not fid or fid.startswith("name:") else fid
 
 
 def fight_slug(a: str, b: str, ev_slug: str) -> str:
@@ -711,8 +716,8 @@ def past_event_pages(data: Path, f: dict, upcoming_slugs: set[str]) -> tuple[lis
                     "pick": r["winner_name"], "p_win": r["p_win"], "method": r["method"], "round": r["round"],
                     "actual_winner": actual, "actual_method": r["actual_method"], "actual_round": r["actual_round"],
                     "outcome": outcome, "method_hit": bool(r["method_hit"]) if r["status"] == "scored" else None,
-                    "fighter1_id": r["fighter1_id"], "fighter2_id": r["fighter2_id"],
-                    "winner_id": r["actual_winner_id"] if actual else None, "loser": names.get(loser_id) if loser_id else None,
+                    "fighter1_id": _real_id(r["fighter1_id"]), "fighter2_id": _real_id(r["fighter2_id"]),
+                    "winner_id": _real_id(r["actual_winner_id"]) if actual else None, "loser": names.get(loser_id) if loser_id else None,
                     "result_text": (f"{actual} def. {names.get(loser_id)} "
                                     + finish_phrase(bt["method"] if bt else r["actual_method"], bt["details"] if bt else None,
                                                     r["actual_round"], bt["time_sec"] if bt else None)).strip() if actual else

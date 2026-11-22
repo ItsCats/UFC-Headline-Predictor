@@ -30,6 +30,43 @@ def _pair_key(a: str, b: str) -> str:
     return "|".join(sorted((a, b)))
 
 
+def _name_key(name: str | None) -> str | None:
+    """Stand-in id for a fighter UFCStats has no page for yet (typically a late-notice debut): "name:<slug>"."""
+    from .seo import slugify
+
+    return f"name:{slugify(name)}" if name else None
+
+
+def _fid(f: dict) -> str | None:
+    return f.get("fighter_id") or _name_key(f.get("name"))
+
+
+def _same(fid: str | None, row_id: str | None, row_name: str | None) -> bool:
+    """Does a logged fighter id (real or "name:<slug>") refer to the fighter with this id / name in a result?"""
+    if not fid:
+        return False
+    if fid.startswith("name:"):
+        return _name_key(row_name) == fid
+    return fid == row_id
+
+
+def _match(r: dict, f1_id, f1_name, f2_id, f2_name, winner_id, winner_name) -> tuple[bool, str | None]:
+    """(is this result the logged bout r?, the winner as r's own id or None). Ids first, names for "name:" ids."""
+    a, b = r["fighter1_id"], r["fighter2_id"]
+    sides = None
+    if _same(a, f1_id, f1_name) and _same(b, f2_id, f2_name):
+        sides = {1: a, 2: b}
+    elif _same(a, f2_id, f2_name) and _same(b, f1_id, f1_name):
+        sides = {1: b, 2: a}
+    if not sides:
+        return False, None
+    if winner_id and winner_id == f1_id or (not winner_id and winner_name and winner_name == f1_name):
+        return True, sides[1]
+    if winner_id and winner_id == f2_id or (not winner_id and winner_name and winner_name == f2_name):
+        return True, sides[2]
+    return True, None
+
+
 # --------------------------------------------------------------------------- logging
 def _card_started(ev: dict) -> bool:
     """True once the event's first bout has begun (ESPN start time; without one, from noon UTC on fight day)."""
@@ -65,14 +102,16 @@ def log_fight_picks() -> dict[str, int]:
             continue
         days = (date.fromisoformat(ev["date"]) - date.today()).days
         for b in card["bouts"]:
-            f1, f2 = b["fighter1"]["fighter_id"], b["fighter2"]["fighter_id"]
+            f1, f2 = _fid(b["fighter1"]), _fid(b["fighter2"])   # a fighter UFCStats has no page for yet: "name:<slug>"
             if not f1 or not f2:
                 continue
             pk = b["pick"]       # the default variant's pick; payload (the bout JSON) also holds b["stats_only"]
+            win_id = pk["winner_id"] or (f1 if pk["winner"] == b["fighter1"]["name"] else
+                                         f2 if pk["winner"] == b["fighter2"]["name"] else None)
             row = {"event_id": ev["event_id"], "pair": _pair_key(f1, f2), "event_name": ev["name"], "event_date": ev["date"],
                    "fighter1_id": f1, "fighter2_id": f2, "fighter1_name": b["fighter1"]["name"],
                    "fighter2_name": b["fighter2"]["name"], "is_main_event": int(b["is_main_event"]), "made_at": now,
-                   "days_ahead": days, "winner_id": pk["winner_id"], "winner_name": pk["winner"], "p_win": pk["p_win"],
+                   "days_ahead": days, "winner_id": win_id, "winner_name": pk["winner"], "p_win": pk["p_win"],
                    "method": pk["method"], "p_method": pk["p_method"],
                    "round": (pk["round"] or {}).get("round"), "payload": json.dumps(b)}
             first_rows.append({**row, "kind": "first"})
@@ -96,8 +135,9 @@ def log_fight_picks() -> dict[str, int]:
 _METHOD = {"KO/TKO": "KO/TKO", "SUB": "Submission", "DEC_U": "Decision", "DEC_S": "Decision", "DEC_M": "Decision"}
 
 
-def _espn_results(event_id: str, event_date: str) -> dict[str, dict]:
-    """Results of a just-finished card from ESPN (UFCStats can take a day): pair key -> bout dict like the bouts table.
+def _espn_results(event_id: str, event_date: str) -> list[dict]:
+    """Results of a just-finished card from ESPN (UFCStats can take a day): one dict per finished bout (our fighter
+    ids where ESPN's are linked, and the names), matched to the logged bouts by ``_match``.
 
     Used only while UFCStats has no result yet; ESPN posts official results as each fight ends, so fight-night
     rebuilds can score picks (and grade the "you vs the model" game) during the card."""
@@ -108,23 +148,22 @@ def _espn_results(event_id: str, event_date: str) -> dict[str, dict]:
         r = db.query("SELECT espn_id FROM events WHERE event_id=?", (event_id,))
         espn_id = r[0]["espn_id"] if r and r[0]["espn_id"] else None
     if not espn_id:
-        return {}
+        return []
     try:
         card = espn.event_card(espn_id, event_date)
     except Exception as exc:
         log.info("ESPN results for %s unavailable: %s", event_id, exc)
-        return {}
+        return []
     by_espn = {r["espn_id"]: r["fighter_id"] for r in db.query("SELECT fighter_id, espn_id FROM fighters WHERE espn_id IS NOT NULL")}
-    out = {}
+    out = []
     for b in card.get("bouts") or []:
         if b.get("status") != "post" or b.get("cancelled") or b.get("is_tba"):
             continue
         f1 = by_espn.get((b.get("fighter1_ref") or {}).get("espn_id"))
         f2 = by_espn.get((b.get("fighter2_ref") or {}).get("espn_id"))
-        if not f1 or not f2:
-            continue
-        winner = f1 if b.get("winner_name") == b["fighter1_name"] else f2 if b.get("winner_name") == b["fighter2_name"] else None
-        out[_pair_key(f1, f2)] = {"winner_id": winner, "result": b.get("result"), "method": b.get("method"), "round": b.get("round")}
+        out.append({"fighter1_id": f1, "fighter2_id": f2, "fighter1_name": b["fighter1_name"],
+                    "fighter2_name": b["fighter2_name"], "winner_name": b.get("winner_name"), "result": b.get("result"),
+                    "method": b.get("method"), "round": b.get("round")})
     return out
 
 
@@ -132,30 +171,48 @@ def score_fight_picks() -> dict[str, int]:
     """Score logged picks whose event has taken place (UFCStats results; ESPN for the first days after a card)."""
     today = date.today().isoformat()
     # fight night: a card that started yesterday (UTC) or today can already have results
-    rows = db.query("SELECT rowid, * FROM pick_log WHERE scored_at IS NULL AND event_date <= ?", (today,))
-    espn_cache: dict[str, dict[str, dict]] = {}
+    # also re-check bouts an earlier run closed as "cancelled" although they had a winner but no method yet (ESPN posts
+    # the winner of a fight before its method)
+    rows = db.query("""SELECT rowid, * FROM pick_log WHERE event_date <= ? AND (scored_at IS NULL OR
+                       (status='no_contest_or_cancelled' AND actual_winner_id IS NOT NULL AND actual_method IS NULL))""",
+                    (today,))
+    espn_cache: dict[str, list[dict]] = {}
     scored = cancelled = 0
-    updates = []
+    updates, reopen = [], []
     for r in rows:
         lo = (date.fromisoformat(r["event_date"]) - timedelta(days=2)).isoformat()
         hi = (date.fromisoformat(r["event_date"]) + timedelta(days=2)).isoformat()
-        b = db.query("""SELECT b.* FROM bouts b JOIN events e USING(event_id)
-                        WHERE e.date BETWEEN ? AND ? AND ((b.fighter1_id=? AND b.fighter2_id=?) OR (b.fighter1_id=? AND b.fighter2_id=?))""",
-                     (lo, hi, r["fighter1_id"], r["fighter2_id"], r["fighter2_id"], r["fighter1_id"]))
-        if not b and r["event_date"] >= (date.today() - timedelta(days=3)).isoformat():
+        real = [x for x in (r["fighter1_id"], r["fighter2_id"]) if x and not x.startswith("name:")]
+        q = ",".join("?" * len(real))
+        cands = db.query(f"""SELECT b.* FROM bouts b JOIN events e USING(event_id) WHERE e.date BETWEEN ? AND ?
+                             AND (b.fighter1_id IN ({q}) OR b.fighter2_id IN ({q}))""", (lo, hi, *real, *real)) if real else []
+        b = None
+        for c in cands:
+            ok, w = _match(r, c["fighter1_id"], c["fighter1_name"], c["fighter2_id"], c["fighter2_name"], c["winner_id"], None)
+            if ok:
+                b = {"winner_id": w, "result": c["result"], "method": c["method"], "round": c["round"]}
+                break
+        if b is None and r["event_date"] >= (date.today() - timedelta(days=3)).isoformat():
             if r["event_id"] not in espn_cache:
                 espn_cache[r["event_id"]] = _espn_results(r["event_id"], r["event_date"])
-            eb = espn_cache[r["event_id"]].get(r["pair"])
-            if eb and eb["result"] in ("win", "draw", "nc"):
-                b = [eb]
-        if not b:
-            if r["event_date"] < (date.today() - timedelta(days=4)).isoformat():   # results are in by now: it did not happen
+            for c in espn_cache[r["event_id"]]:
+                ok, w = _match(r, c["fighter1_id"], c["fighter1_name"], c["fighter2_id"], c["fighter2_name"], None,
+                               c["winner_name"])
+                if ok and c["result"] in ("win", "draw", "nc"):
+                    b = {"winner_id": w, "result": c["result"], "method": c["method"], "round": c["round"]}
+                    break
+        recent = r["event_date"] >= (date.today() - timedelta(days=4)).isoformat()
+        if b is None:
+            if not recent:   # results are in by now: it did not happen
                 updates.append({"id": r["rowid"], "status": "no_contest_or_cancelled", "aw": None, "am": None, "ar": None,
                                 "wh": None, "mh": None, "rh": None})
                 cancelled += 1
             continue
-        b = b[0]
         method = _METHOD.get(b["method"])
+        if b["result"] == "win" and method is None and recent:
+            if r["status"]:   # wrongly closed by an earlier run: back to pending
+                reopen.append(r["rowid"])
+            continue   # winner posted, method not yet: score it on a later run
         if b["result"] != "win" or method is None:
             updates.append({"id": r["rowid"], "status": "no_contest_or_cancelled", "aw": b["winner_id"], "am": b["method"],
                             "ar": b["round"], "wh": None, "mh": None, "rh": None})
@@ -171,6 +228,8 @@ def score_fight_picks() -> dict[str, int]:
         conn.executemany("""UPDATE pick_log SET status=:status, actual_winner_id=:aw, actual_method=:am, actual_round=:ar,
                             winner_hit=:wh, method_hit=:mh, round_hit=:rh, scored_at=datetime('now') WHERE rowid=:id""",
                          updates)
+        conn.executemany("""UPDATE pick_log SET status=NULL, actual_winner_id=NULL, actual_method=NULL, actual_round=NULL,
+                            scored_at=NULL WHERE rowid=?""", [(x,) for x in reopen])
     return {"scored": scored, "cancelled": cancelled}
 
 

@@ -87,3 +87,68 @@ def test_log_fight_picks_keeps_default_and_stats_only_pick(tmp_db, monkeypatch):
     assert len(rows) == 1 and rows[0]["winner_id"] == "b" and rows[0]["p_win"] == 0.6      # the default pick
     stored = json.loads(rows[0]["payload"])
     assert stored["variant"] == "market" and stored["stats_only"]["pick"]["winner_id"] == "a"   # scorable later
+
+
+def test_espn_winner_before_method_and_unknown_fighter(tmp_db, monkeypatch):
+    """ESPN posts a fight's winner before its method: such a bout waits (it used to be closed as "cancelled" for
+    good, and an earlier wrongly closed one is re-scored). A fighter UFCStats has no page for yet is logged under a
+    "name:<slug>" id and scored by name."""
+    db.init_db()
+    yday = (date.today() - timedelta(days=1)).isoformat()
+    with db.session() as conn:
+        db.upsert_many(conn, "events", [{"event_id": "espn:9", "name": "UFC Fight Night", "date": yday,
+                                         "event_type": "fight_night", "status": "scheduled", "source": "espn",
+                                         "retrieved_at": "x"}], ["event_id"])
+
+    def row(pair, f1, n1, f2, n2, wid, wname, method, rnd, **kw):
+        return {"event_id": "espn:9", "pair": pair, "kind": "last", "event_name": "UFC Fight Night", "event_date": yday,
+                "fighter1_id": f1, "fighter2_id": f2, "fighter1_name": n1, "fighter2_name": n2, "is_main_event": 0,
+                "made_at": "x", "days_ahead": 1, "winner_id": wid, "winner_name": wname, "p_win": 0.6, "method": method,
+                "p_method": 0.3, "round": rnd, "payload": "{}", **kw}
+
+    with db.session() as conn:
+        db.upsert_many(conn, "fighters", [{"fighter_id": f, "name": n, "name_norm": f, "espn_id": e, "source": "t",
+                                           "retrieved_at": "x"} for f, n, e in (("st", "Navajo Stirling", "1"),
+                                                                                ("pr", "Jiri Prochazka", "2"),
+                                                                                ("yo", "Shoaib Yousaf", "3"))], ["fighter_id"])
+        db.upsert_many(conn, "pick_log", [
+            # closed by the old code: winner known, no method
+            row("pr|st", "st", "Navajo Stirling", "pr", "Jiri Prochazka", "st", "Navajo Stirling", "KO/TKO", 1,
+                status="no_contest_or_cancelled", actual_winner_id="st", scored_at="x"),
+            row("name:john-mitchell|yo", "name:john-mitchell", "John Mitchell", "yo", "Shoaib Yousaf",
+                "name:john-mitchell", "John Mitchell", "KO/TKO", 1)], ["event_id", "pair", "kind"])
+
+    card = {"bouts": [
+        {"status": "post", "fighter1_name": "Jiří Procházka", "fighter2_name": "Navajo Stirling", "winner_name": "Navajo Stirling",
+         "fighter1_ref": {"espn_id": "2"}, "fighter2_ref": {"espn_id": "1"}, "result": "win", "method": None, "round": 2},
+        {"status": "post", "fighter1_name": "Shoaib Yousaf", "fighter2_name": "John Mitchell", "winner_name": "John Mitchell",
+         "fighter1_ref": {"espn_id": "3"}, "fighter2_ref": {"espn_id": "77"}, "result": "win", "method": "KO/TKO", "round": 1}]}
+    from ufcpredictor.sources import espn
+    monkeypatch.setattr(espn, "event_card", lambda *a, **k: card)
+    assert L.score_fight_picks() == {"scored": 1, "cancelled": 0}     # Stirling waits for the method
+    r = {x["pair"]: x for x in db.query("SELECT * FROM pick_log")}
+    assert r["pr|st"]["status"] is None and r["pr|st"]["scored_at"] is None   # re-opened (pending), not "cancelled"
+    m = r["name:john-mitchell|yo"]
+    assert m["status"] == "scored" and m["winner_hit"] == 1 and m["method_hit"] == 1 and m["round_hit"] == 1
+    assert m["actual_winner_id"] == "name:john-mitchell"
+    card["bouts"][0]["method"] = "KO/TKO"
+    assert L.score_fight_picks() == {"scored": 1, "cancelled": 0}
+    s = db.query("SELECT * FROM pick_log WHERE pair='pr|st'")[0]
+    assert s["status"] == "scored" and s["winner_hit"] == 1 and s["method_hit"] == 1 and s["round_hit"] == 0
+
+
+def test_log_fight_picks_unknown_fighter_gets_name_key(tmp_db, monkeypatch):
+    from ufcpredictor import fight_picks as F
+
+    db.init_db()
+    future = (date.today() + timedelta(days=5)).isoformat()
+    pk = {"winner": "John Mitchell", "winner_id": None, "p_win": 0.52, "method": "KO/TKO", "p_method": 0.3, "round": {"round": 1}}
+    bout = {"is_main_event": False, "fighter1": {"fighter_id": None, "name": "John Mitchell"},
+            "fighter2": {"fighter_id": "yo", "name": "Shoaib Yousaf"}, "pick": pk}
+    monkeypatch.setattr(F, "upcoming_picks", lambda: [{"event": {"event_id": "espn:9", "name": "UFC Fight Night",
+                                                                 "date": future}, "bouts": [bout]}])
+    assert L.log_fight_picks() == {"bouts_logged": 1}
+    r = db.query("SELECT * FROM pick_log WHERE kind='last'")[0]
+    assert r["fighter1_id"] == "name:john-mitchell" and r["winner_id"] == "name:john-mitchell"
+    from ufcpredictor import seo
+    assert seo.fighter_path("name:john-mitchell") == "/fighters"
