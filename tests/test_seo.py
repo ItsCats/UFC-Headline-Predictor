@@ -205,3 +205,33 @@ def test_llms_txt(tmp_db, tmp_path):
     assert "UFC 340" not in t    # not-yet-scheduled events are left out
     import re
     assert not re.search(r"(?i)\b(odds|sportsbook|parlay|lock)\b", t)
+
+
+def test_round_history(tmp_db, tmp_path):
+    from ufcpredictor import db
+    with db.session() as conn:
+        for eid, d in (("p1", "2025-01-01"), ("p2", "2025-06-01"), ("p3", "2026-01-01"), ("late", "2100-01-01")):
+            conn.execute("INSERT INTO events(event_id, name, date, status) VALUES (?,?,?, 'completed')", (eid, eid, d))
+        for bid, eid, a, b, w, m, r in (("x1", "p1", "oli", "zz", "oli", "SUB", 1), ("x2", "p2", "oli", "zz", "oli", "SUB", 2),
+                                        ("x3", "p3", "yy", "oli", "yy", "KO/TKO", 3), ("x4", "p3", "lop", "zz", "lop", "DEC_U", 3),
+                                        ("x5", "late", "oli", "zz", "oli", "KO/TKO", 1)):
+            conn.execute("""INSERT INTO bouts(bout_id, event_id, bout_order, fighter1_id, fighter2_id, fighter1_name,
+                            fighter2_name, winner_id, result, method, round) VALUES (?,?,0,?,?,?,?,?,'win',?,?)""",
+                         (bid, eid, a, b, a, b, w, m, r))
+    out = _site(tmp_path)
+    seo.build(out, [])
+    fd = json.loads((out / "data" / "pages" / "fight" / "charles-oliveira-vs-diego-lopes-ufc-335.json").read_text())
+    rh = {r["name"]: r for r in fd["round_history"]}
+    oli, lop = rh["Charles Oliveira"], rh["Diego Lopes"]
+    assert oli["fights"] == 3 and oli["won"]["SUB"] == {"1": 1, "2": 1} and oli["lost"]["KO/TKO"] == {"3": 1}
+    assert oli["won"]["KO/TKO"] == {}          # the 2100 bout is after the event: not counted
+    assert oli["line"] == ("Charles Oliveira - UFC wins: 0 by KO/TKO; 2 by submission (round 1: 1, round 2: 1); "
+                           "0 by decision. Stopped: 1 by KO/TKO (round 3: 1) (in 3 UFC fights).")
+    assert lop["dec_won"] == 1 and "Stopped: never" in lop["line"]
+    page = (out / "fights" / "charles-oliveira-vs-diego-lopes-ufc-335.html").read_text()
+    assert "Finish history by round" in page and "2 by submission (round 1: 1, round 2: 1)" in page
+    es = (out / "es" / "peleas" / "charles-oliveira-vs-diego-lopes-ufc-335.html").read_text()
+    assert "Historial de finalizaciones por round" in es and "2 por sumisión (round 1: 1, round 2: 1)" in es
+    assert "Perdió antes del límite: 1 por nocaut (round 3: 1)" in es
+    pt = (out / "pt" / "lutas" / "charles-oliveira-vs-diego-lopes-ufc-335.html").read_text()
+    assert "Histórico de finalizações por round" in pt and "Perdeu antes do fim: nunca" in pt

@@ -592,9 +592,16 @@ export interface BonusSection {
 }
 /** One fight's BonusCast chances (seo.py bonus_bout). */
 export interface BonusBout { model: string; p_fotn: number; p_potn: number; line: string; reasons: string[] }
+/** One fighter's UFC finishes by round (seo.py round_history_rows); counts keyed by method then round ("1".."5"). */
+export interface RoundHistory {
+  name: string; fighter_id?: string | null; fights: number;
+  won: Record<string, Record<string, number>>; lost: Record<string, Record<string, number>>;
+  dec_won: number; dec_lost: number; line: string;
+}
 export interface FightPage {
   slug: string; title: string; h1: string; intro: string; faq: FaqItem[]; description: string;
   bonus?: BonusBout;
+  round_history?: RoundHistory[];
   event: { slug: string; name: string; short_name: string; date: string | null; location?: string | null; path: string };
   bout: BoutPick;
   /** /compare/<slug> stats comparison (seo_extra.py). */

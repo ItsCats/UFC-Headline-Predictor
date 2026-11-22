@@ -686,6 +686,41 @@ _BONUS_REASON: dict[str, list[tuple[str, Any]]] = {
 }
 
 
+def round_history_html(rows: list[dict] | None, lang: str) -> str:
+    """Fight page: each fighter's UFC finishes by round (seo.round_history_rows), in the page language."""
+    if not rows:
+        return ""
+    es = lang == "es"
+    meth = {"KO/TKO": "nocaut" if es else "nocaute", "SUB": "sumisión" if es else "finalização"}
+
+    def rounds(d: dict) -> str:
+        return ", ".join(f"{'round' if es else 'round'} {k}: {d[k]}" for k in sorted(d, key=int))
+
+    items = []
+    for r in rows:
+        won = [f"{sum(r['won'][m].values())} por {meth[m]}" + (f" ({rounds(r['won'][m])})" if r["won"][m] else "")
+               for m in ("KO/TKO", "SUB")]
+        won.append(f"{r['dec_won']} por {'decisión' if es else 'decisão'}")
+        lost = [f"{sum(r['lost'][m].values())} por {meth[m]} ({rounds(r['lost'][m])})" for m in ("KO/TKO", "SUB") if r["lost"][m]]
+        if es:
+            items.append(f"{r['name']} - victorias en UFC: {'; '.join(won)}. Perdió antes del límite: "
+                         f"{'; '.join(lost) if lost else 'nunca'} (en {r['fights']} peleas en UFC).")
+        else:
+            items.append(f"{r['name']} - vitórias no UFC: {'; '.join(won)}. Perdeu antes do fim: "
+                         f"{'; '.join(lost) if lost else 'nunca'} (em {r['fights']} lutas no UFC).")
+    if es:
+        h2, p = ("Historial de finalizaciones por round",
+                 "Cómo han terminado las peleas en UFC de cada peleador, por round. Es solo contexto: cerca de la mitad "
+                 "de las finalizaciones en UFC llegan en el primer round, y el pronóstico de round del modelo usa este "
+                 "historial junto con esa tasa general.")
+    else:
+        h2, p = ("Histórico de finalizações por round",
+                 "Como terminaram as lutas de cada lutador no UFC, por round. É só contexto: cerca de metade das lutas "
+                 "do UFC que terminam antes do tempo acabam no primeiro round, e o palpite de round do modelo usa esse "
+                 "histórico junto com essa taxa geral.")
+    return f"<h2>{e(h2)}</h2><p>{e(p)}</p><ul>" + "".join(f"<li>{e(x)}</li>" for x in items) + "</ul>"
+
+
 def bonus_reason(s: str | None, lang: str) -> str | None:
     """An English BonusCast reason line in the page language, or None when it matches no known template."""
     s = (s or "").strip()
@@ -844,6 +879,7 @@ def fight_page(fd: dict, ev: dict, f: dict, lang: str) -> LocalizedPage:
         body.append(f"<h2>{e(t['why_h2'])}</h2>" + (f"<p>{e(summary)}</p>" if summary else "") + f"<p>{e(why_p)}</p><ul>" + "".join(
             f"<li><strong>{e(factor_label(x, lang))}</strong> ({seo.factor_points(x['impact'], pk['p_win']):+d} pts): "
             f"{e(factor_detail(x.get('detail') or '', (a, c), lang))}</li>" for x in facs) + "</ul>")
+    body.append(round_history_html(fd.get("round_history"), lang))
     body.append(bonus_bout_html(ev.get("bonus"), b, lang))
     body.append(faq_html(faq, lang))
     body.append(cta(lang, alts["en"]))

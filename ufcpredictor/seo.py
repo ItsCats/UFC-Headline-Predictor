@@ -283,6 +283,80 @@ def bout_table(bouts: list[dict], slugs: dict[int, str]) -> str:
             f"<tbody>{''.join(rows)}</tbody></table>")
 
 
+# --------------------------------------------------------------------------- finish history by round
+def round_history(fighter_ids: list[str | None], before: str | None) -> dict[str, dict]:
+    """Each fighter's UFC finishes by round from the bouts before ``before`` (an ISO date; None = all):
+    {fighter_id: {"won": {"KO/TKO": {round: n}, "SUB": {...}}, "lost": {...}, "dec_won": n, "dec_lost": n, "fights": n}}.
+    Context for the fight page only - the round pick itself comes from the round model."""
+    ids = sorted({x for x in fighter_ids if x})
+    if not ids:
+        return {}
+    q = ",".join("?" * len(ids))
+    try:
+        rows = db.query(f"""SELECT b.fighter1_id, b.fighter2_id, b.winner_id, b.result, b.method, b.round
+                            FROM bouts b JOIN events e USING(event_id)
+                            WHERE (b.fighter1_id IN ({q}) OR b.fighter2_id IN ({q})) AND (? IS NULL OR e.date < ?)""",
+                        ids + ids + [before, before])
+    except Exception as exc:   # no database (tests of the page builder without one)
+        log.info("round history unavailable: %s", exc)
+        return {}
+    out = {fid: {"won": {"KO/TKO": {}, "SUB": {}}, "lost": {"KO/TKO": {}, "SUB": {}}, "dec_won": 0, "dec_lost": 0,
+                 "fights": 0} for fid in ids}
+    for r in rows:
+        for fid in (r["fighter1_id"], r["fighter2_id"]):
+            if fid not in out:
+                continue
+            h = out[fid]
+            h["fights"] += 1
+            if r["result"] != "win" or not r["winner_id"]:
+                continue
+            side = "won" if r["winner_id"] == fid else "lost"
+            m = r["method"] or ""
+            if m in ("KO/TKO", "SUB") and r["round"]:
+                d = h[side][m]
+                d[int(r["round"])] = d.get(int(r["round"]), 0) + 1
+            elif m.startswith("DEC"):
+                h["dec_" + side] += 1
+    return out
+
+
+def _rounds_text(d: dict[int, int], word: str = "round") -> str:
+    return ", ".join(f"{word} {k}: {d[k]}" for k in sorted(d))
+
+
+def round_history_rows(b: dict, hist: dict[str, dict]) -> list[dict]:
+    """Page data for the fight page: one entry per fighter with the counts (the React page and the localized pages
+    format these themselves) and an English line."""
+    rows = []
+    for f_ in (b["fighter1"], b["fighter2"]):
+        h = hist.get(f_.get("fighter_id") or "")
+        if not h or not h["fights"]:
+            continue
+        won, lost = h["won"], h["lost"]
+        parts = []
+        for m, lbl in (("KO/TKO", "KO/TKO"), ("SUB", "submission")):
+            n = sum(won[m].values())
+            parts.append(f"{n} by {lbl}" + (f" ({_rounds_text(won[m])})" if n else ""))
+        parts.append(f"{h['dec_won']} by decision")
+        lp = [f"{sum(lost[m].values())} by {lbl} ({_rounds_text(lost[m])})"
+              for m, lbl in (("KO/TKO", "KO/TKO"), ("SUB", "submission")) if lost[m]]
+        line = (f"{f_['name']} - UFC wins: " + "; ".join(parts) + ". Stopped: "
+                + ("; ".join(lp) if lp else "never") + f" (in {h['fights']} UFC fights).")
+        rows.append({"name": f_["name"], "fighter_id": f_.get("fighter_id"), "fights": h["fights"],
+                     "won": {m: {str(k): v for k, v in won[m].items()} for m in won},
+                     "lost": {m: {str(k): v for k, v in lost[m].items()} for m in lost},
+                     "dec_won": h["dec_won"], "dec_lost": h["dec_lost"], "line": line})
+    return rows
+
+
+def round_history_html(rows: list[dict]) -> str:
+    if not rows:
+        return ""
+    return ("<h2>Finish history by round</h2><p>How each fighter's UFC fights have ended, by round. Context only: "
+            "about half of all UFC finishes come in round 1, and the model's round pick uses this history along with "
+            "that base rate.</p><ul>" + "".join(f"<li>{e(r['line'])}</li>" for r in rows) + "</ul>")
+
+
 # --------------------------------------------------------------------------- bonus picks (BonusCast)
 def bonus_section(bp: dict | None) -> dict | None:
     """The event page's "Bonus picks" text from data/bonuses/<event>.json. The React page shows these strings
@@ -485,6 +559,7 @@ def _event_pages(ev: dict, events: list[dict], f: dict) -> tuple[list[Page], dic
     ev["page_data"] = page_data
     next_fight: dict[str, dict] = {}
     evinfo = {"slug": slug, "name": name, "date": ev["date"], "location": ev.get("location")}
+    hist = round_history([x.get("fighter_id") for b in bouts for x in (b["fighter1"], b["fighter2"])], ev.get("date"))
     for i, b in enumerate(bouts):
         fd = fight_page_data(b, evinfo, f)
         fs = fight_slugs[i]
@@ -506,6 +581,8 @@ def _event_pages(ev: dict, events: list[dict], f: dict) -> tuple[list[Page], dic
                         f"change in {e(pkk['winner'])}'s win chance from each factor.</p><ul>" + "".join(
                 f"<li><strong>{e(x['label'])}</strong> ({factor_points(x['impact'], pkk['p_win']):+d} pts): {e(x['detail'])}</li>"
                 for x in (why.get("factors_for") or []) + (why.get("factors_against") or [])) + "</ul>")
+        rh = round_history_rows(b, hist)
+        body.append(round_history_html(rh))
         bb = bonus_bout(ev.get("bonus"), a, c)
         body.append(bonus_bout_html(bb))
         body.append(faq_html(fd["faq"]))
@@ -522,7 +599,7 @@ def _event_pages(ev: dict, events: list[dict], f: dict) -> tuple[list[Page], dic
                           if ev.get("location") else {})})
         pages.append(Page(f"/fights/{fs}", fd["title"], fd["description"], wrap("".join(body)), jl))
         ev.setdefault("fight_data", []).append({**fd, "slug": fs, "event": {**evinfo, "short_name": sev, "path": path}, "bout": b,
-                                                **({"bonus": bb} if bb else {})})
+                                                **({"bonus": bb} if bb else {}), **({"round_history": rh} if rh else {})})
         for side, opp in ((a, c), (c, a)):
             if side.get("fighter_id"):
                 next_fight[side["fighter_id"]] = {"opponent": opp["name"], "opponent_id": opp.get("fighter_id"),

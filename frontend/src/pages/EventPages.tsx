@@ -8,7 +8,7 @@ import { useEffect, useMemo } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api/client";
 import { useApi } from "../api/hooks";
-import type { BonusBout, BonusSection, EventPage as EventPageData, FaqItem } from "../api/types";
+import type { BonusBout, BonusSection, RoundHistory, EventPage as EventPageData, FaqItem } from "../api/types";
 import { Card, PageHeader } from "../components/Common";
 import { ErrorPanel } from "../components/ErrorPanel";
 import { BoutRow, VariantToggle, pairKey } from "../components/FightPicks";
@@ -139,6 +139,38 @@ function BonusPicks({ b }: { b: BonusSection }) {
           <ul className="link-list small">{b.potn.map((x) => <li key={x.fight}>{x.line}</li>)}</ul>
         </div>
       </div>
+    </Card>
+  );
+}
+
+/** Each fighter's UFC finishes by round (context; the round pick comes from the round model). */
+function RoundHistoryCard({ rows, rounds }: { rows: RoundHistory[]; rounds: number }) {
+  const n = Math.max(rounds, ...rows.flatMap((r) =>
+    [...Object.values(r.won), ...Object.values(r.lost)].flatMap((d) => Object.keys(d).map(Number))));
+  const cols = Array.from({ length: n }, (_, i) => String(i + 1));
+  const lines: [string, (r: RoundHistory) => Record<string, number>][] = [
+    ["Won by KO/TKO", (r) => r.won["KO/TKO"] ?? {}], ["Won by submission", (r) => r.won["SUB"] ?? {}],
+    ["Stopped by KO/TKO", (r) => r.lost["KO/TKO"] ?? {}], ["Stopped by submission", (r) => r.lost["SUB"] ?? {}],
+  ];
+  return (
+    <Card title="Finish history by round"
+          sub="How each fighter's UFC fights have ended. About half of all UFC finishes come in round 1, so a fighter's few past finishes are context, not a forecast">
+      {rows.map((r) => (
+        <div key={r.name} className="table-wrap" style={{ marginBottom: 12 }}>
+          <table className="small">
+            <caption style={{ textAlign: "left", fontWeight: 600 }}>
+              {r.name} <span className="muted">({r.fights} UFC fights; decisions: {r.dec_won} won, {r.dec_lost} lost)</span>
+            </caption>
+            <thead><tr><th scope="col"></th>{cols.map((c) => <th scope="col" key={c}>R{c}</th>)}</tr></thead>
+            <tbody>
+              {lines.map(([label, get]) => (
+                <tr key={label}><th scope="row">{label}</th>
+                  {cols.map((c) => <td key={c}>{get(r)[c] ?? 0}</td>)}</tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ))}
     </Card>
   );
 }
@@ -294,6 +326,9 @@ export function FightPage() {
             <BoutRow b={b} defaultOpen />
           </div>
         </Card>
+        {p.round_history && p.round_history.length > 0 && (
+          <RoundHistoryCard rows={p.round_history} rounds={b.scheduled_rounds >= 5 ? 5 : 3} />
+        )}
         {p.bonus && <BonusChances b={p.bonus} />}
         <Faq items={p.faq} />
         <Card title="More">
