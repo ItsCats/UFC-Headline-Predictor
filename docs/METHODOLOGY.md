@@ -786,6 +786,15 @@ model):
   31% round 2, 16% round 3), and no fighter information moves round 2 above round 1 except in rare cases, mostly
   5-round fights. The round shown is the single most likely round, so it is round 1 for about 99% of finishes; the
   round model changes its probability (and the finish-by-round chart), not usually the label.
+* **"The round the winner usually finishes in"** (tested 2026-11-22 on the 2,958 KO/TKO and submission finishes
+  2015-2026, winner and method taken as known): picking the round in which the winner most often won by that method
+  before the fight (ties to the earlier round, round 1 without enough history) instead of round 1. Round accuracy
+  49.4% always round 1; 46.3% with the rule from one past finish (-3.1 points, 95% interval -4.5 to -1.7), 48.2% from
+  two, 48.6% from three, 49.4% from five; counting any finish method 49.1%, adding the loser's finish losses 48.3%.
+  Where the rule picks a later round it is right 28-35% of the time, against 37-44% for round 1 on the same fights:
+  a fighter's few past finishes are too small a sample to beat the base rate (about half of all finishes come in
+  round 1). Not adopted; the round model already uses each fighter's average finishing round and round-1 finish
+  rates as inputs.
 * **Short-notice replacements** (from the `withdrawals` table since 2019: 331 bouts, replacement won 33.5%): the
   feature improves those bouts (winner 65.6% to 68.3%, the replacement's average win probability 44.2% to 41.8%)
   but not the whole backtest (with 3 seeds averaged either: -0.0003, -0.0010 to +0.0004), so it is left out
