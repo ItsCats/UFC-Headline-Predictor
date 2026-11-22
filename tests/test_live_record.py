@@ -116,21 +116,28 @@ def test_espn_winner_before_method_and_unknown_fighter(tmp_db, monkeypatch):
             row("pr|st", "st", "Navajo Stirling", "pr", "Jiri Prochazka", "st", "Navajo Stirling", "KO/TKO", 1,
                 status="no_contest_or_cancelled", actual_winner_id="st", scored_at="x"),
             row("name:john-mitchell|yo", "name:john-mitchell", "John Mitchell", "yo", "Shoaib Yousaf",
-                "name:john-mitchell", "John Mitchell", "KO/TKO", 1)], ["event_id", "pair", "kind"])
+                "name:john-mitchell", "John Mitchell", "KO/TKO", 1),
+            # both fighters known to us, but ESPN's id of one is not linked: matched by name
+            row("lo|nu", "nu", "Diyar Nurgozhay", "lo", "Alik Lorenz", "nu", "Diyar Nurgozhay", "KO/TKO", 1)],
+            ["event_id", "pair", "kind"])
 
     card = {"bouts": [
         {"status": "post", "fighter1_name": "Jiří Procházka", "fighter2_name": "Navajo Stirling", "winner_name": "Navajo Stirling",
          "fighter1_ref": {"espn_id": "2"}, "fighter2_ref": {"espn_id": "1"}, "result": "win", "method": None, "round": 2},
         {"status": "post", "fighter1_name": "Shoaib Yousaf", "fighter2_name": "John Mitchell", "winner_name": "John Mitchell",
-         "fighter1_ref": {"espn_id": "3"}, "fighter2_ref": {"espn_id": "77"}, "result": "win", "method": "KO/TKO", "round": 1}]}
+         "fighter1_ref": {"espn_id": "3"}, "fighter2_ref": {"espn_id": "77"}, "result": "win", "method": "KO/TKO", "round": 1},
+        {"status": "post", "fighter1_name": "Diyar Nurgozhay", "fighter2_name": "Alik Lorenz", "winner_name": "Diyar Nurgozhay",
+         "fighter1_ref": {"espn_id": "88"}, "fighter2_ref": {"espn_id": "99"}, "result": "win", "method": "KO/TKO", "round": 2}]}
     from ufcpredictor.sources import espn
     monkeypatch.setattr(espn, "event_card", lambda *a, **k: card)
-    assert L.score_fight_picks() == {"scored": 1, "cancelled": 0}     # Stirling waits for the method
+    assert L.score_fight_picks() == {"scored": 2, "cancelled": 0}     # Stirling waits for the method
     r = {x["pair"]: x for x in db.query("SELECT * FROM pick_log")}
     assert r["pr|st"]["status"] is None and r["pr|st"]["scored_at"] is None   # re-opened (pending), not "cancelled"
     m = r["name:john-mitchell|yo"]
     assert m["status"] == "scored" and m["winner_hit"] == 1 and m["method_hit"] == 1 and m["round_hit"] == 1
     assert m["actual_winner_id"] == "name:john-mitchell"
+    n = r["lo|nu"]
+    assert n["status"] == "scored" and n["actual_winner_id"] == "nu" and n["method_hit"] == 1 and n["round_hit"] == 0
     card["bouts"][0]["method"] = "KO/TKO"
     assert L.score_fight_picks() == {"scored": 1, "cancelled": 0}
     s = db.query("SELECT * FROM pick_log WHERE pair='pr|st'")[0]

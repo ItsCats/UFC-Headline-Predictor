@@ -41,22 +41,26 @@ def _fid(f: dict) -> str | None:
     return f.get("fighter_id") or _name_key(f.get("name"))
 
 
-def _same(fid: str | None, row_id: str | None, row_name: str | None) -> bool:
-    """Does a logged fighter id (real or "name:<slug>") refer to the fighter with this id / name in a result?"""
+def _same(fid: str | None, name: str | None, row_id: str | None, row_name: str | None) -> bool:
+    """Does a logged fighter (id - real or "name:<slug>" - and name) match this fighter of a result? By id when the
+    result has one, else by name (ESPN fighters not yet linked to ours)."""
     if not fid:
         return False
     if fid.startswith("name:"):
         return _name_key(row_name) == fid
-    return fid == row_id
+    if row_id:
+        return fid == row_id
+    return bool(name) and _name_key(row_name) == _name_key(name)
 
 
 def _match(r: dict, f1_id, f1_name, f2_id, f2_name, winner_id, winner_name) -> tuple[bool, str | None]:
     """(is this result the logged bout r?, the winner as r's own id or None). Ids first, names for "name:" ids."""
     a, b = r["fighter1_id"], r["fighter2_id"]
     sides = None
-    if _same(a, f1_id, f1_name) and _same(b, f2_id, f2_name):
+    na, nb = r.get("fighter1_name"), r.get("fighter2_name")
+    if _same(a, na, f1_id, f1_name) and _same(b, nb, f2_id, f2_name):
         sides = {1: a, 2: b}
-    elif _same(a, f2_id, f2_name) and _same(b, f1_id, f1_name):
+    elif _same(a, na, f2_id, f2_name) and _same(b, nb, f1_id, f1_name):
         sides = {1: b, 2: a}
     if not sides:
         return False, None
