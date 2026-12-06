@@ -272,10 +272,6 @@ export function Dashboard() {
 
       <ResultsBanner />
 
-      <div style={{ marginBottom: 20 }}>
-        <AccuracyCard />
-      </div>
-
       {st.error && <ErrorPanel error={st.error} onRetry={st.reload} title="Could not load the dashboard" />}
 
       {!d && !st.error && (
@@ -341,6 +337,9 @@ export function Dashboard() {
               </Card>
             </div>
           </div>
+
+          {/* the headliner model's hit rates, next to Model status (below the upcoming events) */}
+          <AccuracyCard />
 
           <Card title={<span className="row"><IconBelt size={16} /> Current champions</span>} sub="From the latest rankings snapshot">
             <Champions champions={d.champions} />
