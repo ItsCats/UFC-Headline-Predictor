@@ -235,3 +235,24 @@ def test_round_history(tmp_db, tmp_path):
     assert "Perdió antes del límite: 1 por nocaut (round 3: 1)" in es
     pt = (out / "pt" / "lutas" / "charles-oliveira-vs-diego-lopes-ufc-335.html").read_text()
     assert "Histórico de finalizações por round" in pt and "Perdeu antes do fim: nunca" in pt
+
+
+def test_variant_picks_stats_only_vs_odds():
+    import json as _json
+    from ufcpredictor.seo import variant_picks
+
+    base = {"winner_id": "a", "winner_name": "A", "p_win": 0.6, "method": "KO/TKO", "status": "scored",
+            "actual_winner_id": "b", "actual_method": "Decision"}
+    # with-odds pick (A) wrong, stats-only pick (B by decision) right with the method
+    so = {"pick": {"winner_id": "b", "winner": "B", "p_win": 0.55, "method": "Decision"}}
+    pk, used = variant_picks({**base, "payload": _json.dumps({"variant": "market", "stats_only": so})}, {"a": "A", "b": "B"})
+    assert used is True and pk["pick"] == "B" and pk["outcome"] == "correct" and pk["method_hit"] is True
+    # no betting line: the published pick is the stats-only one
+    _, used = variant_picks({**base, "payload": _json.dumps({"variant": "stats", "stats_only": so})}, {})
+    assert used is False
+    # before the odds version existed: the logged pick is the stats-only pick
+    pk, used = variant_picks({**base, "payload": _json.dumps({"pick": {}})}, {"a": "A"})
+    assert used is None and pk["pick"] == "A" and pk["outcome"] == "wrong" and pk["method_hit"] is False
+    # not scored yet
+    pk, _ = variant_picks({**base, "status": None, "payload": None}, {})
+    assert pk["outcome"] is None and pk["method_hit"] is None

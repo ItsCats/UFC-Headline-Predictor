@@ -547,10 +547,18 @@ export interface EventPageResult {
   actual_winner: string | null; actual_method: string | null; actual_round: number | null; outcome: string;
   method_hit: boolean | null; fighter1_id: string; fighter2_id: string;
   winner_id?: string | null; loser?: string | null; result_text?: string | null; weight_class?: string | null; title?: boolean;
+  /** the stats-only version's pick; used_odds: whether the published pick used the betting odds (null: before the odds version existed) */
+  stats_only?: VariantResult; used_odds?: boolean | null;
+}
+export interface VariantResult { pick: string; p_win: number; method: string; outcome: string | null; method_hit: boolean | null }
+export interface ResultsSummary { scored: number; winner_hits: number; method_hits: number }
+export interface ResultsHubFight {
+  fight: string; main: boolean; actual_winner: string | null; actual_method: string | null; outcome: string; pick: string;
+  method: string; method_hit: boolean | null; used_odds?: boolean | null; stats_only?: VariantResult | null;
 }
 export interface ResultsHubEvent {
   slug: string; path: string; name: string; date: string; location: string | null; headline: string | null;
-  summary: { scored: number; winner_hits: number; method_hits: number };
+  summary: ResultsSummary; summary_stats_only?: ResultsSummary | null; odds_version?: boolean; fights?: ResultsHubFight[];
 }
 export interface PickChange { fight: string; first_pick: string; first_p: number; first_at: string; last_pick: string; last_p: number; last_at: string }
 export interface PicksLock { locked_at: string; sha256: string; n: number }
@@ -574,6 +582,7 @@ export interface EventPage {
   date: string | null; location?: string | null; event_id?: string; title: string; h1: string; intro: string; faq: FaqItem[];
   fights?: EventPageFight[]; others?: { slug: string; name: string; date: string | null }[];
   results?: EventPageResult[]; summary?: { scored: number; winner_hits: number; method_hits: number };
+  summary_stats_only?: ResultsSummary | null; odds_version?: boolean;
   headline?: string | null; upsets?: { text: string; fight: string }[]; next?: { name: string; path: string }[];
   pick_changes?: PickChange[]; lock?: PicksLock | null; facts?: string[];
   start?: { first_bout_utc: string | null; main_card_utc: string | null; main_event_utc: string | null } | null;

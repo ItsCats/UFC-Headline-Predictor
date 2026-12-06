@@ -662,6 +662,31 @@ def next_fight_link(fid: str | None, data: Path) -> str | None:
     return None
 
 
+def variant_picks(r: dict, names: dict) -> tuple[dict, bool | None]:
+    """The stats-only pick behind a logged pick and whether the published pick used the betting odds.
+
+    Since KnockoutCast 3.0 (Nov 17, 2026) every logged bout holds the stats-only prediction under ``stats_only`` and
+    ``variant`` says which one was published ("market" = with betting odds, "stats" = no line, so stats only). Older
+    picks came from the stats-only model alone: the odds version did not exist yet (None). Only who was picked, the
+    model's chance and the method - no odds."""
+    try:
+        p = json.loads(r.get("payload") or "{}")
+    except (TypeError, ValueError):
+        p = {}
+    variant = p.get("variant")
+    so = ((p.get("stats_only") or {}).get("pick") or {}) if variant else {}
+    wid = so.get("winner_id") or r["winner_id"]
+    pick = {"pick": names.get(wid) or so.get("winner") or r["winner_name"], "winner_id": wid,
+            "p_win": so.get("p_win", r["p_win"]), "method": so.get("method") or r["method"]}
+    if r["status"] == "scored":
+        hit = wid == r["actual_winner_id"]
+        pick["outcome"] = "correct" if hit else "wrong"
+        pick["method_hit"] = bool(hit and pick["method"] == r["actual_method"])
+    else:
+        pick["outcome"], pick["method_hit"] = None, None
+    return pick, (variant == "market") if variant else None
+
+
 def past_event_pages(data: Path, f: dict, upcoming_slugs: set[str]) -> tuple[list[Page], list[dict]]:
     """Results recaps for events that have happened: every winner (method, round, time), the main-event result up
     front, the model's picks against the results (from the pick log), upsets and who the winners may fight next."""
@@ -695,6 +720,8 @@ def past_event_pages(data: Path, f: dict, upcoming_slugs: set[str]) -> tuple[lis
             record = ("Results are scored automatically once they are published - below are the model's final picks "
                       "made before fight night.")
         res_rows, table = [], []
+        so_scored = so_hits = so_mhits = 0
+        odds_era = False
         id_names = {x["fighter_id"]: x["name"] for x in db.query(
             "SELECT fighter_id, name FROM fighters WHERE fighter_id IN (%s)" % ",".join("?" * (2 * len(rs))),
             tuple(v for r in rs for v in (r["fighter1_id"], r["fighter2_id"])))}
@@ -728,12 +755,22 @@ def past_event_pages(data: Path, f: dict, upcoming_slugs: set[str]) -> tuple[lis
                     "weight_class": bt["weight_class"] if bt else None, "title": bool(bt["is_title_bout"]) if bt else False,
                     "order": bt["bout_order"] if bt else (0 if r["is_main_event"] else 99),
                     "location": bt["location_raw"] if bt else None}
+            so, used_odds = variant_picks(r, {**names, r["winner_id"]: r["winner_name"]})
+            odds_era = odds_era or used_odds is not None
+            item["stats_only"] = {k: so[k] for k in ("pick", "p_win", "method", "outcome", "method_hit")}
+            item["used_odds"] = used_odds
+            if so["outcome"]:
+                so_scored += 1
+                so_hits += so["outcome"] == "correct"
+                so_mhits += bool(so["method_hit"])
             res_rows.append(item)
             shown = actual or ("Draw" if item["actual_method"] else "-")
             table.append(f"<tr><td>{e(item['fight'])}{' (main event)' if item['main'] else ''}</td><td>{e(item['pick'])} "
                          f"({pct(item['p_win'])}, {e(item['method'])})</td><td>{e(shown)}"
                          f"{' - ' + e(METHOD_NAMES.get(item['actual_method'] or '', item['actual_method'])) if item['actual_method'] else ''}"
-                         f"</td><td>{e(outcome)}</td></tr>")
+                         f"</td><td>{e(outcome)}</td><td>{e(item['stats_only']['pick'])} "
+                         f"({pct(item['stats_only']['p_win'])}, {e(item['stats_only']['method'])})"
+                         f"{' - ' + e(item['stats_only']['outcome']) if item['stats_only']['outcome'] else ''}</td></tr>")
         order = sorted(range(len(res_rows)), key=lambda i: (res_rows[i]["order"], not res_rows[i]["main"]))
         res_rows = [res_rows[i] for i in order]
         table = [table[i] for i in order]
@@ -770,7 +807,10 @@ def past_event_pages(data: Path, f: dict, upcoming_slugs: set[str]) -> tuple[lis
                    + "".join(f'<li><a href="{n["path"]}">Who will {e(n["name"])} fight next?</a></li>' for n in nexts)
                    + "</ul>" if nexts else "")
                 + f"<h2>{e(sev)} predictions vs results</h2><table><thead><tr><th>Fight</th><th>Model pick</th><th>Result</th>"
-                f"<th>Pick</th></tr></thead><tbody>{''.join(table)}</tbody></table>"
+                f"<th>Pick</th><th>Stats-only pick</th></tr></thead><tbody>{''.join(table)}</tbody></table>"
+                + (f"<p>Stats only: {so_hits} of {so_scored} winners and {so_mhits} winner-and-method calls. The published "
+                   "pick uses the betting odds when a fight has a line; the stats-only version uses fight statistics alone.</p>"
+                   if odds_era and so_scored else "")
                 + ("<h2>By the numbers</h2><ul>" + "".join(f"<li>{e(x)}</li>" for x in extras.get("facts") or []) + "</ul>"
                    if extras.get("facts") else "")
                 + changes_html(extras.get("pick_changes") or [])
@@ -789,7 +829,11 @@ def past_event_pages(data: Path, f: dict, upcoming_slugs: set[str]) -> tuple[lis
         out.append({"slug": slug, "path": path, "status": "past", "name": name, "short_name": sev, "date": d,
                     "title": title, "h1": h1, "intro": intro, "faq": faq, "results": res_rows, "location": loc,
                     "headline": headline, "upsets": upset_items, "next": nexts,
-                    "summary": {"scored": len(scored), "winner_hits": hits, "method_hits": mhits}, **extras})
+                    "summary": {"scored": len(scored), "winner_hits": hits, "method_hits": mhits},
+                    # stats only vs with betting odds (the published pick); before the odds version existed the published
+                    # pick was the stats-only one (odds_version False)
+                    "summary_stats_only": {"scored": so_scored, "winner_hits": so_hits, "method_hits": so_mhits},
+                    "odds_version": odds_era, **extras})
     return pages, out
 
 
@@ -983,13 +1027,22 @@ def results_hub(past: list[dict], data: Path) -> Page | None:
     if not past:
         return None
     items = [{"slug": p["slug"], "path": p["path"], "name": p["name"], "date": p["date"], "location": p.get("location"),
-              "headline": p.get("headline"), "summary": p["summary"]} for p in past]
+              "headline": p.get("headline"), "summary": p["summary"],
+              "summary_stats_only": p.get("summary_stats_only"), "odds_version": p.get("odds_version", False),
+              # every fight's pick and result, for the right / wrong grid on /ufc-results
+              "fights": [{"fight": r["fight"], "main": r["main"], "actual_winner": r["actual_winner"],
+                          "actual_method": r["actual_method"], "outcome": r["outcome"], "pick": r["pick"],
+                          "method": r["method"], "method_hit": r["method_hit"], "used_odds": r.get("used_odds"),
+                          "stats_only": r.get("stats_only")} for r in p.get("results") or []]} for p in past]
     _write(data / "pages" / "results.json", {"events": items})
     yrs = sorted({p["date"][:4] for p in past})
     yr = yrs[-1] if yrs else ""
     lis = "".join(f'<li><a href="{p["path"]}">{e(p["name"])} results</a> - {e(nice_date(p["date"], False))}. '
                   f'{e(p.get("headline") or "")}'
-                  + (f' Model: {p["summary"]["winner_hits"]} of {p["summary"]["scored"]} winners.' if p["summary"]["scored"] else "")
+                  + (f' Model: {p["summary"]["winner_hits"]} of {p["summary"]["scored"]} winners'
+                     + (f' (stats only: {p["summary_stats_only"]["winner_hits"]} of {p["summary_stats_only"]["scored"]})'
+                        if p.get("odds_version") and (p.get("summary_stats_only") or {}).get("scored") else "") + "."
+                     if p["summary"]["scored"] else "")
                   + "</li>" for p in past[:40])
     intro = (f"The latest UFC results: every winner, method and round from each event, with how the model's pre-fight "
              f"picks did. Newest first. Upcoming cards are on the UFC schedule.")

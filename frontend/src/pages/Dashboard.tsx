@@ -228,6 +228,30 @@ function Freshness({ rows }: { rows: DashboardResponse["freshness"] }) {
   );
 }
 
+/** For the three days after a fight night: a banner linking to how the picks did on that card. */
+export function ResultsBanner() {
+  const st = useApi((s) => api.results(s), []);
+  const e = st.data?.events?.[0];
+  if (!e || !e.summary.scored) return null;
+  const [y, m, d] = e.date.split("-").map(Number);
+  const now = new Date();
+  const days = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - new Date(y, m - 1, d).getTime()) / 86400000);
+  if (days < 0 || days > 3) return null;
+  const so = e.odds_version ? e.summary_stats_only : null;
+  const name = e.name.replace(/^UFC Fight Night: /, "UFC Fight Night ");
+  return (
+    <Link to={e.path} className="results-banner">
+      <span className="results-banner-label">Results are in</span>
+      <span className="results-banner-text">
+        <strong>{name}</strong>: the model picked <strong>{e.summary.winner_hits} of {e.summary.scored}</strong> winners
+        {so && so.scored ? <> (stats only: <strong>{so.winner_hits} of {so.scored}</strong>)</> : null}.
+        {e.headline ? <span className="results-banner-sub"> {e.headline}</span> : null}
+      </span>
+      <span className="results-banner-cta">See every fight →</span>
+    </Link>
+  );
+}
+
 export function Dashboard() {
   const st = useApi((s) => api.dashboard(s), []);
   const d = st.data;
@@ -245,6 +269,8 @@ export function Dashboard() {
         Upcoming UFC events with the model's picks for every fight, the most likely headliners for cards not yet announced, current
         champions and the health of the data behind them. Just predictions - often wrong, never betting advice.
       </PageHeader>
+
+      <ResultsBanner />
 
       <div style={{ marginBottom: 20 }}>
         <AccuracyCard />

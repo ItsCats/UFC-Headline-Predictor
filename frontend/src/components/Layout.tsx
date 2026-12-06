@@ -9,12 +9,13 @@ import { api, getManifest, isStaticMode } from "../api/client";
 import { useApi } from "../api/hooks";
 import { dateTime, relative } from "../lib/format";
 import { useTheme } from "../lib/theme";
-import { IconCalendar, IconNext, IconRank, IconChart, IconCrown, IconDashboard, IconDatabase, IconGauge, IconMenu, IconMoon, IconSun, IconSwords, IconTarget, IconUsers } from "./Icons";
+import { IconCalendar, IconCheck, IconNext, IconRank, IconChart, IconCrown, IconDashboard, IconDatabase, IconGauge, IconMenu, IconMoon, IconSun, IconSwords, IconTarget, IconUsers } from "./Icons";
 
 const NAV = [
   { to: "/", label: "Dashboard", icon: IconDashboard, end: true },
   { to: "/predictions", label: "UFC Predictions", icon: IconTarget },
   { to: "/ufc-schedule", label: "Schedule", icon: IconCalendar },
+  { to: "/ufc-results", label: "Results", icon: IconCheck },
   { to: "/next-fight", label: "Next Fights", icon: IconNext },
   { to: "/simulator", label: "Fight Simulator", icon: IconSwords },
   { to: "/champions", label: "Future Champions", icon: IconCrown },

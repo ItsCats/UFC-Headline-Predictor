@@ -18,6 +18,7 @@ import { setPageMeta } from "../lib/pageMeta";
 import { Countdown } from "../components/Countdown";
 import { AddEventToCalendar } from "../components/AddToCalendar";
 import { ModelName } from "../components/ModelName";
+import { PickMark, summaryText } from "../components/ResultMarks";
 import { DreamFightList } from "../components/DreamFightList";
 import { PickGame } from "../components/PickGame";
 import { NotFound } from "./NotFound";
@@ -96,29 +97,60 @@ function Recap({ p }: { p: EventPageData }) {
 
 function Results({ p }: { p: EventPageData }) {
   const rows = p.results ?? [];
+  const both = !!p.odds_version;
+  const res = (r: (typeof rows)[number]) =>
+    `${r.actual_winner ?? (r.actual_method ? "Draw" : "—")}${r.actual_method ? ` - ${METHOD_NAMES[r.actual_method] ?? r.actual_method}` : ""}`;
   return (
-    <Card title={`${p.short_name} predictions vs results`} sub="The last pick made before fight night for every bout" flush>
+    <Card title={`${p.short_name} predictions vs results`}
+      sub={both ? "The last picks before fight night: with betting odds (the published pick) and stats only" : "The last pick made before fight night for every bout"} flush>
+      {both && p.summary && (
+        <div className="variant-summary">
+          <div><span className="muted small">With betting odds</span><strong>{summaryText(p.summary)}</strong></div>
+          <div><span className="muted small">Stats only</span><strong>{summaryText(p.summary_stats_only)}</strong></div>
+        </div>
+      )}
       <div className="table-scroll">
         <table className="table">
           <thead>
-            <tr><th>Fight</th><th>Model pick</th><th>Result</th><th>Pick was</th></tr>
+            {both
+              ? <tr><th>Fight</th><th>Result</th><th>With betting odds</th><th>Stats only</th></tr>
+              : <tr><th>Fight</th><th>Model pick</th><th>Result</th><th>Pick was</th></tr>}
           </thead>
           <tbody>
-            {rows.map((r) => (
+            {rows.map((r) => both ? (
+              <tr key={r.fight}>
+                <td>{r.fight}{r.main && <span className="muted tiny"> · main event</span>}</td>
+                <td className="small">{res(r)}</td>
+                <td>
+                  <div>{r.pick} <span className="muted small">({pct(r.p_win, 0)}, {r.method})</span></div>
+                  {r.outcome === "correct" || r.outcome === "wrong" ? <PickMark outcome={r.outcome} methodHit={r.method_hit} /> : <span className="badge badge-outline">{r.outcome}</span>}
+                  {r.used_odds === false && <div className="tiny muted">no betting line - same as stats only</div>}
+                </td>
+                <td>
+                  {r.stats_only ? (
+                    <>
+                      <div>{r.stats_only.pick} <span className="muted small">({pct(r.stats_only.p_win, 0)}, {r.stats_only.method})</span></div>
+                      {r.stats_only.outcome ? <PickMark outcome={r.stats_only.outcome} methodHit={r.stats_only.method_hit} /> : <span className="badge badge-outline">{r.outcome}</span>}
+                    </>
+                  ) : "—"}
+                </td>
+              </tr>
+            ) : (
               <tr key={r.fight}>
                 <td>{r.fight}{r.main && <span className="muted tiny"> · main event</span>}</td>
                 <td>{r.pick} <span className="muted small">({pct(r.p_win, 0)}, {r.method})</span></td>
-                <td>{r.actual_winner ?? (r.actual_method ? "Draw" : "—")}{r.actual_method ? ` - ${METHOD_NAMES[r.actual_method] ?? r.actual_method}` : ""}</td>
+                <td>{res(r)}</td>
                 <td>
-                  <span className={`badge ${r.outcome === "correct" ? "badge-good" : r.outcome === "wrong" ? "badge-critical" : "badge-outline"}`}>
-                    {r.outcome}{r.outcome === "correct" && r.method_hit ? " + method" : ""}
-                  </span>
+                  {r.outcome === "correct" || r.outcome === "wrong" ? <PickMark outcome={r.outcome} methodHit={r.method_hit} /> : <span className="badge badge-outline">{r.outcome}</span>}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      {!both && rows.some((r) => r.used_odds === null) && (
+        <p className="tiny muted" style={{ margin: "8px 16px 12px" }}>These picks came from the stats-only model: the version with betting odds started on Nov 17, 2026.</p>
+      )}
     </Card>
   );
 }

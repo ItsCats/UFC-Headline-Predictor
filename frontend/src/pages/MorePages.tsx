@@ -14,6 +14,8 @@ import { SkeletonCard } from "../components/States";
 import { date, pct } from "../lib/format";
 import { setPageMeta } from "../lib/pageMeta";
 import { NotFound } from "./NotFound";
+import { METHOD_SHORT, PickMark, summaryText } from "../components/ResultMarks";
+import type { ResultsHubEvent } from "../api/types";
 
 const localTime = (s: string | null | undefined) =>
   s ? new Date(s).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit", timeZoneName: "short" }) : "TBA";
@@ -64,33 +66,106 @@ export function ResultsHub() {
   const evs = st.data?.events ?? [];
   const yr = evs[0]?.date.slice(0, 4) ?? "";
   useEffect(() => {
-    if (yr) setPageMeta(`UFC Results ${yr}: Latest Event Results & Winners | MMA Predictor`,
-      `UFC results ${yr}: winners, methods and rounds from every recent UFC event, plus how the predictions did.`);
+    if (yr) setPageMeta(`UFC Results ${yr}: Latest Event Results & How the Picks Did | MMA Predictor`,
+      `UFC results ${yr}: every fight night the model has picked, with which picks were right and wrong - stats only and with betting odds.`);
   }, [yr]);
+  // totals over the events that have both versions (the betting-odds version started on Nov 17, 2026)
+  const tot = (key: "summary" | "summary_stats_only", all = false) => evs
+    .filter((e) => all || e.odds_version)
+    .reduce((a, e) => {
+      const s = e[key];
+      return s ? { scored: a.scored + s.scored, winner_hits: a.winner_hits + s.winner_hits, method_hits: a.method_hits + s.method_hits } : a;
+    }, { scored: 0, winner_hits: 0, method_hits: 0 });
+  const nBoth = evs.filter((e) => e.odds_version && e.summary.scored).length;
   return (
     <>
-      <PageHeader title={`UFC results ${yr}`}>The latest UFC results: every winner, method and round from each event, with how the model's pre-fight picks did. Newest first.</PageHeader>
+      <PageHeader title={`UFC results ${yr}`}>
+        Every fight night the model has picked so far, newest first: who won, and which picks were right or wrong - for the
+        stats-only version and the version with betting odds. Just predictions, never betting advice.
+      </PageHeader>
       {st.error ? <ErrorPanel error={st.error} onRetry={st.reload} /> : !st.data ? <SkeletonCard height={400} /> : (
-        <Card flush>
+        <>
+          {nBoth > 0 && (
+            <Card title="Stats only vs with betting odds" sub={`All ${nBoth} event${nBoth === 1 ? "" : "s"} with both versions`}>
+              <div className="variant-summary">
+                <div><span className="muted small">With betting odds (published pick)</span><strong>{summaryText(tot("summary"))}</strong></div>
+                <div><span className="muted small">Stats only</span><strong>{summaryText(tot("summary_stats_only"))}</strong></div>
+              </div>
+              <p className="tiny muted" style={{ marginBottom: 0 }}>
+                The published pick uses the betting odds when a fight has a line; the stats-only version uses fight statistics alone. A few cards
+                is a small sample - one card can swing either way by two or three fights. Draws, no contests and cancelled bouts are left out.
+              </p>
+            </Card>
+          )}
+          <div className="stack" style={{ marginTop: 16 }}>
+            {evs.map((e, i) => <ResultsEvent key={e.slug} e={e} open={i === 0} />)}
+          </div>
+        </>
+      )}
+      <p className="small" style={{ marginTop: 16 }}><Link to="/ufc-schedule">UFC schedule</Link> · <Link to="/predictions">Upcoming UFC predictions</Link> · <Link to="/model">Model accuracy</Link></p>
+    </>
+  );
+}
+
+function ResultsEvent({ e, open }: { e: ResultsHubEvent; open: boolean }) {
+  const fights = (e.fights ?? []).filter((f) => f.outcome === "correct" || f.outcome === "wrong");
+  const both = !!e.odds_version;
+  return (
+    <Card flush>
+      <div className="results-event-head">
+        <div>
+          <Link to={e.path} className="strong">{e.name}</Link>
+          <div className="tiny muted">{date(e.date)}{e.location ? ` · ${e.location}` : ""}</div>
+          {e.headline && <div className="small" style={{ marginTop: 4 }}>{e.headline.replace(/^In the main event, /, "")}</div>}
+        </div>
+        <div className="variant-summary compact">
+          {both ? (
+            <>
+              <div><span className="muted tiny">With betting odds</span><strong className="small">{summaryText(e.summary)}</strong></div>
+              <div><span className="muted tiny">Stats only</span><strong className="small">{summaryText(e.summary_stats_only)}</strong></div>
+            </>
+          ) : (
+            <div><span className="muted tiny">Stats only (odds version not out yet)</span><strong className="small">{summaryText(e.summary)}</strong></div>
+          )}
+        </div>
+      </div>
+      {fights.length > 0 && (
+        <details open={open} className="results-details">
+          <summary className="small">Fight by fight: what it got right and wrong</summary>
           <div className="table-scroll">
             <table className="table">
-              <thead><tr><th>Date</th><th>Event</th><th>Main event result</th><th>Model</th></tr></thead>
+              <thead>
+                <tr><th>Fight &amp; winner</th>{both ? <><th>With betting odds</th><th>Stats only</th></> : <th>Stats-only pick</th>}</tr>
+              </thead>
               <tbody>
-                {evs.map((e) => (
-                  <tr key={e.slug}>
-                    <td className="tabular">{date(e.date)}</td>
-                    <td><Link to={e.path} className="strong">{e.name}</Link>{e.location && <div className="tiny muted">{e.location}</div>}</td>
-                    <td className="small">{e.headline?.replace(/^In the main event, /, "") ?? <span className="muted">Results pending</span>}</td>
-                    <td className="small tabular">{e.summary.scored ? `${e.summary.winner_hits}/${e.summary.scored} winners` : "—"}</td>
+                {fights.map((f) => (
+                  <tr key={f.fight}>
+                    <td className="small">
+                      <div>{f.fight}{f.main && <span className="muted tiny"> · main event</span>}</div>
+                      <div className="tiny muted">Won: <strong>{f.actual_winner ?? "—"}</strong>{f.actual_method ? ` · ${METHOD_SHORT[f.actual_method] ?? f.actual_method}` : ""}</div>
+                    </td>
+                    <td className="small">
+                      <div>{f.pick} <span className="muted tiny">({f.method})</span></div>
+                      <PickMark outcome={f.outcome} methodHit={f.method_hit} />
+                    </td>
+                    {both && (
+                      <td className="small">
+                        {f.stats_only ? (
+                          <>
+                            <div>{f.stats_only.pick} <span className="muted tiny">({f.stats_only.method})</span></div>
+                            <PickMark outcome={f.stats_only.outcome} methodHit={f.stats_only.method_hit} />
+                          </>
+                        ) : "—"}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </Card>
+        </details>
       )}
-      <p className="small" style={{ marginTop: 16 }}><Link to="/ufc-schedule">UFC schedule</Link> · <Link to="/predictions">Upcoming UFC predictions</Link></p>
-    </>
+    </Card>
   );
 }
 
