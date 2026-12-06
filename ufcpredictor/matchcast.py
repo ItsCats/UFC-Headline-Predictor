@@ -1610,6 +1610,24 @@ def track(train_if_missing: bool = False) -> dict[str, Any]:
 
 
 # =============================================================================================== export payloads
+def popularity(months: int = 12) -> dict[str, int]:
+    """English Wikipedia page views per fighter over the last ``months`` stored months (only orders the
+    "who will they fight next" list - not a model input). Empty when the tables are missing."""
+    try:
+        last = db.query("SELECT MAX(month) AS m FROM pageviews")[0]["m"]
+        if not last:
+            return {}
+        y, m = map(int, last.split("-"))
+        k = y * 12 + (m - 1) - (months - 1)
+        since = f"{k // 12:04d}-{k % 12 + 1:02d}"
+        rows = db.query("""SELECT w.fighter_id AS f, SUM(p.views) AS v FROM wiki_titles w
+                           JOIN pageviews p ON p.wiki_title = w.wiki_title WHERE p.month >= ? GROUP BY w.fighter_id""", (since,))
+        return {r["f"]: int(r["v"] or 0) for r in rows}
+    except Exception as exc:  # noqa: BLE001 - the list still works in division order
+        log.warning("MatchCast popularity order unavailable: %s", exc)
+        return {}
+
+
 def export_payloads(live: dict[str, Any]) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """(index.json, {fighter_id: <fighter>.json}) of the static-export contract (docs/CONTRACTS.md)."""
     ev = live.get("evaluation") or {}
@@ -1629,6 +1647,9 @@ def export_payloads(live: dict[str, Any]) -> tuple[dict[str, Any], dict[str, dic
                                                       "summary", "factors_for", "factors_against")}
                                    for c in rec["candidates"][:TOP_N]],
                     "p_other": rec["p_other"], "evaluation": evaluation, "disclaimer": DISCLAIMER}
-    idx_rows.sort(key=lambda r: (r["division"] or "~", r["rank"] if r["rank"] is not None else 99, r["name"]))
+    # champions first, then the most-followed fighters (Wikipedia page views, last 12 months), then by division and rank
+    pop = popularity()
+    idx_rows.sort(key=lambda r: (r["rank"] != 0, -pop.get(r["fighter_id"], 0), r["division"] or "~",
+                                 r["rank"] if r["rank"] is not None else 99, r["name"]))
     index = {"model": model, "as_of": live["as_of"], "evaluation": evaluation, "fighters": idx_rows}
     return index, files

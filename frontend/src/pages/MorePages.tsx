@@ -310,7 +310,8 @@ export function NextFightHub() {
   return (
     <>
       <PageHeader title="Who will they fight next?">
-        Pick a fighter to see {label}'s most likely next opponent, how likely each matchup is and why. Forecasts, not news - booked fights show as booked.
+        Pick a fighter to see {label}'s most likely next opponent, how likely each matchup is and why. Champions first, then the most-followed
+        fighters - search to find anyone else. Forecasts, not news - booked fights show as booked.
       </PageHeader>
       {st.error?.type === "NotInSnapshot" ? (
         <Card><p style={{ margin: 0 }}>Next-fight predictions are being added - check back after the next daily update.</p></Card>
@@ -324,7 +325,10 @@ export function NextFightHub() {
               <tbody>
                 {list.map((f) => (
                   <tr key={f.fighter_id} className="clickable" onClick={() => go(f.fighter_id)}>
-                    <td><Link to={`/next-fight/${byId[f.fighter_id] ?? f.fighter_id}`} className="strong" onClick={(e) => e.stopPropagation()}>{f.name}</Link></td>
+                    <td>
+                      <Link to={`/next-fight/${byId[f.fighter_id] ?? f.fighter_id}`} className="strong" onClick={(e) => e.stopPropagation()}>{f.name}</Link>
+                      {f.rank === 0 && <span className="badge badge-accent" style={{ marginLeft: 6 }}>Champion</span>}
+                    </td>
                     <td className="small secondary">{f.division ?? "—"}</td>
                     <td>{f.booked ? <span className="badge badge-good">booked</span> : f.top?.name ?? "—"}</td>
                     <td className="num">{!f.booked && f.top ? pct(f.top.p, 1) : ""}</td>
