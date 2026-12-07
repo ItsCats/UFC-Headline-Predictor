@@ -79,6 +79,12 @@ def _real_id(fid: str | None) -> str | None:
     return None if not fid or fid.startswith("name:") else fid
 
 
+# fight pages of events that are over: /fights/<slug> (and /es, /pt) -> that event's results page (301), so the old
+# fight URLs search engines know do not turn into 404s (filled by past_event_pages, written by write())
+_PAST_FIGHTS: dict[str, str] = {}
+_PAST_COMPARE: dict[str, str] = {}   # /compare/<a>-vs-<b> of finished events -> the event's results
+
+
 def fight_slug(a: str, b: str, ev_slug: str) -> str:
     return f"{slugify(a)}-vs-{slugify(b)}-{ev_slug}"
 
@@ -608,6 +614,7 @@ def _event_pages(ev: dict, events: list[dict], f: dict) -> tuple[list[Page], dic
         for side, opp in ((a, c), (c, a)):
             if side.get("fighter_id"):
                 next_fight[side["fighter_id"]] = {"opponent": opp["name"], "opponent_id": opp.get("fighter_id"),
+                                                  "method": pkk.get("method"),
                                                   "event": name, "event_path": path, "date": ev["date"],
                                                   "fight_path": f"/fights/{fs}", "pick": pkk["winner"], "p_win": pkk["p_win"]}
     return pages, next_fight
@@ -725,6 +732,15 @@ def past_event_pages(data: Path, f: dict, upcoming_slugs: set[str]) -> tuple[lis
         id_names = {x["fighter_id"]: x["name"] for x in db.query(
             "SELECT fighter_id, name FROM fighters WHERE fighter_id IN (%s)" % ",".join("?" * (2 * len(rs))),
             tuple(v for r in rs for v in (r["fighter1_id"], r["fighter2_id"])))}
+        for r in rs:   # the fight-page slugs this event's bouts had (logged and current spellings, both orders)
+            nm = [(r["fighter1_name"], r["fighter2_name"])]
+            nm += [(id_names.get(r["fighter1_id"]) or r["fighter1_name"], id_names.get(r["fighter2_id"]) or r["fighter2_name"])]
+            for x, y in nm:
+                if x and y:
+                    _PAST_FIGHTS.setdefault(fight_slug(x, y, slug), path)
+                    _PAST_FIGHTS.setdefault(fight_slug(y, x, slug), path)
+                    _PAST_COMPARE[f"{slugify(x)}-vs-{slugify(y)}"] = path
+                    _PAST_COMPARE[f"{slugify(y)}-vs-{slugify(x)}"] = path
         for r in rs:
             # names from the ids (the logged text can be crossed for late replacements; scoring uses the ids)
             r = dict(r)
@@ -1406,6 +1422,12 @@ def write(out: Path, pages: list[Page]) -> list[str]:
         "/data  /sources  301\n"
         # fighter pages moved from /fighters/<id> to /fighters/<name>
         + "".join(f"/fighters/{quote(fid, safe='')}  /fighters/{slug}  301\n" for fid, slug in sorted(_FIGHTER_SLUGS.items()))
+        # fight pages of finished events -> the event's results (existing files still win over these rules)
+        + "".join(f"{pre}/{fs}  {to}  301\n" for fs, to in sorted(_PAST_FIGHTS.items())
+                  for pre in ("/fights", "/es/peleas", "/pt/lutas")
+                  if not (out / pre.lstrip("/") / f"{fs}.html").exists() and not (out / pre.lstrip("/") / fs / "index.html").exists())
+        + "".join(f"/compare/{cs}  {to}  301\n" for cs, to in sorted(_PAST_COMPARE.items())
+                  if not (out / "compare" / f"{cs}.html").exists() and not (out / "compare" / cs / "index.html").exists())
         + "/*  /index.html  404\n", encoding="utf-8")
     return [SITE_URL() + ("/" if pg.path == "/" else pg.path) for pg in urls if lm[pg.path] == today]
 
@@ -1448,6 +1470,8 @@ def build(out: Path, profiled: list[tuple[str, str, dict]] | None = None) -> dic
     data = out / "data"
     f = accuracy_facts(data)
     _FIGHTER_SLUGS.clear()
+    _PAST_FIGHTS.clear()
+    _PAST_COMPARE.clear()
     _FIGHTER_SLUGS.update(fighter_slugs([(fid, name) for fid, name, _ in profiled or []]))
     _write(data / "fighters" / "slugs.json", {slug: fid for fid, slug in _FIGHTER_SLUGS.items()})
     pages, events, next_fight = upcoming_event_pages(data, f)
@@ -1484,7 +1508,7 @@ def build(out: Path, profiled: list[tuple[str, str, dict]] | None = None) -> dic
     pages += track_pages(data)
     from . import seo_extra   # schedule, head-to-head comparisons, Elo rankings, next-fight predictions
 
-    pages += seo_extra.build(data, events, {fid: prof for fid, _, prof in profiled or []})
+    pages += seo_extra.build(data, events, {fid: prof for fid, _, prof in profiled or []}, next_fight)
     ch = champions_page(data)
     if ch:
         pages.append(ch)

@@ -236,7 +236,27 @@ def rankings(data: Path) -> list[Page]:
 
 
 # --------------------------------------------------------------------------- 4. next fight (MatchCast)
-def next_fight(data: Path) -> list[Page]:
+_RES = {"W": "beat", "L": "lost to", "D": "drew with", "NC": "no contest with"}
+_HOW = {"DEC_U": "unanimous decision", "DEC_S": "split decision", "DEC_M": "majority decision", "SUB": "submission",
+        "KO/TKO": "KO/TKO", "Decision": "decision", "Submission": "submission"}
+
+
+def _last_fight_text(name: str, lf: dict | None) -> str | None:
+    """'Sean Strickland beat Khamzat Chimaev by split decision at UFC 328 (May 9, 2026).'"""
+    if not lf or not lf.get("opponent"):
+        return None
+    how = _HOW.get(lf.get("method") or "", (lf.get("method") or "").lower())
+    return (f"{name} {_RES.get(lf.get('result') or '', 'fought')} {lf['opponent']}" + (f" by {how}" if how else "")
+            + (f" at {lf['event']}" if lf.get("event") else "") + (f" ({nice_date(lf['date'], False)})" if lf.get("date") else "") + ".")
+
+
+def _side(fi: dict) -> dict:
+    """The tale-of-the-tape facts for one fighter of a booked fight (division, rank, UFC record, last fight)."""
+    return {"fighter_id": fi.get("fighter_id"), "name": fi.get("name"), "division": fi.get("division"), "rank": fi.get("rank"),
+            "ufc_record": fi.get("ufc_record"), "last_fight": _last_fight_text(fi.get("name") or "", fi.get("last_fight"))}
+
+
+def next_fight(data: Path, next_fights: dict[str, dict] | None = None) -> list[Page]:
     idx = _load(data / "nextfight" / "index.json") or {}
     fighters = idx.get("fighters") or []
     if not fighters:
@@ -252,10 +272,36 @@ def next_fight(data: Path) -> list[Page]:
         path = f"/next-fight/{slug}"
         booked = d.get("booked")
         cands = d.get("candidates") or []
+        tape = ""
         if booked:
             intro = (f"{name}'s next fight is booked: vs. {booked['opponent']}"
                      + (f" at {booked['event']}" if booked.get("event") else " (event to be announced)")
                      + (f" on {nice_date(booked['date'], False)}" if booked.get("date") else "") + ".")
+            # a booked page is more than one line (else search engines treat it as an empty "soft 404"): the fight
+            # pick for the booked bout and both fighters' records and last fights; the same data goes to the app
+            nf = (next_fights or {}).get(f["fighter_id"]) or {}
+            if nf.get("fight_path") and (not booked.get("opponent_id") or nf.get("opponent_id") in (None, booked.get("opponent_id"))):
+                booked.update({"fight_path": nf["fight_path"], "pick": nf.get("pick"), "p_win": nf.get("p_win"),
+                               "method": nf.get("method")})
+            opp = (_load(data / "nextfight" / f"{safe_name(booked['opponent_id'])}.json") or {}).get("fighter") \
+                if booked.get("opponent_id") else None
+            d["tape"] = [_side(d["fighter"]), _side(opp or {"fighter_id": booked.get("opponent_id"), "name": booked["opponent"]})]
+            _write(data / "nextfight" / f"{safe_name(f['fighter_id'])}.json", d)
+            if booked.get("pick"):
+                intro += (f" The model picks {booked['pick']} to win ({pct(booked['p_win'], 0)})"
+                          + (f", most likely by {_HOW.get(booked['method'], booked['method']).lower()}" if booked.get("method") else "")
+                          + ".")
+            cells = []
+            for x in d["tape"]:
+                facts = [y for y in (x.get("division"), ("Champion" if x.get("rank") == 0 else f"#{x['rank']} ranked")
+                                     if x.get("rank") is not None else None,
+                                     f"UFC record {x['ufc_record']}" if x.get("ufc_record") else None) if y]
+                cells.append(f"<h3>{e(x['name'])}</h3><p>{e(' · '.join(facts))}</p>"
+                             + (f"<p>Last fight: {e(x['last_fight'])}</p>" if x.get("last_fight") else ""))
+            tape = (f"<h2>{e(name)} vs. {e(booked['opponent'])}: tale of the tape</h2>" + "".join(cells)
+                    + (f"<p><a href=\"{booked['fight_path']}\">{e(name)} vs. {e(booked['opponent'])} prediction</a></p>"
+                       if booked.get("fight_path") else "")
+                    + f"<p>Once this fight is over, {e(label)} will forecast {e(name)}'s next opponent here.</p>")
         elif cands:
             c = cands[0]
             intro = (f"Who will {name} fight next? {label} rates {c['name']} as the most likely next opponent "
@@ -268,6 +314,7 @@ def next_fight(data: Path) -> list[Page]:
         body = (f"<h1>{e(name)} next fight prediction</h1><p>{e(intro)}</p>"
                 + (f"<h2>Most likely next opponents</h2><table><thead><tr><th>#</th><th>Opponent</th><th>Chance</th>"
                    f"<th>Why</th></tr></thead><tbody>{rows}</tbody></table>" if cands and not booked else "")
+                + tape
                 + (f"<p><a href=\"{booked['event_path']}\">{e(booked['event'])} predictions</a></p>" if booked and booked.get("event_path") else "")
                 + f"<p><a href=\"{fighter_path(f['fighter_id'])}\">{e(name)} stats &amp; record</a> · <a href=\"/next-fight\">"
                   f"Next fights for every fighter</a></p>")
@@ -286,10 +333,10 @@ def next_fight(data: Path) -> list[Page]:
     return pages
 
 
-def build(data: Path, events: list[dict], profiles: dict[str, dict]) -> list[Page]:
+def build(data: Path, events: list[dict], profiles: dict[str, dict], next_fights: dict[str, dict] | None = None) -> list[Page]:
     out: list[Page] = []
     for fn in (lambda: schedule(events, data), lambda: comparisons(events, profiles, data), lambda: rankings(data),
-               lambda: next_fight(data)):
+               lambda: next_fight(data, next_fights)):
         try:
             out += fn()
         except Exception as exc:   # one section failing never stops the rest of the site

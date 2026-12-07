@@ -1186,7 +1186,10 @@ export interface NextFightCandidate {
 }
 export interface NextFightPage {
   fighter: { fighter_id: string; name: string; division?: string | null; rank?: number | null; ufc_record?: string | null };
-  booked: { opponent: string; opponent_id: string | null; event: string; event_path: string | null; date: string | null } | null;
+  booked: { opponent: string; opponent_id: string | null; event: string; event_path: string | null; date: string | null;
+    fight_path?: string | null; pick?: string | null; p_win?: number | null; method?: string | null } | null;
+  /** booked fights: both fighters' division, rank, UFC record and last fight (seo_extra.next_fight) */
+  tape?: { fighter_id: string | null; name: string; division?: string | null; rank?: number | null; ufc_record?: string | null; last_fight?: string | null }[];
   as_of: string; model: { name: string; label: string }; candidates: NextFightCandidate[]; p_other: number;
   evaluation?: { top1: number; top3: number; top5: number; n: number; horizon_days: number } | null; disclaimer?: string;
 }

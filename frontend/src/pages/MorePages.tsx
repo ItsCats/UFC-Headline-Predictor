@@ -373,6 +373,35 @@ export function NextFightPageView() {
           : top ? <>{d.model.label} rates <strong>{top.name}</strong> as the most likely next opponent ({pct(top.p, 1)}). A forecast until a bout is announced.</>
             : "No prediction yet."}
       </PageHeader>
+      {d.booked && (
+        <div className="stack">
+          {d.booked.pick && (
+            <Card title="Fight prediction" sub={`${d.fighter.name} vs. ${d.booked.opponent} - a prediction, not betting advice`}>
+              <p style={{ margin: 0 }}>
+                The model picks <strong>{d.booked.pick}</strong> to win{d.booked.p_win != null ? ` (${pct(d.booked.p_win, 0)})` : ""}
+                {d.booked.method ? <>, most likely by <strong>{d.booked.method === "Decision" ? "decision" : d.booked.method === "Submission" ? "submission" : "KO/TKO"}</strong></> : null}.
+              </p>
+              {d.booked.fight_path && <p className="small" style={{ marginBottom: 0 }}><Link to={d.booked.fight_path}>Full fight prediction: method, round and why →</Link></p>}
+            </Card>
+          )}
+          {d.tape && d.tape.length === 2 && (
+            <Card title="Tale of the tape">
+              <div className="grid grid-2">
+                {d.tape.map((x) => (
+                  <div key={x.name}>
+                    <h3 style={{ margin: "0 0 4px" }}>{x.fighter_id ? <FighterLink id={x.fighter_id} name={x.name} /> : x.name}</h3>
+                    <p className="small secondary" style={{ margin: "0 0 6px" }}>
+                      {[x.division, x.rank === 0 ? "Champion" : x.rank != null ? `#${x.rank} ranked` : null, x.ufc_record ? `UFC record ${x.ufc_record}` : null].filter(Boolean).join(" · ")}
+                    </p>
+                    {x.last_fight && <p className="small" style={{ margin: 0 }}>Last fight: {x.last_fight}</p>}
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+          <p className="small muted" style={{ margin: 0 }}>Once this fight is over, {d.model.label} will forecast {d.fighter.name}'s next opponent here.</p>
+        </div>
+      )}
       {!d.booked && d.candidates.length > 0 && (
         <div className="stack">
           <Card title="Most likely next opponents" sub={`${d.model.label} · updated ${date(d.as_of)} · anyone else: ${pct(d.p_other, 0)}`} flush>

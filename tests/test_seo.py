@@ -256,3 +256,44 @@ def test_variant_picks_stats_only_vs_odds():
     # not scored yet
     pk, _ = variant_picks({**base, "status": None, "payload": None}, {})
     assert pk["outcome"] is None and pk["method_hit"] is None
+
+
+def test_past_fight_pages_redirect_to_results(tmp_path):
+    from ufcpredictor import seo
+
+    (tmp_path / "index.html").write_text('<html><head><title>x</title></head><body><div id="root"></div>'
+                                         '<noscript></noscript></body></html>', encoding="utf-8")
+    seo._PAST_FIGHTS.clear(); seo._PAST_COMPARE.clear()
+    seo._PAST_FIGHTS.update({"a-vs-b-ufc-1": "/predictions/ufc-1", "c-vs-d-ufc-2": "/predictions/ufc-2"})
+    seo._PAST_COMPARE.update({"a-vs-b": "/predictions/ufc-1", "c-vs-d": "/predictions/ufc-2"})
+    # c vs d is booked again: its live pages keep working
+    seo.write(tmp_path, [seo.Page("/fights/c-vs-d-ufc-2", "t", "d", "<p>x</p>"), seo.Page("/compare/c-vs-d", "t", "d", "<p>x</p>"),
+                         seo.Page("/", "t", "d", "<p>x</p>")])
+    r = (tmp_path / "_redirects").read_text(encoding="utf-8")
+    assert "/fights/a-vs-b-ufc-1  /predictions/ufc-1  301" in r and "/es/peleas/a-vs-b-ufc-1  /predictions/ufc-1  301" in r
+    assert "/compare/a-vs-b  /predictions/ufc-1  301" in r
+    assert "/fights/c-vs-d-ufc-2 " not in r and "/compare/c-vs-d " not in r
+    assert r.rstrip().endswith("/*  /index.html  404")
+    seo._PAST_FIGHTS.clear(); seo._PAST_COMPARE.clear()
+
+
+def test_booked_next_fight_page_has_content(tmp_path):
+    import json as _json
+    from ufcpredictor import seo_extra
+
+    nfd = tmp_path / "nextfight"; nfd.mkdir()
+    lf = {"date": "2026-05-09", "event": "UFC 328", "opponent": "C", "opponent_id": "c", "result": "W", "method": "DEC_S"}
+    a = {"fighter": {"fighter_id": "a", "name": "Al Ay", "division": "Middleweight", "rank": 0, "ufc_record": "18-7-0", "last_fight": lf},
+         "booked": {"opponent": "Bo Bee", "opponent_id": "b", "event": "UFC 337", "event_path": "/predictions/ufc-337", "date": "2027-02-20"},
+         "as_of": "2026-12-06", "model": {"name": "MatchCast", "label": "MatchCast 1.5"}, "candidates": [], "p_other": None}
+    b = {"fighter": {"fighter_id": "b", "name": "Bo Bee", "division": "Middleweight", "rank": 3, "ufc_record": "9-2-0", "last_fight": None}}
+    (nfd / "a.json").write_text(_json.dumps(a)); (nfd / "b.json").write_text(_json.dumps(b))
+    (nfd / "index.json").write_text(_json.dumps({"model": a["model"], "fighters": [
+        {"fighter_id": "a", "name": "Al Ay", "division": "Middleweight", "rank": 0, "booked": True, "top": None}]}))
+    pages = seo_extra.next_fight(tmp_path, {"a": {"opponent_id": "b", "fight_path": "/fights/al-ay-vs-bo-bee-ufc-337",
+                                                  "pick": "Al Ay", "p_win": 0.61, "method": "Decision"}})
+    body = pages[0].body if hasattr(pages[0], "body") else str(pages[0])
+    assert "tale of the tape" in body and "UFC record 9-2-0" in body and "beat C by split decision" in body
+    assert "picks Al Ay to win (61%)" in body and "/fights/al-ay-vs-bo-bee-ufc-337" in body
+    out = _json.loads((nfd / "a.json").read_text())
+    assert out["booked"]["pick"] == "Al Ay" and [x["name"] for x in out["tape"]] == ["Al Ay", "Bo Bee"]
