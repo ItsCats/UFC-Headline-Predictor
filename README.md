@@ -115,7 +115,9 @@ One-time setup (about 10 minutes, no command line needed):
 3. **Create a token:** click your avatar → *User settings → Applications → Personal access tokens → New access
    token* (give it a name, choose an expiry, copy it).
 4. **Add both as GitHub secrets:** GitHub repo → *Settings → Secrets and variables → Actions → New repository
-   secret*: `NETLIFY_SITE_ID` = the Site ID, `NETLIFY_AUTH_TOKEN` = the token.
+   secret*: `NETLIFY_SITE_ID` = the Site ID, `NETLIFY_AUTH_TOKEN` = the token. Also add `DATA_BACKUP_KEY` = any long
+   random password: the daily database backup (a release asset, which anyone can download from a public repository)
+   is encrypted with it. Without it no backup is uploaded.
 5. **Run it once:** GitHub repo → *Actions* → *Update data, track accuracy, deploy* → *Run workflow* (tick
    *Force a full backtest + retrain* the first time). The first run takes 1–2 hours (full data download,
    13-year backtest, training); later daily runs take 10–30 minutes. After that it runs every day by itself.

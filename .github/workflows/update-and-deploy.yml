@@ -3,6 +3,8 @@
 # One-time setup (GitHub repo -> Settings -> Secrets and variables -> Actions -> New repository secret):
 #   NETLIFY_AUTH_TOKEN  personal access token (Netlify -> User settings -> Applications -> New access token)
 #   NETLIFY_SITE_ID     the site's API ID (Netlify -> Site configuration -> General -> Site details)
+#   DATA_BACKUP_KEY     any long random password: encrypts the database backup kept in the "data-backup" release
+#                       (without it no backup is uploaded; the Actions cache still keeps the database)
 # Without the secrets the pipeline still runs and uploads the built site as a workflow artifact.
 name: Update data, track accuracy, deploy
 
@@ -28,7 +30,7 @@ on:
         default: false
 
 permissions:
-  contents: write     # the database backup is kept as an asset of a (private) "data-backup" release
+  contents: write     # the database backup is kept (encrypted, DATA_BACKUP_KEY) as an asset of a "data-backup" release
 
 concurrency:
   group: ufc-pipeline
@@ -65,11 +67,16 @@ jobs:
       - name: Restore the database from the backup release if the cache was lost
         env:
           GH_TOKEN: ${{ github.token }}
+          # the backup is encrypted: release assets of a public repository can be downloaded by anyone
+          DATA_BACKUP_KEY: ${{ secrets.DATA_BACKUP_KEY }}
         run: |
           if [ ! -f data/ufc.sqlite3 ]; then
             mkdir -p data
-            if gh release download data-backup -p ufc-db.sqlite3.gz -D /tmp --repo "${{ github.repository }}"; then
-              gunzip -c /tmp/ufc-db.sqlite3.gz > data/ufc.sqlite3
+            if [ -n "$DATA_BACKUP_KEY" ] && gh release download data-backup -p ufc-db.sqlite3.gz.enc -D /tmp --repo "${{ github.repository }}"; then
+              openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:DATA_BACKUP_KEY -in /tmp/ufc-db.sqlite3.gz.enc \
+                | gunzip -c > data/ufc.sqlite3 && echo "Restored data/ufc.sqlite3 from the encrypted data-backup release"
+            elif gh release download data-backup -p ufc-db.sqlite3.gz -D /tmp --repo "${{ github.repository }}"; then
+              gunzip -c /tmp/ufc-db.sqlite3.gz > data/ufc.sqlite3   # an older, unencrypted backup
               echo "Restored data/ufc.sqlite3 from the data-backup release"
             else
               echo "No cache and no backup release yet - starting from an empty database"
@@ -183,15 +190,25 @@ jobs:
         if: always() && (env.REFRESH != '1' || env.FIGHT_NIGHT == '1')
         env:
           GH_TOKEN: ${{ github.token }}
+          DATA_BACKUP_KEY: ${{ secrets.DATA_BACKUP_KEY }}
         run: |
-          if [ -f data/ufc.sqlite3 ]; then
+          # never upload the database unencrypted: release assets of a public repository are public
+          if [ -z "$DATA_BACKUP_KEY" ]; then
+            echo "::warning::DATA_BACKUP_KEY secret not set - skipping the database backup (the Actions cache still keeps it)"
+          elif [ -f data/ufc.sqlite3 ]; then
             python -c "import sqlite3; s=sqlite3.connect('data/ufc.sqlite3'); d=sqlite3.connect('/tmp/ufc-db.sqlite3'); s.backup(d); d.close()"
             gzip -f -9 /tmp/ufc-db.sqlite3
+            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:DATA_BACKUP_KEY \
+              -in /tmp/ufc-db.sqlite3.gz -out /tmp/ufc-db.sqlite3.gz.enc
             gh release view data-backup --repo "${{ github.repository }}" >/dev/null 2>&1 || \
               gh release create data-backup --repo "${{ github.repository }}" --prerelease --title "Data backup" \
-                --notes "Latest copy of data/ufc.sqlite3, replaced by every pipeline run. Not a software release."
-            gh release upload data-backup /tmp/ufc-db.sqlite3.gz --clobber --repo "${{ github.repository }}" \
-              || echo "::warning::database backup upload failed"
+                --notes "Encrypted copy of data/ufc.sqlite3, replaced by every pipeline run. Not a software release."
+            if gh release upload data-backup /tmp/ufc-db.sqlite3.gz.enc --clobber --repo "${{ github.repository }}"; then
+              # the encrypted copy is up: remove the old unencrypted one if it is still there
+              gh release delete-asset data-backup ufc-db.sqlite3.gz --yes --repo "${{ github.repository }}" 2>/dev/null || true
+            else
+              echo "::warning::database backup upload failed"
+            fi
           fi
 
       - name: Upload site + logs (for inspection)
