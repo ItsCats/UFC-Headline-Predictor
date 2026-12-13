@@ -69,6 +69,7 @@ ATHLETE_URL = "https://sports.core.api.espn.com/v2/sports/mma/athletes/{athlete_
 RANKINGS_URL = "https://site.api.espn.com/apis/site/v2/sports/mma/ufc/rankings"
 
 SIX_HOURS = 6 * 3600.0
+LIVE_TTL = 15 * 60.0   # an event in progress: results change by the minute (fight-night refreshes must see them)
 ONE_DAY = 24 * 3600.0
 THIRTY_DAYS = 30 * ONE_DAY
 
@@ -859,7 +860,7 @@ def _build_card(event_json: dict, http: HttpClient, enrich: bool, completed_ttl:
     if enrich and event_json.get("competitions"):
         state, _, _ = _status_of(event_json.get("status"))
         try:
-            fc = fetch_fightcenter(eid, http, cache_ttl=completed_ttl if state == "post" else SIX_HOURS)
+            fc = fetch_fightcenter(eid, http, cache_ttl=completed_ttl if state == "post" else LIVE_TTL if state == "in" else SIX_HOURS)
         except UFCPError as exc:
             fc_warning = f"fightcenter enrichment unavailable ({type(exc).__name__}: {exc}); " \
                          "method/title fields unknown"
@@ -876,6 +877,14 @@ def _build_card(event_json: dict, http: HttpClient, enrich: bool, completed_ttl:
     if fc_warning:
         card["warnings"].append(fc_warning)
     return card
+
+
+def _age_seconds(res, now: datetime) -> float:
+    """How old a cached response is (infinite when unknown)."""
+    try:
+        return (now - datetime.fromisoformat(res.fetched_at)).total_seconds()
+    except (TypeError, ValueError):
+        return float("inf")
 
 
 def _find_event(payload: dict, espn_id: str) -> dict | None:
@@ -914,6 +923,12 @@ def event_card(espn_id: str, start_iso: str, http: HttpClient | None = None, enr
             # still scheduled -> refresh once
             data, res = _fetch_scoreboard(http, window, SIX_HOURS, force_refresh=True)
             ev = _find_event(data, espn_id)
+        elif (ev is not None and res.from_cache and not res.stale and not likely_done and start <= now + timedelta(hours=1)
+              and _status_of(ev.get("status"))[0] != "post" and _age_seconds(res, now) > LIVE_TTL):
+            # a copy taken before or during fight night (e.g. by the previous fight-night refresh) while the card was
+            # still on: the results have moved on since, so do not trust it for 6 hours
+            data, res = _fetch_scoreboard(http, window, SIX_HOURS, force_refresh=True)
+            ev = _find_event(data, espn_id) or ev
         if ev is not None:
             # a card that ended in the last two days: ESPN can still be filling in methods, so no permanent cache yet
             card = _build_card(ev, http, enrich, completed_ttl=FOREVER if likely_done else 3600)

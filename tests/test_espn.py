@@ -517,3 +517,32 @@ def test_build_card_refetches_fightcenter_without_methods(monkeypatch):
     monkeypatch.setattr(E, "fetch_fightcenter", lambda *a, **k: (calls.append(k.get("force_refresh", False)), {"m": "SUB"})[1])
     E._build_card({"id": "1", "competitions": [{}]}, http=object(), enrich=True)   # complete copy: no refetch
     assert calls == [False]
+
+
+def test_event_card_refreshes_copy_taken_while_the_card_was_on():
+    """A fight-night refresh must not reuse the scoreboard copy the previous refresh took mid-card (kept 6 h)."""
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    start = now - timedelta(hours=5)
+    payload = load("scoreboard_2016-07-09_ufc200.json")
+    fresh = json.loads(json.dumps(payload))
+    ev = fresh["events"][0]
+    ev["date"] = start.strftime("%Y-%m-%dT%H:%MZ")
+    live = json.loads(json.dumps(fresh))
+    live["events"][0]["status"] = {"type": {"state": "in", "completed": False, "name": "STATUS_IN_PROGRESS"}}
+    window = f"{(start - timedelta(days=2)).strftime('%Y%m%d')}-{(start + timedelta(days=2)).strftime('%Y%m%d')}"
+    calls = []
+
+    class CachedHttp(FakeHttp):
+        def get(self, url, params=None, **kw):
+            calls.append(kw)
+            if url == espn.SCOREBOARD_URL and not kw.get("force_refresh"):
+                old = (now - timedelta(hours=4, minutes=30)).isoformat()
+                return FetchResult(url=url, status=200, content=json.dumps(live).encode("utf-8"), from_cache=True, fetched_at=old)
+            return super().get(url, params, **kw)
+
+    http = CachedHttp([(is_scoreboard(window), fresh)])
+    card = espn.event_card(ev["id"], start.isoformat(), http=http, enrich=False)
+    assert card["status"] == "post"
+    assert any(kw.get("force_refresh") for kw in calls)
