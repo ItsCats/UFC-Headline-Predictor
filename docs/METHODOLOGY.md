@@ -1966,8 +1966,14 @@ books against whom, interim champions before September 2017) the finished code w
 | CrownCast 3.0, 1 year ahead | AUC 0.909 | 0.922 | −0.0011 (−0.0022 to −0.0003) | 15/19 |
 | CrownCast 3.0, 2 years | 0.881 | 0.900 | −0.0017 (−0.0033 to −0.0001) | 13/18 |
 | CrownCast 3.0, 3 / 5 / 10 years | 0.847 / 0.821 / 0.744 | 0.864 / 0.841 / 0.762 | better on average, every interval includes zero | 11/17, 10/15, 3/10 |
+| CardCast 6.5, 30 days ahead (497 events, quick recipe), top-1 / 3 / 5 | 22.9 / 33.4 / 38.2% | 29.2 / 41.6 / 49.3% | −0.427 (−0.560 to −0.293) | 10/12 |
+| CardCast 6.5, 60 days | 15.1 / 21.9 / 25.6% | 17.5 / 25.8 / 30.2% | −0.153 (−0.295 to −0.007) | 7/12 |
+| CardCast 6.5, 90 days | 5.8 / 10.5 / 14.1% | 6.8 / 10.5 / 13.7% | −0.007 (−0.137 to +0.128) | 8/12 |
+| CardCast 6.5, 2018-2026 only (376 events), 30 / 60 / 90 days, top-5 | 47.1 / 30.9 / 15.7% | 60.4 / 37.0 / 15.4% | −0.553 (−0.677 to −0.430) / −0.253 (−0.391 to −0.108) / −0.041 (−0.172 to +0.092) | - |
 
-CardCast 6.5 is measured separately below once its feature store is rebuilt with the final code.
+The rankings from 2013 also reach CardCast's own ranking inputs. Tested alone they hurt the test years 2015-2017 (few
+training years) and help 2018-2026 (30 days −0.151, −0.230 to −0.073), which is the situation of the live site, so they
+stay in. In those later test years they only change the training rows; every test card uses our own dated snapshots.
 
 ### Recipes
 
@@ -2020,7 +2026,7 @@ fights, and boards with a vacant belt ("NA") say nothing about the champion.
   the limit.
 * **Learning from closing odds instead of results** (soft labels): −0.0015 (−0.0026 to −0.0005) when blended into
   today's stats-only model, nothing on top of the odds-memory rating.
-* **Rankings from 2013 or FightMatrix ratings as CardCast inputs**: +0.028 (−0.091 to +0.155) and +0.018 (−0.041 to
+* **Rankings from 2013 or FightMatrix ratings as separate CardCast upgrades** (all test years together): +0.028 (−0.091 to +0.155) and +0.018 (−0.041 to
   +0.082) 60 days ahead.
 
 ### Fight-day refreshes
