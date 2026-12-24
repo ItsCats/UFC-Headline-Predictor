@@ -33,6 +33,16 @@ def test_training_data_is_point_in_time(tmp_db):
     assert last["a_n_fights"] == n_before
 
 
+def test_a_result_without_a_weight_class_does_not_stop_training(tmp_db):
+    """UFCStats lists some bouts without a division ('UFC BMF Title Bout', December 2026): pandas reads that as NaN."""
+    make_world(n_events=30)
+    bid = db.query("SELECT b.bout_id FROM bouts b JOIN events e USING(event_id) ORDER BY e.date DESC, b.bout_order")[0]["bout_id"]
+    with db.session() as conn:
+        conn.execute("UPDATE bouts SET weight_class=NULL WHERE bout_id=?", (bid,))
+    D = F.training_data(_ctx(), start="2000-01-01").set_index("bout_id")
+    assert np.isnan(D.loc[bid, "weight_lbs"]) and D["weight_lbs"].notna().sum() == len(D) - 1
+
+
 def test_model_is_corner_symmetric_and_backtest_reports(tmp_db, monkeypatch):
     make_world(n_events=60)
     D = F.training_data(_ctx(), start="2000-01-01")

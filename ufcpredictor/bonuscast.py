@@ -70,6 +70,7 @@ import pandas as pd
 
 from . import db
 from .config import get_settings
+from .ingest.normalize import base_division, is_womens_division
 from .logging_setup import get_logger
 
 log = get_logger("bonuscast")
@@ -570,13 +571,13 @@ def side_finish(F: pd.DataFrame) -> np.ndarray:
 
 
 def _context_rows(bout_order, n_bouts, rounds, title, weight_class, numbered) -> dict[str, float]:
-    wc = (weight_class or "").replace("Women's ", "")
+    wc = base_division(weight_class)
     n = max(int(n_bouts), 1)
     o = int(bout_order)
     return {"main_event": float(o == 0), "co_main": float(o == 1), "bout_order": float(o),
             "order_from_bottom": float(max(n - 1 - o, 0)), "rel_pos": float(o / (n - 1)) if n > 1 else 0.0,
             "n_bouts": float(n), "five_rounds": float((rounds or 3) >= 5), "title": float(bool(title)),
-            "weight_lbs": float(DIV_WEIGHT.get(wc, math.nan)), "womens": float("Women" in (weight_class or "")),
+            "weight_lbs": float(DIV_WEIGHT.get(wc, math.nan)), "womens": float(is_womens_division(weight_class)),
             "numbered": float(bool(numbered))}
 
 

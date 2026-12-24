@@ -29,6 +29,8 @@ def test_title_bout_parsing():
     assert N.parse_title_bout("UFC Heavyweight Title Bout") == (True, False)
     assert N.parse_title_bout("Ultimate Fighter 33 Welterweight Tournament Title Bout") == (False, False)
     assert N.parse_title_bout("Road to UFC 3 Flyweight Tournament TitleBout") == (False, False)
+    # the symbolic BMF belt is not a divisional championship (UFC 335, December 2026)
+    assert N.parse_title_bout("UFC BMF Title Bout") == (False, False)
 
 
 def test_locations_and_countries():

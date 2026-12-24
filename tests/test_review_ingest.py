@@ -461,3 +461,44 @@ def test_pageviews_titles_reject_other_fighters_and_tuf_pages(tmp_db, monkeypatc
     P.step_wikipedia_pageviews()
     got = {r["fighter_id"]: r["wiki_title"] for r in db.query("SELECT fighter_id, wiki_title FROM wiki_titles")}
     assert got == {"jake": "Jake Ellenberger", "joe": None, "ty": None}
+
+
+# ------------------------------------------------------------------ results without a division
+def _bmf_world(monkeypatch, *announced):
+    """A finished main event that UFCStats lists as 'UFC BMF Title Bout' (no division), and what the sources of the
+    announced card said about it: (source, first name, second name, division)."""
+    world = _base_world()
+    bout = {**_bout("b_bmf", "e3", 1, "Opponent Number1", "Opponent Number2", None),
+            "weight_class_raw": "UFC BMF Title Bout", "is_title_bout": 1}
+    world["bouts"].append(bout)
+    _install_mirror(monkeypatch, world)
+    P.step_ufcstats_mirror()
+    with db.session() as conn:
+        db.upsert_many(conn, "scheduled_bouts", [
+            {"event_id": "e3", "source": src, "bout_order": 0, "is_main_event": 1, "fighter1_name": a, "fighter2_name": b,
+             "fighter1_id": "op" + a[-1], "fighter2_id": "op" + b[-1], "weight_class": wc,
+             "first_seen_at": "2024-06-01T00:00:00Z", "last_seen_at": "2024-07-01T00:00:00Z"}
+            for src, a, b, wc in announced], ["event_id", "source", "fighter1_name", "fighter2_name"])
+    return world
+
+
+def _stored_bmf():
+    return dict(db.query("SELECT weight_class, is_title_bout, is_womens FROM bouts WHERE bout_id='b_bmf'")[0])
+
+
+def test_division_missing_from_the_result_comes_from_the_announced_card(tmp_db, monkeypatch):
+    _bmf_world(monkeypatch, ("espn", "Opponent Number1", "Opponent Number2", "Lightweight"),
+               ("wikipedia", "Opponent Number2", "Opponent Number1", "Lightweight"))      # corners the other way round
+    P.step_finalize()
+    assert _stored_bmf() == {"weight_class": "Lightweight", "is_title_bout": 0, "is_womens": 0}
+
+
+def test_division_is_not_guessed_when_the_announced_card_is_unclear(tmp_db, monkeypatch):
+    _bmf_world(monkeypatch, ("espn", "Opponent Number1", "Opponent Number2", "Lightweight"),
+               ("wikipedia", "Opponent Number1", "Opponent Number2", "Welterweight"))
+    P.step_finalize()
+    assert _stored_bmf()["weight_class"] is None
+    with db.session() as conn:
+        conn.execute("DELETE FROM scheduled_bouts")
+    P.step_finalize()
+    assert _stored_bmf()["weight_class"] is None

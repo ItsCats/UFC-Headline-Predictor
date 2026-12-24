@@ -408,6 +408,16 @@ def _bonus_world():
     return w
 
 
+def test_a_result_without_a_weight_class_does_not_stop_training(tmp_db):
+    """UFCStats lists some bouts without a division ('UFC BMF Title Bout', December 2026): pandas reads that as NaN."""
+    w = _bonus_world()
+    bid = w["bouts"][-1]["bout_id"]
+    with db.session() as conn:
+        conn.execute("UPDATE bouts SET weight_class=NULL WHERE bout_id=?", (bid,))
+    D = BC.training_rows(start="2000-01-01").set_index("bout_id")
+    assert np.isnan(D.loc[bid, "weight_lbs"]) and D.loc[bid, "womens"] == 0
+
+
 def test_train_live_log_and_score(tmp_db):
     import json
     from datetime import date, timedelta

@@ -137,9 +137,9 @@ jobs:
         run: |
           if [ ! -f data/models/fight_picks.joblib ] || [ -n "$(find data/models/fight_picks.joblib -mtime +6 2>/dev/null)" ] \
              || [ "${{ inputs.retrain }}" = "true" ]; then
-            python -m ufcpredictor picks || echo "::warning::fight-pick training failed (site still deploys)"
+            python -m ufcpredictor picks || { echo "::warning::fight-pick training failed (site still deploys)"; echo "TRAIN_FAILED=1" >> "$GITHUB_ENV"; }
           else
-            python -m ufcpredictor picks --no-backtest || echo "::warning::fight-pick training failed (site still deploys)"
+            python -m ufcpredictor picks --no-backtest || { echo "::warning::fight-pick training failed (site still deploys)"; echo "TRAIN_FAILED=1" >> "$GITHUB_ENV"; }
           fi
 
       - name: MatchCast - retrain the next-opponent model (daily; year-by-year check weekly)
@@ -148,9 +148,9 @@ jobs:
           # the backtest report is only rewritten by a full run, so its age says when the last year-by-year check ran
           if [ ! -f data/artifacts/matchcast_backtest.json ] || [ -n "$(find data/artifacts/matchcast_backtest.json -mtime +6 2>/dev/null)" ] \
              || [ "${{ inputs.retrain }}" = "true" ]; then
-            python -m ufcpredictor matchcast || echo "::warning::MatchCast training failed (site still deploys)"
+            python -m ufcpredictor matchcast || { echo "::warning::MatchCast training failed (site still deploys)"; echo "TRAIN_FAILED=1" >> "$GITHUB_ENV"; }
           else
-            python -m ufcpredictor matchcast --no-backtest || echo "::warning::MatchCast training failed (site still deploys)"
+            python -m ufcpredictor matchcast --no-backtest || { echo "::warning::MatchCast training failed (site still deploys)"; echo "TRAIN_FAILED=1" >> "$GITHUB_ENV"; }
           fi
 
       - name: BonusCast - retrain the Fight / Performance of the Night model (daily; year-by-year check weekly)
@@ -161,9 +161,9 @@ jobs:
           # the backtest report is only rewritten by a full run, so its age says when the last year-by-year check ran
           if [ ! -f data/artifacts/bonuscast_backtest.json ] || [ -n "$(find data/artifacts/bonuscast_backtest.json -mtime +6 2>/dev/null)" ] \
              || [ "${{ inputs.retrain }}" = "true" ]; then
-            python -m ufcpredictor bonuscast || echo "::warning::BonusCast training failed (site still deploys)"
+            python -m ufcpredictor bonuscast || { echo "::warning::BonusCast training failed (site still deploys)"; echo "TRAIN_FAILED=1" >> "$GITHUB_ENV"; }
           else
-            python -m ufcpredictor bonuscast --no-backtest || echo "::warning::BonusCast training failed (site still deploys)"
+            python -m ufcpredictor bonuscast --no-backtest || { echo "::warning::BonusCast training failed (site still deploys)"; echo "TRAIN_FAILED=1" >> "$GITHUB_ENV"; }
           fi
 
       - name: Future Champions forecast (daily, so retirements / releases drop out quickly)
@@ -263,3 +263,11 @@ jobs:
             gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/fight-day.yml/dispatches" -f ref="$REF" \
               || echo "::warning::could not start fight-day.yml (its own hourly schedule still runs from Friday to Sunday)"
           fi
+
+      - name: Report a failed model
+        # the steps above let the site deploy without the model, so the run looked fine: in December 2026 fight-pick
+        # training failed for ten days unnoticed. This turns the run red after everything else is done.
+        if: env.TRAIN_FAILED == '1'
+        run: |
+          echo "::error::A model could not be trained in this run - see the warnings. The site was deployed without its new version."
+          exit 1

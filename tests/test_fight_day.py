@@ -401,9 +401,22 @@ def test_update_workflow_refresh_input_replaces_the_weekend_schedules():
     assert wf["permissions"] == {"contents": "write", "actions": "write"}
     assert job["env"]["REFRESH"] == "${{ inputs.refresh && '1' || '0' }}"
     assert job["env"]["UFCP_REFRESH"] == "${{ inputs.refresh && '1' || '' }}"
+    timer, deploy = _step(job, "Fight day - start"), _step(job, "Deploy to Netlify")
+    assert "fight-day.yml/dispatches" in timer["run"] and "site/data/fight_day.json" in timer["run"]
+    assert timer["if"] == deploy["if"] and job["steps"].index(timer) > job["steps"].index(deploy)
+
+
+def test_a_failed_model_turns_the_update_run_red_after_everything_else():
+    """The site deploys without the model, so nothing showed that fight-pick training failed for ten days."""
+    _, _, job = _workflow("update-and-deploy.yml")
+    flag = 'echo "TRAIN_FAILED=1" >> "$GITHUB_ENV"'
+    for word, command in (("Fight picks", "ufcpredictor picks"), ("MatchCast", "ufcpredictor matchcast"),
+                          ("BonusCast", "ufcpredictor bonuscast")):
+        run = _step(job, word)["run"]
+        lines = [x for x in run.splitlines() if command in x]
+        assert len(lines) == 2 and all(flag in x for x in lines)
     last = job["steps"][-1]
-    assert "fight-day.yml/dispatches" in last["run"] and "site/data/fight_day.json" in last["run"]
-    assert last["if"] == _step(job, "Deploy to Netlify")["if"]
+    assert last["if"] == "env.TRAIN_FAILED == '1'" and last["run"].rstrip().endswith("exit 1")
 
 
 def test_fight_day_workflow_waits_and_dispatches_the_refresh():

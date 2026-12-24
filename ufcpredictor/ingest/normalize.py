@@ -111,15 +111,22 @@ def canonical_division(text: str | None, womens_hint: bool | None = None) -> str
 
 
 def is_womens_division(div: str | None) -> bool:
-    return bool(div) and div.startswith("Women's")
+    return isinstance(div, str) and div.startswith("Women's")
+
+
+def base_division(div: object) -> str:
+    """Division name without "Women's " (the key of the weight tables); "" when there is none. A missing value read by
+    pandas is NaN, a float that is true, so ``div or ""`` does not catch it."""
+    return div.replace("Women's ", "") if isinstance(div, str) else ""
 
 
 def parse_title_bout(weight_class_raw: str | None) -> tuple[bool, bool]:
-    """(is_ufc_title_bout, is_interim). Tournament 'title' bouts (TUF, Road to UFC) are not UFC titles."""
+    """(is_ufc_title_bout, is_interim). Tournament 'title' bouts (TUF, Road to UFC) and the symbolic "BMF" belt are not
+    UFC titles."""
     if not weight_class_raw:
         return False, False
     t = weight_class_raw.lower()
-    if "tournament" in t or "ultimate fighter" in t or "road to ufc" in t:
+    if "tournament" in t or "ultimate fighter" in t or "road to ufc" in t or re.search(r"\bbmf\b", t):
         return False, False
     is_title = ("title" in t or "championship" in t) and "ufc" in t
     return is_title, is_title and "interim" in t

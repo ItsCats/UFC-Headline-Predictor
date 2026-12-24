@@ -71,6 +71,7 @@ import pandas as pd
 from . import db
 from .config import get_settings
 from .errors import InsufficientDataError
+from .ingest.normalize import base_division
 from .logging_setup import get_logger
 from . import camps as _camps
 from . import odds_memory as _odds_memory
@@ -909,8 +910,8 @@ def _side(st: pd.DataFrame, ids: list[str | None], when: str, phys: dict[str, di
             r["slpm_last3"] = float(s["slpm_last3"]) if not pd.isna(s["slpm_last3"]) else math.nan
             r["sapm_last3"] = float(s["sapm_last3"]) if not pd.isna(s["sapm_last3"]) else math.nan
             if weight_classes is not None:
-                now_w = DIV_WEIGHT.get((weight_classes[idx] or "").replace("Women's ", ""))
-                last_w = DIV_WEIGHT.get((s["weight_class"] or "").replace("Women's ", "")) if isinstance(s["weight_class"], str) else None
+                now_w = DIV_WEIGHT.get(base_division(weight_classes[idx]))
+                last_w = DIV_WEIGHT.get(base_division(s["weight_class"]))
                 r["weight_move"] = float(now_w - last_w) if now_w and last_w else math.nan
         rows.append(r)
     return pd.DataFrame(rows, columns=SIDE_COLS)
@@ -951,7 +952,7 @@ def _context(weight_class: str | None, rounds: float, title: float, womens: floa
              venue: str | None = None) -> dict[str, float]:
     from .insights_deep import CITY_ELEVATION_M
 
-    wc = (weight_class or "").replace("Women's ", "")
+    wc = base_division(weight_class)
     apex = is_apex(city, event_type, when, country, venue)
     return {"weight_lbs": float(DIV_WEIGHT.get(wc, math.nan)), "five_rounds": float(rounds == 5),
             "title": float(title), "womens": float(womens), "apex": float(apex),
@@ -1253,7 +1254,7 @@ def training_data(ctx, start: str = TRAIN_START) -> pd.DataFrame:
             frame["repl"] = [x[0] for x in rp]
             frame["repl_days"] = [x[1] for x in rp]
             frame["short_notice"] = short_notice(frame["repl"], frame["repl_days"])
-        wl = [DIV_WEIGHT.get((w or "").replace("Women's ", ""), math.nan) for w in wcs]
+        wl = [DIV_WEIGHT.get(base_division(w), math.nan) for w in wcs]
         for frame, ids_ in ((A, f1), (B, f2)):
             _attach_v8(frame, ids_, d, style, cards, [fm.get((bid, f)) for bid, f in zip(bids, ids_)], wl)
             _attach_batch3(frame, [bases.get((bid, f)) for bid, f in zip(bids, ids_)],
@@ -3079,7 +3080,7 @@ def predict_card(event: dict) -> dict[str, Any]:
     replacement = repl.live(event, card)
     style, cards = _live_v8(ctx)
     fm_up = _upcoming_fm(event.get("event_id"), ids_a + ids_b, when)
-    wl = [DIV_WEIGHT.get((w or "").replace("Women's ", ""), math.nan) for w in wcs]
+    wl = [DIV_WEIGHT.get(base_division(w), math.nan) for w in wcs]
     for frame, ids_ in ((A, ids_a), (B, ids_b)):
         _attach_sequential(frame, ids_, when, ratings, career, pace=pace)
         _attach_rating(frame, ids_, when, _live_rating(ctx))

@@ -1232,9 +1232,32 @@ def resolve_nationalities() -> dict[str, int]:
     return {"fighters_with_nationality": len(updates), "conflicts": conflicts}
 
 
+def fill_missing_divisions() -> int:
+    """Division of finished bouts whose result names none ("UFC BMF Title Bout"), from the announced card of the same
+    event. Only when every source of that card agrees; otherwise it stays empty. Runs at the end of every update,
+    because an unchanged results file is not read again and a changed one stores the empty value again."""
+    n = 0
+    with db.session() as conn:
+        # results stored before the BMF belt was told apart from a divisional title
+        conn.execute("UPDATE bouts SET is_title_bout=0, is_interim_title=0 WHERE weight_class_raw LIKE '% BMF %' AND is_title_bout=1")
+        for b in conn.execute("SELECT bout_id, event_id, fighter1_id AS a, fighter2_id AS b FROM bouts "
+                              "WHERE weight_class IS NULL AND fighter1_id IS NOT NULL AND fighter2_id IS NOT NULL").fetchall():
+            found = {r["weight_class"] for r in conn.execute(
+                "SELECT DISTINCT weight_class FROM scheduled_bouts WHERE event_id=? AND weight_class IS NOT NULL "
+                "AND ((fighter1_id=? AND fighter2_id=?) OR (fighter1_id=? AND fighter2_id=?))",
+                (b["event_id"], b["a"], b["b"], b["b"], b["a"])).fetchall()}
+            if len(found) == 1:
+                div = found.pop()
+                conn.execute("UPDATE bouts SET weight_class=?, is_womens=? WHERE bout_id=?",
+                             (div, int(N.is_womens_division(div)), b["bout_id"]))
+                n += 1
+    return n
+
+
 def step_finalize(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
     from .validate import validate_core
 
+    divisions = fill_missing_divisions()
     progress(0.0, "Linking ranked fighters that were not identified when their snapshot was stored")
     relinked = relink_ranking_entries()
     progress(0.2, "Resolving nationalities")
@@ -1242,7 +1265,7 @@ def step_finalize(progress: Progress = _noop, full: bool = False) -> dict[str, A
     progress(0.5, "Validating dataset")
     report = validate_core()
     db.set_meta("last_validation", report)
-    return {"relinked_ranking_entries": relinked, "nationality": nat, "validation": report}
+    return {"relinked_ranking_entries": relinked, "divisions_filled": divisions, "nationality": nat, "validation": report}
 
 
 def step_roster(progress: Progress, full: bool = False) -> dict[str, Any]:
