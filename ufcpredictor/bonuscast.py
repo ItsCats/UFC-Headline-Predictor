@@ -1303,9 +1303,10 @@ def _pair(a: str | None, b: str | None) -> str | None:
 
 def log_predictions(live: dict[str, Any]) -> dict[str, int]:
     """The latest prediction before each card, one ``bonus_log`` row per bout (frozen once the card starts)."""
-    from .live_record import _card_started
+    from .live_record import _card_started, lock
 
     db.init_db()
+    lock("bonuses", live.get("events") or [])
     now = db.utcnow_iso()
     version = (live.get("model") or {}).get("label") or f"bonuscast-{MODEL_VERSION}"
     rows = []

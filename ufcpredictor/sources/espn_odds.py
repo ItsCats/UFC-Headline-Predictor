@@ -58,6 +58,7 @@ from typing import Any, Callable, Iterable
 
 from .. import db
 from ..errors import SourceUnavailableError, UFCPError
+from ..fight_day import page_ttl
 from ..http import HttpClient
 from ..ingest.normalize import normalize_name
 from ..logging_setup import get_logger
@@ -70,7 +71,7 @@ CORE_EVENT_URL = "https://sports.core.api.espn.com/v2/sports/mma/leagues/ufc/eve
 ODDS_URL = CORE_EVENT_URL + "/competitions/{competition_id}/odds"
 BACKFILL_FROM = "2015-01-01"          # first season of the model's out-of-sample test period
 STATUS_VERSION = "2"                  # 2: also total-rounds / method-of-victory / opening lines (bout_props)
-UPCOMING_TTL = 6 * 3600.0             # the daily step re-reads lines at most every 6 h
+UPCOMING_TTL = 6 * 3600.0             # the daily step re-reads lines at most every 6 h (refresh runs: see page_ttl)
 # bounds on the bookmaker margin (sum of the implied probabilities); outside them the prices are garbage
 MIN_OVERROUND, MAX_OVERROUND = 0.97, 1.30
 
@@ -554,19 +555,20 @@ def update_upcoming(http: HttpClient | None = None, now: datetime | None = None,
     http = E._client(http)
     now = now or _now()
     since = (now - timedelta(days=2)).date().isoformat()
-    events = db.query("SELECT DISTINCT espn_id FROM events WHERE espn_id IS NOT NULL AND status != 'cancelled' "
-                      "AND (status='scheduled' OR date >= ?) ORDER BY date", (since,))
+    events = db.query("SELECT espn_id, MIN(date) AS date FROM events WHERE espn_id IS NOT NULL AND status != 'cancelled' "
+                      "AND (status='scheduled' OR date >= ?) GROUP BY espn_id ORDER BY date", (since,))
     linker = _Linker()
     out = {"events": 0, "bouts": 0, "with_line": 0, "failed": 0}
     for k, ev in enumerate(events):
         eid = ev["espn_id"]
         if progress:
             progress(k / max(1, len(events)), f"ESPN lines: upcoming event {k + 1}/{len(events)}")
+        ttl = page_ttl(UPCOMING_TTL, ev["date"], now)     # a refresh run just before the card needs the lines of now
         try:
-            comps = _fetch_event(http, eid, UPCOMING_TTL)
+            comps = _fetch_event(http, eid, ttl)
             # lines of bouts that have started are never read here (they could be in-play); a bout without a
             # pre-fight capture gets ESPN's archived line from the backfill once the event is over
-            odds = {c["competition_id"]: _fetch_odds(http, eid, c["competition_id"], UPCOMING_TTL, c["athletes"])
+            odds = {c["competition_id"]: _fetch_odds(http, eid, c["competition_id"], ttl, c["athletes"])
                     for c in comps if c["has_odds"] and not _started(c, now)}
             odds = {cid: o for cid, o in odds.items() if o is not None}    # no line now: keep an earlier capture
             names = _names_for(http, linker, (a for c in comps for a in c["athletes"]))

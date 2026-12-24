@@ -53,11 +53,14 @@ FEATURES = [
     "origin_tuf",
     # CrownCast 2.5: in-house title-shot base rates of the fighter's rank bucket and division (see BASE_RATE_FEATURES)
     "br_shot6", "br_shot12", "br_win12",
+    # CrownCast 3.0: FightMatrix rating and division rank (all of MMA) after the last card before the snapshot, and how
+    # far the fighter is behind the division's best (hidden inputs: never shown)
+    "fm_elo", "fm_lrank", "fm_gap_top",
 ]
 # interactions with log(horizon) let one shared model bend with the horizon (young prospects rise over time; the
 # base rates describe the next 6-12 months, so their weight can fade with the horizon)
 HORIZON_INTERACT = ["age", "n_fights", "tenure_years", "elo_rank_div", "rank_eff", "elo_gap_top", "division_age",
-                    "br_shot6", "br_shot12", "br_win12"]
+                    "br_shot6", "br_shot12", "br_win12", "fm_gap_top"]
 
 
 # ------------------------------------------------------------------------------------------ origins
@@ -124,7 +127,7 @@ def _origins() -> dict[str, list[tuple[str, str]]]:
 
 
 # ------------------------------------------------------------------------------------------ panel
-def _snapshot(ctx, snap: str, origins: dict) -> pd.DataFrame:
+def _snapshot(ctx, snap: str, origins: dict, fm=None) -> pd.DataFrame:
     """Point-in-time features of every active non-champion fighter at ``snap`` (index = fighter_id)."""
     from .features.builder import EventSpec
 
@@ -136,6 +139,13 @@ def _snapshot(ctx, snap: str, origins: dict) -> pd.DataFrame:
     ff["division_size"] = ff.groupby("division")["n_fights"].transform("size").astype(float)
     # Elo relative to the division's best (raw Elo drifts upward over the decades)
     ff["elo_gap_top"] = ff.groupby("division")["elo"].transform("max") - ff["elo"]
+    if fm is None:
+        from .sources.fightmatrix import RatingHistory
+
+        fm = RatingHistory()
+    v = np.array([fm.at(f, snap) for f in ff.index], dtype=float).reshape(len(ff), 2)
+    ff["fm_elo"], ff["fm_lrank"] = v[:, 0], v[:, 1]
+    ff["fm_gap_top"] = ff.groupby("division")["fm_elo"].transform("max") - ff["fm_elo"]
     # years since the division's first UFC title fight (new divisions crown first champions from a small pool)
     first_title = {}
     for e in ctx.champs.events:
@@ -377,7 +387,9 @@ def build_panel(ctx=None, progress=None, rate_rows: pd.DataFrame | None = None) 
 
     progress = progress or (lambda p, m: log.info("[%3.0f%%] %s", 100 * p, m))
     ctx = ctx or FeatureContext()
-    origins = _origins()
+    from .sources.fightmatrix import RatingHistory
+
+    origins, fm = _origins(), RatingHistory()
     wins = _title_wins(ctx)
     if rate_rows is None:
         progress(0.0, "Title-shot base rates")
@@ -387,7 +399,7 @@ def build_panel(ctx=None, progress=None, rate_rows: pd.DataFrame | None = None) 
     for i, y in enumerate(years):
         progress(0.8 * i / len(years), f"Champion-forecast snapshot {y}")
         snap = f"{y}-01-01"
-        ff = _title_picture(ctx, snap, _snapshot(ctx, snap, origins), title_shot_rates(rate_rows, snap))
+        ff = _title_picture(ctx, snap, _snapshot(ctx, snap, origins, fm), title_shot_rates(rate_rows, snap))
         ff = ff[(ff["is_champion"] == 0) & (ff["is_interim"] == 0)]
         first = []
         for fid in ff.index:
@@ -978,7 +990,8 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
                         "division over that horizon (only one belt per division). Fighters who are no longer on the "
                         "UFC roster (retired or released, per Wikipedia's 'List of current UFC fighters') are left "
                         "out before the caps are applied. A booked title fight adds the chance of winning it (the "
-                        "fight-pick model blended with Elo recalibrated on past title fights). Past forecasts above "
+                        "fight-pick model, with who the betting favourite is when there is a line, blended with Elo "
+                        "recalibrated on past title fights). Past forecasts above "
                         f"{TAIL_THRESHOLD:.0%} were overconfident, so no forecast exceeds the upper 90% bound of how "
                         "often such forecasts came true (" + ", ".join(f"{k} y: {v:.0%}" for k, v in tail_caps.items())
                         + "), except the chance of winning a booked title fight. A per-horizon Platt recalibration "
@@ -989,7 +1002,8 @@ def forecast(progress: Callable[[float, str], None] | None = None) -> dict[str, 
                    f"{FIRST_SNAPSHOT_YEAR} who was not champion at the time. P(title within k years) = "
                    "1 - product of (1 - yearly hazard). Features are point-in-time (record, Elo, rank, age, "
                    "activity, finishing/striking/grappling, headlining and title history, division size, Contender "
-                   "Series / TUF origin, how often fighters of the same rank and division got a title shot and won a "
+                   "Series / TUF origin, a rating that also counts fights outside the UFC, "
+                   "how often fighters of the same rank and division got a title shot and won a "
                    "title within a year - computed in-house from earlier rankings and title fights, recent years "
                    "weighted more). Evaluation: forecasts made in past years scored only with models, caps and "
                    "calibration fitted on outcomes known at that time."),

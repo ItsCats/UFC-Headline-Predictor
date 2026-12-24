@@ -9,9 +9,9 @@ the candidate rules, a returning veteran ...):
     P(X | F, T) = exp(s_X / tau) / (exp(c) + sum_k exp(s_k / tau)),   P(other) = exp(c) / (same denominator)
 
 This is the discrete-choice formulation of the headliner model (CardCast, ``docs/METHODOLOGY.md`` section 2) with
-one choice set per (fighter, date) instead of per event. The score ``s`` comes from a conditional logit or a
-LightGBM row model (whichever has the lower out-of-sample log loss) and ``tau`` / ``c`` from the shared
-``SoftmaxCalibrator`` fitted on a held-out year.
+one choice set per (fighter, date) instead of per event. The score ``s`` comes from a conditional logit, a LightGBM row
+model or the weighted average of the two (whichever has the lowest out-of-sample log loss) and ``tau`` / ``c`` from the
+shared ``SoftmaxCalibrator`` fitted on a held-out year.
 
 Candidates (same rules in the backtest and live)
 -----------------------------------------------
@@ -55,8 +55,8 @@ from .logging_setup import get_logger
 
 log = get_logger("matchcast")
 
-MODEL_VERSION = 2            # internal version -> public "MatchCast 1.5" (model_names.py); 2: cancelled pairings,
-                             # title eliminators
+MODEL_VERSION = 3            # internal version -> public "MatchCast 2.0" (model_names.py); 2: cancelled pairings,
+                             # title eliminators; 3: FightMatrix closeness, rivals, averaged scorers, headlines
 HORIZON_DAYS = 60            # predictions are made at least this many days before the bout
 MAX_LEAD_DAYS = 240          # pairings public earlier than this before the bout are left out of the backtest
 BOOKED_PROXY_DAYS = 56       # backtest: a real bout within this many days of T was already announced at T
@@ -73,7 +73,10 @@ NEG_SAMPLE = 40              # alternatives sampled per training choice set (uni
 TOP_N = 10
 UNRANKED = 20.0
 CALL_MIN_DAYS = 60           # a "called it" needs the #1 prediction this many days before the bout was announced
-DEFAULT_KIND = "lgbm"        # scorer used when no backtest has chosen one yet
+KINDS = ("clogit", "lgbm", "blend")
+BLEND = (("lgbm", 0.7), ("clogit", 0.3))      # "blend": each scorer over its calibration temperature, weighted
+DEFAULT_KIND = "blend"       # scorer used when no backtest has chosen one yet
+RIVAL_ELO, RIVAL_DAYS, RIVAL_FM = 40.0, 60.0, 80.0    # how fast an alternative stops being "close" (see x_rivals)
 
 FEATURES = [
     # rankings and the title picture
@@ -107,7 +110,16 @@ FEATURES = [
     "x_main_events", "main_events_gap",
     # division
     "same_division", "x_heavier", "x_lighter",
+    # MatchCast 2.0: FightMatrix rating / division rank (all of MMA, after the last card before T) and how many
+    # candidates are about as good and as rested as X (more rivals = less likely that it is X)
+    "fm_elo_gap", "fm_x_elo", "fm_rank_gap", "fm_x_rank", "x_rivals", "x_rivals_fm",
 ]
+# Carried next to FEATURES but not read by the scorers: 1 when a booking headline names both fighters
+# (sources/news.py). The headlines are dense only since 2025, too short for the scorers to learn from, so they enter as
+# one weight fitted on the calibration year (``MatchCastModel.news_w``).
+SIGNALS = ["nw_booking"]
+NEWS_MIN_PAIRS = 25          # flagged pairs needed in the calibration year, else weight 0
+NEWS_MAX_W, NEWS_L2 = 4.0, 0.002
 
 # Feature groups added in MatchCast 1.5 (ablation in docs/METHODOLOGY.md section 12). Also tested and left out:
 # Wikidata regional ties of both fighters to cards held 0-45 days ahead (worse log loss) and all-language pageviews
@@ -355,6 +367,11 @@ class MatchCastData:
         except Exception as exc:          # pragma: no cover - glicko is optional
             log.warning("Glicko ratings unavailable: %s", exc)
             self.ratings = None
+        from .sources.fightmatrix import RatingHistory
+        from .sources.news import Headlines
+
+        self.fm = RatingHistory()
+        self.news = Headlines()
         ev = db.query("SELECT date, country FROM events WHERE country IS NOT NULL AND status != 'cancelled' ORDER BY date")
         self.ev_dates = [e["date"] for e in ev]
         self.ev_countries = [e["country"] for e in ev]
@@ -430,6 +447,8 @@ class MatchCastData:
                              "fight_night", None)
             ff = self.ctx.fighter_frame(spec, cutoff, bookings={})
             ff["glicko"] = [self.glicko(f, cutoff) for f in ff.index]
+            fm = np.array([self.fm.at(f, cutoff) for f in ff.index], dtype=float).reshape(len(ff), 2)
+            ff["fm_elo"], ff["fm_lrank"] = fm[:, 0], fm[:, 1]
             if len(self._frames) > 64:
                 self._frames.clear()
             self._frames[cutoff] = ff
@@ -590,7 +609,8 @@ def pair_features(data: MatchCastData, ff: pd.DataFrame, fa: np.ndarray, xa: np.
     cl, cr = opt("contract_last_fight"), opt("contract_resigned")
     P["f_contract_last"], P["x_contract_last"], P["x_contract_resigned"] = cl[fa], cl[xa], cr[xa]
 
-    P.update(style_pair_columns(data, ff, fa, xa, cutoff))
+    if set(FEATURES) & {c for g in STYLE_GROUPS for c in NEW_FEATURE_GROUPS[g]}:      # not adopted: only when re-measured
+        P.update(style_pair_columns(data, ff, fa, xa, cutoff))
 
     nfi, ten, age = _col(ff, "n_fights"), _col(ff, "tenure_years"), _col(ff, "age")
     P["f_n_fights"], P["x_n_fights"] = nfi[fa], nfi[xa]
@@ -601,6 +621,9 @@ def pair_features(data: MatchCastData, ff: pd.DataFrame, fa: np.ndarray, xa: np.
     P["prospect_vs_vet"] = (((nfi[fa] <= 3) & (nfi[xa] >= 10)) | ((nfi[xa] <= 3) & (nfi[fa] >= 10))).astype(float)
     me = _col(ff, "main_events")
     P["x_main_events"], P["main_events_gap"] = me[xa], np.abs(me[fa] - me[xa])
+    fe, fr = opt("fm_elo"), opt("fm_lrank")
+    P["fm_elo_gap"], P["fm_x_elo"] = np.abs(fe[fa] - fe[xa]), fe[xa] - fe[fa]
+    P["fm_rank_gap"], P["fm_x_rank"] = np.abs(fr[fa] - fr[xa]), fr[xa]
     P["same_division"] = same_div.astype(float)
     di = np.array([DIVISION_INDEX.get(d, np.nan) if isinstance(d, str) else np.nan for d in div], dtype=float)
     P["x_heavier"] = (di[xa] > di[fa]).astype(float)
@@ -625,9 +648,19 @@ def pair_features(data: MatchCastData, ff: pd.DataFrame, fa: np.ndarray, xa: np.
             inv[o].append((int(j), r, k))
     starts = np.flatnonzero(np.r_[True, fa[1:] != fa[:-1]])
     ends = np.r_[starts[1:], n]
+    P["x_rivals"], P["x_rivals_fm"], P["nw_booking"] = np.zeros(n), np.zeros(n), np.zeros(n)
+    dx, mx = ds[xa], fe[xa]
+    for s, e in zip(starts, ends):
+        a, b, c = ex[s:e, None], dx[s:e, None], mx[s:e, None]
+        P["x_rivals"][s:e] = np.nansum(np.exp(-np.abs(a - a.T) / RIVAL_ELO - np.abs(b - b.T) / RIVAL_DAYS), axis=1)
+        P["x_rivals_fm"][s:e] = np.nansum(np.exp(-np.abs(c - c.T) / RIVAL_FM), axis=1)
     for s, e in zip(starts, ends):
         f = ids[fa[s]]
         row_of = {int(xa[r]): r for r in range(s, e)}
+        for o in data.news.partners(f, cutoff, data.last_bout(f, cutoff)[0]):
+            j = row_of.get(_pos_of(ff, o))
+            if j is not None:
+                P["nw_booking"][j] = 1.0
         bo = data.bouts_of.get(f)
         if bo:
             i_cut = bisect.bisect_left(bo[0], cutoff)
@@ -677,7 +710,7 @@ def pair_features(data: MatchCastData, ff: pd.DataFrame, fa: np.ndarray, xa: np.
                     P["x_lost_to_f_victim"][j] = 1.0
                 if k == 0:
                     P["x_last_opp_common"][j] = 1.0
-    return pd.DataFrame({c: np.asarray(P[c], dtype=np.float32) for c in FEATURES})
+    return pd.DataFrame({c: np.asarray(P[c], dtype=np.float32) for c in [*FEATURES, *SIGNALS]})
 
 
 def _style_dist(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -889,20 +922,30 @@ def baseline_scores(name: str, X: pd.DataFrame) -> np.ndarray:
     return np.zeros(len(X))
 
 
+def _tilt(p: np.ndarray, po: np.ndarray, z: np.ndarray, code: np.ndarray, w: float) -> tuple[np.ndarray, np.ndarray]:
+    """Probabilities with the odds of the flagged candidates multiplied by exp(w), each choice set renormalised."""
+    q = p * np.exp(w * z)
+    s = np.bincount(code, q) + po
+    return q / s[code], po / s
+
+
 class MatchCastModel:
-    """Scorer (conditional logit or LightGBM rows) + softmax calibrator with the "other" outcome."""
+    """Scorer (conditional logit, LightGBM rows, or the weighted average of both: ``BLEND``) + softmax calibrator with
+    the "other" outcome."""
 
     def __init__(self, kind: str = "clogit"):
         self.kind = kind
+        self.parts: list[MatchCastModel] = []        # "blend" only
         self.model = None
         self.cal = None
+        self.news_w = 0.0            # log-odds a booking headline naming both fighters adds to the pair
         self.features = list(FEATURES)
 
     def _make(self):
         from .models import ConditionalLogit, LGBMBinary
 
         if self.kind == "clogit":
-            return ConditionalLogit(l2=1.0, outside_option=False)
+            return ConditionalLogit(l2=1.0, outside_option=False, posterior=False)
         if self.kind == "lgbm":
             return LGBMBinary(n_estimators=400, learning_rate=0.05, num_leaves=31, min_child_samples=100,
                               early_stopping_rounds=40)
@@ -911,6 +954,8 @@ class MatchCastModel:
     def fit(self, train: ChoiceSets, calib: ChoiceSets, seed: int = 7) -> "MatchCastModel":
         from .models import SoftmaxCalibrator
 
+        if self.kind == "blend":
+            return self.from_parts([MatchCastModel(k).fit(train, calib, seed) for k, _ in BLEND], calib)
         self.features = [c for c in FEATURES if train.X[c].notna().any()]   # e.g. pageviews when not collected
         keep = _sample_alternatives(train, NEG_SAMPLE, seed)
         tr = _subset(train, keep)
@@ -926,17 +971,58 @@ class MatchCastModel:
         else:
             self.model.fit(tr.X[self.features], tr.y, tr.group)
         self.cal = SoftmaxCalibrator().fit(self.score(calib.X), calib.y, calib.group)
+        self.news_w = self._fit_news(calib)
         return self
 
+    def from_parts(self, parts: list["MatchCastModel"], calib: ChoiceSets) -> "MatchCastModel":
+        """The blend of two fitted scorers (in the order of ``BLEND``), calibrated again on ``calib``."""
+        from .models import SoftmaxCalibrator
+
+        self.parts = list(parts)
+        self.features = list(dict.fromkeys(c for m in parts for c in m.features))
+        self.cal = SoftmaxCalibrator().fit(self.score(calib.X), calib.y, calib.group)
+        self.news_w = self._fit_news(calib)
+        return self
+
+    def _fit_news(self, calib: ChoiceSets) -> float:
+        """The headline weight that fits the calibration year best (never negative; 0 with too few headlines)."""
+        z = calib.X["nw_booking"].to_numpy(dtype=float) if "nw_booking" in calib.X else np.zeros(len(calib.X))
+        if (z > 0).sum() < NEWS_MIN_PAIRS:
+            return 0.0
+        from scipy.optimize import minimize_scalar
+
+        p, po = self.cal.transform(self.score(calib.X), calib.group)
+        code = np.cumsum(np.r_[True, calib.group[1:] != calib.group[:-1]]) - 1
+        hit = np.bincount(code, calib.y) > 0
+
+        def loss(w: float) -> float:
+            q, qo = _tilt(p, po, z, code, w)
+            t = np.where(hit, np.bincount(code, q * calib.y), qo)
+            return float(-np.log(np.clip(t, 1e-9, 1)).mean() + NEWS_L2 * w * w)
+
+        return float(minimize_scalar(loss, bounds=(0.0, NEWS_MAX_W), method="bounded").x)
+
     def score(self, X: pd.DataFrame) -> np.ndarray:
+        if getattr(self, "parts", None):
+            return sum(w * m.score(X) / max(m.cal.T_ or 1.0, 1e-9) for m, (_, w) in zip(self.parts, BLEND))
         return np.asarray(self.model.score(X[self.features]), dtype=float)
 
     def predict(self, X: pd.DataFrame, group: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        return self.cal.transform(self.score(X), group)
+        p, po = self.cal.transform(self.score(X), group)
+        if getattr(self, "news_w", 0.0) and "nw_booking" in X:
+            code = np.cumsum(np.r_[True, group[1:] != group[:-1]]) - 1
+            p, po = _tilt(p, po, X["nw_booking"].to_numpy(dtype=float), code, self.news_w)
+        return p, po
 
     def contributions(self, X: pd.DataFrame) -> pd.DataFrame:
-        C = self.model.contributions(X[self.features])
-        return C.reindex(columns=self.features).fillna(0.0) / max(self.cal.T_ or 1.0, 1e-9)
+        if getattr(self, "parts", None):
+            C = sum(w * m.contributions(X).reindex(columns=self.features).fillna(0.0) for m, (_, w) in zip(self.parts, BLEND))
+        else:
+            C = self.model.contributions(X[self.features]).reindex(columns=self.features).fillna(0.0)
+        C = C / max(self.cal.T_ or 1.0, 1e-9)
+        if getattr(self, "news_w", 0.0) and "nw_booking" in X:
+            C["nw_booking"] = self.news_w * X["nw_booking"].to_numpy(dtype=float)
+        return C
 
 
 def _calibrated_baseline(name: str, calib: ChoiceSets, test: ChoiceSets) -> tuple[np.ndarray, np.ndarray]:
@@ -999,7 +1085,7 @@ def summarize(R: pd.DataFrame) -> dict[str, Any]:
             "in_candidates": float(R["rank"].notna().mean()), "mean_candidates": float(R["n_cand"].mean())}
 
 
-def backtest(cs: ChoiceSets, kinds: tuple[str, ...] = ("clogit", "lgbm"), first_year: int = FIRST_TEST_YEAR,
+def backtest(cs: ChoiceSets, kinds: tuple[str, ...] = KINDS, first_year: int = FIRST_TEST_YEAR,
              last_year: int | None = None, progress: Callable[[float, str], None] | None = None) -> dict[str, Any]:
     """Rolling origin by year of the prediction date: for test year Y the scorer is trained on prediction dates
     before Y-1 and calibrated on Y-1, using only bouts that took place before 1 January Y."""
@@ -1019,8 +1105,13 @@ def backtest(cs: ChoiceSets, kinds: tuple[str, ...] = ("clogit", "lgbm"), first_
         te = _subset(cs, row_year == Y)
         if int(tr.y.sum()) < 20 or int(ca.y.sum()) < 5 or not len(te.group):
             continue          # too little history to train / calibrate for this year
-        for k in kinds:
-            m = MatchCastModel(k).fit(tr, ca)
+        fitted: dict[str, MatchCastModel] = {}
+        for k in sorted(kinds, key=lambda k: k == "blend"):          # the blend reuses its two scorers
+            if k == "blend" and all(b in fitted for b, _ in BLEND):
+                m = MatchCastModel(k).from_parts([fitted[b] for b, _ in BLEND], ca)
+            else:
+                m = MatchCastModel(k).fit(tr, ca)
+            fitted[k] = m
             p, po = m.predict(te.X, te.group)
             R = group_outcomes(p, po, te)
             R["year"] = Y
@@ -1330,15 +1421,18 @@ FACTOR_GROUPS = {
     "opposition": ["f_opp_elo5", "x_opp_elo5", "opp_quality_gap"],
     "rematch": ["prior_meetings", "f_won_meetings", "x_won_meetings", "days_since_meeting", "last_meeting_inconclusive",
                 "last_meeting_title"],
-    "news": ["nf_listed_before", "nf_days_since_listed", "cancel_before", "cancel_days_since", "cancel_main"],
+    "news": ["nf_listed_before", "nf_days_since_listed", "cancel_before", "cancel_days_since", "cancel_main", "nw_booking"],
     "geo": ["same_nationality", "same_region", "home_event_both", "x_home_event"],
     "popularity": ["f_pv", "x_pv", "pv_gap"],
     "common": ["common_recent_opps", "x_beat_f_conqueror", "x_lost_to_f_victim", "x_last_opp_common"],
     "experience": ["f_n_fights", "x_n_fights", "n_fights_gap", "tenure_gap", "age_gap", "both_prospects",
                    "prospect_vs_vet", "x_main_events", "main_events_gap"],
     "division": ["same_division", "x_heavier", "x_lighter"],
+    "wider_mma": ["fm_elo_gap", "fm_x_elo", "fm_rank_gap", "fm_x_rank"],
+    "options": ["x_rivals", "x_rivals_fm"],
 }
 FACTOR_MIN = 0.05
+FM_CLOSE = 150.0             # rating gap up to which two fighters count as "similar" in the explanations
 
 
 def _rank_txt(r: int | None) -> str:
@@ -1434,6 +1528,11 @@ def factor_text(group: str, row: pd.Series, fi: dict, xi: dict, data: MatchCastD
             return (f"Rematch: {res} the first fight ({yr})", f"They met in {yr}.")
         return (f"Rematch: {'split' if fw == xw else 'series'} {fw}-{xw}", f"They have met {n} times, last in {yr}.")
     if group == "news":
+        if row.get("nw_booking", 0) > 0:
+            day = data.news.booked_pair(f, x, cutoff, data.last_bout(f, cutoff)[0])
+            on = f" ({date.fromisoformat(day):%B} {int(day[8:])})" if day else ""
+            return ("Named together in a booking headline", f"An MMA news headline put {fn} and {xn} in the same fight{on}. "
+                    "It is not official.")
         if row["nf_listed_before"] <= 0 and row.get("cancel_before", 0) > 0:
             d = row.get("cancel_days_since")
             ago = f", {_months(int(d))} ago" if d is not None and not pd.isna(d) else ""
@@ -1475,6 +1574,15 @@ def factor_text(group: str, row: pd.Series, fi: dict, xi: dict, data: MatchCastD
             return (f"Prospect vs veteran ({a} vs {b} UFC fights)", "The UFC rarely matches newcomers with veterans.")
         lab = "Similar experience" if abs(a - b) <= 4 else "Different experience"
         return (f"{lab} ({a} vs {b} UFC fights)", f"{fn} has {a} UFC fights, {xn} {b}.")
+    if group == "wider_mma":          # FightMatrix is a hidden input: who is close, never a value or the source
+        gap = row.get("fm_elo_gap")
+        if gap is None or pd.isna(gap) or (gap < FM_CLOSE) != positive:      # never "similar" as a reason against
+            return None
+        return ("Similar level across all of MMA" if positive else "Different level across all of MMA",
+                f"{fn} and {xn} rate {'close together' if positive else 'apart'} when fights outside the UFC count too.")
+    if group == "options":
+        return ("Few similar options" if positive else "Many similar options",
+                f"{'Few' if positive else 'Many'} other available fighters are about as good and as rested as {xn}.")
     if group == "division":
         if row["same_division"] > 0:
             return ("Same division", f"Both compete at {fi['division']}.")

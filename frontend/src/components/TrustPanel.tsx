@@ -84,7 +84,8 @@ export function TrustPanel() {
         <p className="tiny muted" style={{ margin: "12px 0 0" }}>
           {t.note}{" "}
           {t.version?.default === "stats" ? (
-            <>The default picks use public stats only: that version has more winners right live so far
+            <>The default picks are the stats-only ones. They never see the odds of the fight they pick, but one of their ratings looks at who
+              was favoured in each fighter's earlier fights. That version has more winners right live so far
               {t.version.live.n ? ` (${t.version.live.stats.winner_hits} of ${t.version.live.n}, against ${t.version.live.market.winner_hits} with betting odds)` : ""}.
               Tested on past fights, the version with betting odds picked the winner about as often as the favourite; the site switches to it by itself if
               it takes the lead.</>

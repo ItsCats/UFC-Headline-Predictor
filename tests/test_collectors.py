@@ -436,6 +436,7 @@ def test_export_does_not_leak_benchmark_data(tmp_db, tmp_path, monkeypatch):
     pipeline.update_all()                                   # the step summary lands in meta('last_update')
     out = tmp_path / "site"
     export_site(out)
+    assert '"cards":[]' in (out / "data" / "fight_day.json").read_text(encoding="utf-8")     # the fight-day timer reads it
     needles = ["polymarket", "gamma-api", "hidden_benchmark", "petr yan fight", "lightweight champion on"]
     hits = []
     for p in out.rglob("*"):

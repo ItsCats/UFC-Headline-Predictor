@@ -35,6 +35,7 @@ from urllib.parse import quote
 
 from .. import db
 from ..errors import BlockedError, NetworkError, ParseError, SourceUnavailableError, UFCPError
+from ..fight_day import page_ttl
 from ..http import FOREVER, HttpClient
 from ..logging_setup import get_logger
 from . import wiki_parsers as P
@@ -71,7 +72,7 @@ EVENTS_TITLE = "List of UFC events"
 PAGEVIEWS_FIRST_MONTH = "2015-07"
 META_RANKINGS_START = "2026-06-20"  # first day of the official Meta (Elo-based) rankings
 
-CURRENT_TTL = 3 * 3600          # current page text
+CURRENT_TTL = 3 * 3600          # current page text (10 minutes in a fight-day refresh run: fight_day.page_ttl)
 LOOKUP_TTL = 6 * 3600           # "which revision was live at T" for recent T
 TITLES_TTL = 7 * 24 * 3600      # title resolution
 MAX_TITLES_PER_QUERY = 50
@@ -204,7 +205,7 @@ class WikipediaClient:
     def current_wikitext(self, title: str) -> dict[str, Any]:
         """Latest revision of ``title`` (redirects followed): ``{"title","revid","timestamp","wikitext"}``."""
         data = self._api({"prop": "revisions", "titles": title, "redirects": "1",
-                          "rvprop": "ids|timestamp|content", "rvslots": "main"}, cache_ttl=CURRENT_TTL)
+                          "rvprop": "ids|timestamp|content", "rvslots": "main"}, cache_ttl=page_ttl(CURRENT_TTL))
         rev = self._page_revision(data, title)
         if rev is None or rev.get("wikitext") is None:
             raise SourceUnavailableError(f"Wikipedia page '{title}' does not exist or has no content",

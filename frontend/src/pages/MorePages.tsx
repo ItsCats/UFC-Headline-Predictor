@@ -94,8 +94,9 @@ export function ResultsHub() {
                 <div><span className="muted small">Stats only{now("stats")}</span><strong>{summaryText(tot("summary_stats_only"))}</strong></div>
               </div>
               <p className="tiny muted" style={{ marginBottom: 0 }}>
-                {ver?.rule ? `${ver.rule} ` : ""}The version with betting odds also uses who the market favours when a fight has a line; the stats-only version
-                uses fight statistics alone. A few cards is a small sample - one card can swing either way by two or three fights. Draws, no
+                {ver?.rule ? `${ver.rule} ` : ""}The version with betting odds also uses who the market favours when a fight has a line. The
+                stats-only version never sees the odds of the fight it picks; since KnockoutCast 5.0, one of its ratings looks at who was
+                favoured in each fighter's earlier fights. A few cards is a small sample - one card can swing either way by two or three fights. Draws, no
                 contests and cancelled bouts are left out.
               </p>
             </Card>

@@ -14,7 +14,7 @@ import json
 import os
 import re
 import shutil
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -85,6 +85,23 @@ def _export_insight_filters(out: Path, progress) -> list[str]:
 def _write(path: Path, obj: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(sanitize(obj), separators=(",", ":"), default=str), encoding="utf-8")
+
+
+def fight_day_payload(today: date | None = None) -> dict[str, Any]:
+    """``data/fight_day.json``: name, date and start times (UTC) of the cards from yesterday to ten days ahead.
+
+    The workflow fight-day.yml reads it from the live site to refresh the site around each card (fight_day.py). It is
+    public: names and times only."""
+    from .sources.espn_odds import event_start_times
+
+    t = today or date.today()
+    cards = []
+    for e in db.query("SELECT event_id, name, date FROM events WHERE status IN ('scheduled', 'completed') AND date BETWEEN ? "
+                      "AND ? ORDER BY date, name", ((t - timedelta(days=1)).isoformat(), (t + timedelta(days=10)).isoformat())):
+        st = event_start_times(e["event_id"])
+        cards.append({"event": e["name"], "date": e["date"], "first_bout_utc": st["first_bout_utc"],
+                      "main_card_utc": st["main_card_utc"]})
+    return {"generated_at": db.utcnow_iso(), "cards": cards}
 
 
 SITE_URL = os.environ.get("UFCP_SITE_URL", "https://mmapredictor.net").rstrip("/")
@@ -212,6 +229,7 @@ def export_site(out: Path, progress: Callable[[float, str], None] | None = None,
     _write(d / "sources.json", {"sources": services.sources()})
     _write(d / "issues.json", {"issues": services.issues(limit=300)})
     _write(d / "divisions.json", {"divisions": services.divisions()})
+    _write(d / "fight_day.json", fight_day_payload())     # start times for the fight-day refreshes (fight-day.yml)
     rep = load_report()
     perf = dict(rep) if rep else {"available": False, "message": "No backtest has been run yet."}
     for k in ("ablations", "feature_importance", "factor_analysis", "candidate_recall", "comparison", "by_horizon",
@@ -241,8 +259,9 @@ def export_site(out: Path, progress: Callable[[float, str], None] | None = None,
     # fight picks (winner / method / round) for every announced bout of the upcoming events
     try:
         from .fight_picks import upcoming_picks
+        from .live_record import shown
 
-        picks = upcoming_picks()
+        picks = shown("picks", upcoming_picks())          # once a card has started: the locked picks
         for pk in picks:
             _write(d / "picks" / f"{safe_name(pk['event']['event_id'])}.json", pk)
         _write(d / "picks" / "index.json", {"events": [{"event_id": pk["event"]["event_id"], "name": pk["event"]["name"],
@@ -269,7 +288,11 @@ def export_site(out: Path, progress: Callable[[float, str], None] | None = None,
         from . import bonuscast
 
         if bonuscast.load() is not None:
-            idx_b, files_b = bonuscast.export_payloads(bonuscast.live_predictions())
+            from .live_record import shown
+
+            live_b = bonuscast.live_predictions()
+            live_b["events"] = shown("bonuses", live_b["events"])
+            idx_b, files_b = bonuscast.export_payloads(live_b)
             for eid, payload in files_b.items():
                 _write(d / "bonuses" / f"{safe_name(eid)}.json", payload)
             _write(d / "bonuses" / "index.json", idx_b)

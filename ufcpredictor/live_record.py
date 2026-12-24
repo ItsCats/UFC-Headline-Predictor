@@ -73,14 +73,13 @@ def _match(r: dict, f1_id, f1_name, f2_id, f2_name, winner_id, winner_name) -> t
 
 # --------------------------------------------------------------------------- logging
 def _card_started(ev: dict) -> bool:
-    """True once the event's first bout has begun (ESPN start time; without one, from noon UTC on fight day)."""
+    """True once the event's first bout has begun.
+
+    ESPN's start time decides alone when it is known: the event's date is local, so a Sunday card in Australia starts
+    while its date is still tomorrow in UTC, and a late US card when it is already yesterday. Without a start time the
+    date decides, from noon UTC on fight day."""
     from datetime import datetime, timezone
 
-    today = date.today().isoformat()
-    if not ev.get("date") or ev["date"] > today:
-        return False
-    if ev["date"] < today:
-        return True
     now = datetime.now(timezone.utc)
     try:
         from .sources import espn_odds
@@ -90,7 +89,30 @@ def _card_started(ev: dict) -> bool:
             return now >= datetime.fromisoformat(st.replace("Z", "+00:00"))
     except Exception:
         pass
-    return now.hour >= 12
+    today = date.today().isoformat()
+    if not ev.get("date") or ev["date"] > today:
+        return False
+    return ev["date"] < today or now.hour >= 12
+
+
+def lock(kind: str, cards: list[dict]) -> None:
+    """Keep the payload of every card that has not started; its last copy is what the site shows from then on."""
+    rows = [{"event_id": c["event"]["event_id"], "kind": kind, "event_date": c["event"]["date"], "payload": json.dumps(c, default=str),
+             "made_at": db.utcnow_iso()} for c in cards if not _card_started(c["event"])]
+    with db.session() as conn:
+        db.upsert_many(conn, "locked_cards", rows, ["event_id", "kind"], update_cols=["event_date", "payload", "made_at"])
+        conn.execute("DELETE FROM locked_cards WHERE event_date < ?", ((date.today() - timedelta(days=30)).isoformat(),))
+
+
+def shown(kind: str, cards: list[dict]) -> list[dict]:
+    """The cards as the site shows them: a card that has started keeps its last payload from before the first bout, like
+    the record does, so a refresh during the card cannot change a pick."""
+    out = []
+    for c in cards:
+        rows = (db.query("SELECT payload FROM locked_cards WHERE event_id=? AND kind=?", (c["event"]["event_id"], kind))
+                if _card_started(c["event"]) else [])
+        out.append(json.loads(rows[0]["payload"]) if rows else c)
+    return out
 
 
 def log_fight_picks() -> dict[str, int]:
@@ -100,7 +122,9 @@ def log_fight_picks() -> dict[str, int]:
     db.init_db()
     now = db.utcnow_iso()
     first_rows, last_rows = [], []
-    for card in upcoming_picks():
+    cards = upcoming_picks()
+    lock("picks", cards)
+    for card in cards:
         ev = card["event"]
         if _card_started(ev):   # picks are frozen once the card begins (fight-night rebuilds must not change them)
             continue
@@ -174,13 +198,14 @@ def _espn_results(event_id: str, event_date: str) -> list[dict]:
 
 def score_fight_picks() -> dict[str, int]:
     """Score logged picks whose event has taken place (UFCStats results; ESPN for the first days after a card)."""
-    today = date.today().isoformat()
-    # fight night: a card that started yesterday (UTC) or today can already have results
+    # fight night: a card that started yesterday (UTC) or today can already have results, and so can one dated tomorrow
+    # (a Sunday card in Australia starts on Saturday UTC); a card that has not started has none and stays pending
+    latest = (date.today() + timedelta(days=1)).isoformat()
     # also re-check bouts an earlier run closed as "cancelled" although they had a winner but no method yet (ESPN posts
     # the winner of a fight before its method)
     rows = db.query("""SELECT rowid, * FROM pick_log WHERE event_date <= ? AND (scored_at IS NULL OR
                        (status='no_contest_or_cancelled' AND actual_winner_id IS NOT NULL AND actual_method IS NULL))""",
-                    (today,))
+                    (latest,))
     espn_cache: dict[str, list[dict]] = {}
     scored = cancelled = 0
     updates, reopen = [], []

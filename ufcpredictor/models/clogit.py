@@ -52,13 +52,14 @@ class ConditionalLogit(ChoiceModel):
     clip:            clipping of the standardised features (in sd).
     tol:             L-BFGS projected-gradient tolerance (on the per-group-averaged objective).
     random_state:    seed for :meth:`posterior_samples` / :meth:`posterior_interval`.
+    posterior:       False skips the Laplace covariance (slow on many rows) when only the scores are needed.
     """
 
     name = "conditional_logit"
 
     def __init__(self, l2: float = 1.0, max_iter: int = 500, *, alpha_l2: float = 1e-2,
                  outside_option: bool = True, clip: float = 6.0, tol: float = 1e-7,
-                 random_state: int = 0) -> None:
+                 random_state: int = 0, posterior: bool = True) -> None:
         super().__init__()
         if l2 < 0 or alpha_l2 < 0:
             raise ValueError("l2 and alpha_l2 must be non-negative")
@@ -69,6 +70,7 @@ class ConditionalLogit(ChoiceModel):
         self.clip = float(clip)
         self.tol = float(tol)
         self.random_state = int(random_state)
+        self.posterior = bool(posterior)
         self.params = dict(l2=self.l2, max_iter=self.max_iter, alpha_l2=self.alpha_l2,
                            outside_option=self.outside_option, clip=self.clip, tol=self.tol,
                            random_state=self.random_state)
@@ -153,11 +155,12 @@ class ConditionalLogit(ChoiceModel):
         self.coef_ = pd.Series(theta[:p_dim], index=names, name="coef")
         self.alpha_ = float(theta[p_dim]) if self.outside_option else float("-inf")
 
-        H = self._hessian(Z, theta, off, gi, w_row, w_grp)
-        self.cov_ = self._invert(H)
-        sd = np.sqrt(np.clip(np.diag(self.cov_), 0, None))
-        self.se_ = pd.Series(sd[:p_dim], index=names, name="se")
-        self.alpha_se_ = float(sd[p_dim]) if self.outside_option else float("nan")
+        if self.posterior:
+            H = self._hessian(Z, theta, off, gi, w_row, w_grp)
+            self.cov_ = self._invert(H)
+            sd = np.sqrt(np.clip(np.diag(self.cov_), 0, None))
+            self.se_ = pd.Series(sd[:p_dim], index=names, name="se")
+            self.alpha_se_ = float(sd[p_dim]) if self.outside_option else float("nan")
 
         self.fit_info_ = {
             "n_rows": int(len(y_arr)), "n_groups": gi.n_groups, "n_features_in": len(self.feature_names_),

@@ -32,8 +32,9 @@ from .builder import (PROMO_PAIR_GROUPS, EventSpec, FeatureContext, article_for_
 from .candidates import FighterScorer, generate_pairs
 
 log = get_logger("features.dataset")
-FEATURE_VERSION = "f11"   # f6: as-of nationality/popularity availability, champion overrides; f10: next-fight features;
-#                          f11 (CardCast 6.0): Wikidata regional ties + cancelled pairings (booking_notes)
+FEATURE_VERSION = "f12"   # f6: as-of nationality/popularity availability, champion overrides; f10: next-fight features;
+#                          f11 (CardCast 6.0): Wikidata regional ties + cancelled pairings (booking_notes);
+#                          f12 (CardCast 6.5): MatchCast's pair score (pair_scores.py), host country / region left out
 HARD_NEGATIVES = 30
 STAGE_A_NEGATIVES = 100
 STAGE_A_START = "2005-01-01"
@@ -124,7 +125,9 @@ def fingerprint(cfg: ModelConfig) -> str:
                 # batch-3 inputs: bonuses, follower counts, venue capacity, contract status
                 "SELECT (SELECT COUNT(*) FROM bonus_awards), (SELECT COUNT(*) FROM wikidata_followers), "
                 "(SELECT COUNT(*) FROM event_venues), (SELECT COUNT(capacity) FROM venue_capacity), "
-                "(SELECT COUNT(visible_from) FROM contract_notes)"):
+                "(SELECT COUNT(visible_from) FROM contract_notes)",
+                # inputs of MatchCast's pair score
+                "SELECT (SELECT COUNT(*) FROM fightmatrix_ranks), (SELECT COUNT(*) FROM news_headlines)"):
         with db.reader() as conn:
             parts.append(str(tuple(conn.execute(sql).fetchone())))
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:16]
@@ -136,11 +139,14 @@ def fingerprint(cfg: ModelConfig) -> str:
 # CardCast 6.0 (f11, 2026-11-18): the regional-tie and cancelled-pairing columns are used; the title-eliminator columns
 # did not help in the ablation (docs/METHODOLOGY.md "Wikidata, multi-language pageviews and booking notes"), and the
 # all-language pageview columns stay out until a backtest with full pageview coverage has tested them.
+# CardCast 6.5 (f12, 2026-12-24): the host-country and region counts score worse than leaving them out (log loss -0.024,
+# -0.039 to -0.009, 30 days ahead); the fighter-level host inputs of the retrieval model stay.
 # Batch-3 data (2026-11-19: bonuses, follower counts, venue capacity, contract status - PROMO_PAIR_GROUPS) did not
 # help in the conditional-logit ablation either (METHODOLOGY "Batch-3 data"): computed and stored, not used.
 EXCLUDED_PAIR_FEATURES = ("roster_off_count", "recent_setback_count",
                           "pv_all_3m_max", "pv_all_3m_min", "pv_intl_3m_max", "pv_intl_3m_min", "pv_local_3m_max",
                           "pv_local_3m_min", "won_eliminator_count", "eliminator_x_title",
+                          "host_match_count", "host_x_fn", "host_x_numbered", "region_match_count", "cis_at_gulf_count",
                           *(c for cols in PROMO_PAIR_GROUPS.values() for c in cols))
 
 
@@ -153,7 +159,8 @@ class ProblemStore:
         stored = meta["columns"]
         self._keep = np.array([i for i, c in enumerate(stored) if c not in EXCLUDED_PAIR_FEATURES], dtype=int)
         self._all_kept = len(self._keep) == len(stored)
-        self.columns: list[str] = [stored[i] for i in self._keep]
+        self.extra: list[str] = meta.get("extra_columns", [])       # stored beside the matrices (mc_{year}.npz)
+        self.columns: list[str] = [stored[i] for i in self._keep] + self.extra
         self.stage_a_columns: list[str] = meta["stage_a_columns"]
         self.years: list[int] = meta["years"]
         self.groups = pd.DataFrame(meta["groups"])
@@ -166,13 +173,17 @@ class ProblemStore:
             p = self.root / f"{kind}_{y}.npz"
             if p.exists():
                 with np.load(p, allow_pickle=True) as z:
-                    parts.append({k: z[k] for k in z.files})
+                    d = {k: z[k] for k in z.files}
+                row = d.pop("row", None)              # train rows: their row in the year's full file
+                if not self._all_kept:
+                    d["X"] = d["X"][:, self._keep]
+                if self.extra:
+                    with np.load(self.root / f"mc_{y}.npz") as z:
+                        d["X"] = np.hstack([d["X"], z["S"] if kind == "full" else z["S"][row]])
+                parts.append(d)
         if not parts:
             return {}
-        out = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
-        if "X" in out and not self._all_kept:
-            out["X"] = out["X"][:, self._keep]
-        return out
+        return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
 
     def stage_a(self) -> dict[str, np.ndarray]:
         with np.load(self.root / "stage_a.npz", allow_pickle=True) as z:
@@ -254,7 +265,8 @@ def build(ctx: FeatureContext | None = None, cfg: ModelConfig | None = None,
                 X = pd.concat(stage_a_rows, ignore_index=True)[mask]
                 scorer = FighterScorer().fit(X, np.concatenate(stage_a_y)[mask], np.concatenate(stage_a_w)[mask])
         full_parts: dict[str, list] = {"X": [], "y": [], "group": [], "f1": [], "f2": [], "div": []}
-        train_parts: dict[str, list] = {"X": [], "y": [], "group": [], "offset": []}
+        train_parts: dict[str, list] = {"X": [], "y": [], "group": [], "offset": [], "row": []}
+        n_full = 0
         for ev in yevents:
             done += 1
             if done % 25 == 0:
@@ -314,6 +326,8 @@ def build(ctx: FeatureContext | None = None, cfg: ModelConfig | None = None,
                 train_parts["y"].append(y[idx])
                 train_parts["group"].append(np.full(len(idx), gid, dtype=np.int32))
                 train_parts["offset"].append(off)
+                train_parts["row"].append(n_full + idx)
+                n_full += len(P)
                 groups_meta.append(asdict(GroupMeta(
                     gid=gid, event_id=ev.event_id, event_name=ev.name, event_date=ev.date, event_type=ev.event_type,
                     country=ev.country, year=year, horizon=h, cutoff=cutoff, true1=t1, true2=t2,
@@ -331,12 +345,20 @@ def build(ctx: FeatureContext | None = None, cfg: ModelConfig | None = None,
             np.savez(root / f"train_{year}.npz", **{k: np.concatenate(v) for k, v in train_parts.items()})
     if columns is None:
         raise InsufficientDataError("No prediction problems could be built (empty candidate sets).")
+    from .. import pair_scores
+
+    try:
+        extra = pair_scores.add_to_store(root, groups_meta, ctx, progress=lambda p, m: progress(1.0, m))
+    except Exception as exc:       # better a headliner model without them than no training (and no site update) that day
+        log.error("MatchCast's pair scores failed, training without them: %s", exc, exc_info=True)
+        db.record_issue("features", "error", "matchcast_scores_missing", f"Headliner model trained without MatchCast's scores: {exc}")
+        extra = []
     XA_all = pd.concat(stage_a_rows, ignore_index=True)
     np.savez(root / "stage_a.npz", X=XA_all.to_numpy(dtype=np.float32), y=np.concatenate(stage_a_y),
              w=np.concatenate(stage_a_w), date=np.concatenate(stage_a_dates))
     recall = {str(h): {"pair_recall": v[0] / v[2] if v[2] else None,
                        "fighter_recall": v[1] / (2 * v[2]) if v[2] else None, "n": v[2]} for h, v in recall_acc.items()}
-    meta = {"fingerprint": fp, "columns": columns, "stage_a_columns": stage_a_cols,
+    meta = {"fingerprint": fp, "columns": columns, "extra_columns": extra, "stage_a_columns": stage_a_cols,
             "years": sorted({g["year"] for g in groups_meta}), "groups": groups_meta, "recall": recall,
             "config": asdict(cfg)}
     (root / "meta.json").write_text(json.dumps(meta, default=str), encoding="utf-8")

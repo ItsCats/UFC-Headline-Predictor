@@ -47,7 +47,11 @@ women's bout.
   (``styles.py``), the judges' round scores of earlier decisions (``sources/scorecards.py``), an age curve and the
   line move as a tree input or round signal were tested and left out (groups style / cards / age2, CARDS_DEC,
   MOVE_FEATURES).
-* KnockoutCast 5.0 tests (batch 3), all left out: travel and time zones from the Wikipedia training base
+* v9 (KnockoutCast 5.0): the odds-memory rating (``odds_memory.py``), a running rating of every fighter from the closing
+  odds, the one-sidedness and the result of *earlier* fights, in both variants. It decides only who wins: a second model
+  with it (``win_part``) gives the winner, the model without it the method shares. It never reads the odds of the bout
+  being picked. The Fight Simulator leaves it out. Closing odds go back to 2013 (``sources/odds_history.py``).
+* Batch 3 tests, all left out: travel and time zones from the Wikipedia training base
   (``travel.py``, group "travel"), the Nevada commission's official weigh-in margin (``sources/nac.py``, group
   "weighin", ``WI_NIGHT``), the camp's record from the Wikipedia infobox team (``camps.py``, group "camp") and the
   referee's tendencies in a fight-night layer only (``officials.py``, group "referee", ``REF_NIGHT``).
@@ -69,6 +73,7 @@ from .config import get_settings
 from .errors import InsufficientDataError
 from .logging_setup import get_logger
 from . import camps as _camps
+from . import odds_memory as _odds_memory
 from . import officials as _officials
 from . import travel as _travel
 from . import styles as _styles
@@ -127,15 +132,19 @@ TRAVEL_SIDE = list(_travel.TRAVEL_COLS)
 WEIGHIN_SIDE = ["wi_margin"]
 # the camp's record before the bout (camps.py; the Wikipedia infobox "team" of a revision before the bout)
 CAMP_SIDE = list(_camps.CAMP_COLS)
+# v9: the odds-memory rating (odds_memory.py): how strong the fighter looked in earlier fights - who was favoured, how
+# one-sided they were, who won. Read only by the winner part of the model (FightPickModel.win_part).
+OM_SIDE = list(_odds_memory.OM_SIDE)
 SIDE_COLS = (BASE_SIDE + EXTRA_SIDE + STATS2 + REPL_SIDE + FIGHT_WEEK_SIDE + PACE_SIDE + HOME_CROWD_SIDE + STYLE_SIDE
-             + CARD_SIDE + FM_SIDE + FM_ALL_SIDE + AGE2_SIDE + TRAVEL_SIDE + WEIGHIN_SIDE + CAMP_SIDE)
+             + CARD_SIDE + FM_SIDE + FM_ALL_SIDE + AGE2_SIDE + TRAVEL_SIDE + WEIGHIN_SIDE + CAMP_SIDE + OM_SIDE)
 V8_SIDE = STYLE_SIDE + CARD_SIDE + FM_SIDE + FM_ALL_SIDE + AGE2_SIDE + TRAVEL_SIDE + WEIGHIN_SIDE + CAMP_SIDE
 # the side columns the Fight Simulator's fighter snapshots carry: the v8 test columns stay out (the stats-only model
 # does not read them, and the snapshots would only grow)
 # (FightMatrix's all-fighter columns are the exception: the snapshots carry each fighter's rating after the last card
 # before the snapshot date, ``fightmatrix.current_ratings``)
 SIM_FM_SIDE = list(FM_ALL_SIDE)
-SIM_SIDE_COLS = [c for c in SIDE_COLS if c not in V8_SIDE] + SIM_FM_SIDE
+# The odds-memory rating stays out as well: a dream fight uses the model without it (free of any betting data).
+SIM_SIDE_COLS = [c for c in SIDE_COLS if c not in V8_SIDE and c not in OM_SIDE] + SIM_FM_SIDE
 # the betting market (ufcpredictor/sources/espn_odds.py): the no-vig pre-fight probability that corner A wins, its
 # log-odds (what the market blend uses) and whether a line exists. NaN / 0 without a line (ESPN has lines from 2019).
 MARKET_COLS = ["market_p_a", "market_logit_a", "has_market"]
@@ -181,7 +190,10 @@ GROUPS: dict[str, list[str]] = {
     "travel": TRAVEL_SIDE,
     "weighin": WEIGHIN_SIDE,
     "camp": CAMP_SIDE,
+    # v9: read by the winner part only (RATING_GROUP)
+    "odds_memory": OM_SIDE,
 }
+RATING_GROUP = "odds_memory"
 # groups left out of the production model (backtest 2015-2026, 5,819 bouts; see docs/METHODOLOGY.md section 11).
 # A group is adopted only when a paired bootstrap of the per-bout outcome log loss excludes zero. venue, adjusted and
 # glicko did not help in the v2 tests. stats2 (v3): -0.0061 (95% interval -0.0099 to -0.0023), adopted. replacement
@@ -218,7 +230,8 @@ def feature_signature() -> str:
     # v6: fight week - short-notice replacements (Wikipedia event articles) shift the winner probability
     # v7: the with-market variant pools its method with the total-rounds / method-of-victory odds ("+props")
     # v8: FightMatrix pre-fight rating and division rank of every fighter (group fm_all)
-    return "v8:" + ",".join(sorted(set(GROUPS) - set(EXCLUDED_GROUPS))) + "+market+fightweek" + (
+    # v9: closing lines since 2013 (sources/odds_history.py) and the odds-memory rating for the winner (win_part)
+    return "v9:" + ",".join(sorted(set(GROUPS) - set(EXCLUDED_GROUPS))) + "+market+fightweek" + (
         "+props" if PROPS_METHOD else "")
 
 
@@ -1043,11 +1056,12 @@ def _phys() -> tuple[dict, dict]:
 
 
 def _market_lines() -> dict[str, tuple[str | None, float]]:
-    """Pre-fight lines of completed bouts (``espn_odds.lines_by_bout``); empty when the source has none."""
+    """Pre-fight lines of completed bouts: the closing lines since 2013, ESPN's where that history has none
+    (``odds_history.all_lines``); empty when there are none."""
     try:
-        from .sources import espn_odds
+        from .sources import odds_history
 
-        return espn_odds.lines_by_bout()
+        return odds_history.all_lines()
     except Exception as exc:
         log.info("betting lines unavailable: %s", exc)
         return {}
@@ -1188,6 +1202,16 @@ def _attach_batch3(frame: pd.DataFrame, bases: list[str | None], venues: list[di
     frame["wi_margin"] = weighin_margin([math.nan if w is None else w for w in weights], weight_lbs)
 
 
+def _attach_rating(frame: pd.DataFrame, ids, when: str, om: "_odds_memory.OddsMemory | None", bout_ids=None) -> None:
+    """Add the odds-memory rating (v9) to a side frame, in place: the state before each completed bout, else the one
+    on the day ``when``."""
+    if om is None:
+        return
+    v = [om.before(f, b) for f, b in zip(ids, bout_ids)] if bout_ids is not None else [om.at(f, when) for f in ids]
+    for j, c in enumerate(OM_SIDE):
+        frame[c] = [float(x[j]) for x in v]
+
+
 def training_data(ctx, start: str = TRAIN_START) -> pd.DataFrame:
     """One row per completed decisive bout (orientation as listed) with features, outcome class, round, date."""
     b = ctx.history.bouts
@@ -1212,6 +1236,7 @@ def training_data(ctx, start: str = TRAIN_START) -> pd.DataFrame:
     venue_place = {r["event_id"]: _travel.place(_travel.venue_text(r["city"], r["region"], r["country"])) for r in evrows}
     lines = _market_lines()
     props = _market_props()
+    om = _odds_memory.OddsMemory(lines)
     parts = []
     for d, g in b.groupby("date", sort=True):
         ids = list(pd.unique(pd.concat([g["fighter1_id"], g["fighter2_id"]])))
@@ -1223,6 +1248,7 @@ def training_data(ctx, start: str = TRAIN_START) -> pd.DataFrame:
         bids = list(g["bout_id"])
         for frame, ids_ in ((A, f1), (B, f2)):
             _attach_sequential(frame, ids_, d, ratings, career, bids, pace)
+            _attach_rating(frame, ids_, d, om, bids)
             rp = [repl.before(bid, f, d) for bid, f in zip(bids, ids_)]
             frame["repl"] = [x[0] for x in rp]
             frame["repl_days"] = [x[1] for x in rp]
@@ -1323,6 +1349,9 @@ MARKET_BLEND_C = 1.0
 # of their backtest bouts, the stats model gave them 46%); the shift: winner log loss -0.0022 (docs/METHODOLOGY.md
 # section 11, "Fight week"). Fewer than FIGHT_WEEK_MIN_FLAGGED short-notice bouts to fit on: no shift.
 FIGHT_WEEK = True
+# v9: the winner probability comes from a second set of trees + regression that also reads the odds-memory rating; the
+# method shares stay those of the model without it (with the rating the method picks were 0.4 points worse).
+RATING = True
 FIGHT_WEEK_INNER_YEARS = 3
 FIGHT_WEEK_MIN_FLAGGED = 30
 FIGHT_WEEK_L2 = 1.0
@@ -1748,9 +1777,10 @@ class FightPickModel:
                  props_method: bool | None = None, props_round: bool | None = None, market_move: bool | None = None,
                  round_side=None, round_context=None, home_dec_mode: str = "dec", cards_dec: bool | None = None,
                  move_features: bool | None = None, round_extra=None, ref_night: bool | None = None,
-                 wi_night: bool | None = None):
+                 wi_night: bool | None = None, rating: bool | None = None):
         excl = tuple(EXCLUDED_GROUPS if excluded_groups is None else excluded_groups)
         self.fight_week = bool(FIGHT_WEEK if fight_week is None else fight_week)
+        self.rating = bool(RATING if rating is None else rating)
         self.home_dec = bool(HOME_DEC if home_dec is None else home_dec)
         self.home_dec_mode = home_dec_mode
         # the betting props (total rounds, method of victory, opening line) only ever feed the with-market variant
@@ -1833,7 +1863,7 @@ class FightPickModel:
                                market_features=self.market_features, fight_week=False, home_dec=False,
                                props_method=False, props_round=False, market_move=False, cards_dec=False,
                                move_features=getattr(self, "move_features", False), ref_night=False,
-                               wi_night=False)
+                               wi_night=False, rating=self.rating)
         inner._fit_outcome(tr)
         inner.blend = inner.fw = inner.hd = inner.pm = inner.cd = inner.rn = inner.wi = None
         p = inner.outcome_proba(va)
@@ -1884,32 +1914,51 @@ class FightPickModel:
         return 1 / (1 + np.exp(-(_logit(pa) + fw["beta"] * s)))
 
     def _fit_outcome(self, D: pd.DataFrame) -> "FightPickModel":
+        rating_cols = group_columns((RATING_GROUP,))
         drop = ((group_columns(self.excluded_groups) | set(PROP_COLS))
                 - (set(MOVE_COLS) if getattr(self, "move_features", False) else set())
                 | (set() if getattr(self, "market_features", True) else set(MARKET_COLS)))
         cols = [c for c in _feature_cols(D) if c not in drop]
-        self.cols = cols
+        self.cols = [c for c in cols if c not in rating_cols]
         self.imputer = Imputer().fit(D) if self.impute else None
         Di = self.prep(D)
         X = pd.concat([Di[cols], _swap(Di)[cols]], ignore_index=True)
         y = np.concatenate([D["y"].to_numpy(), np.array(SWAP)[D["y"].to_numpy()]])
-        self.outcomes = [_lgbm(6, s, self.params).fit(X, y) for s in self.seeds]
-        self.lr = None
+        part = self._fit_part(X, y, self.cols)
+        self.outcomes, self.lr, self.lr_cols = part["outcomes"], part["lr"], part["lr_cols"]
+        # the winner part (v9): the same recipe with the odds-memory rating as extra inputs
+        self.win_part = (self._fit_part(X, y, cols) if self.rating and len(cols) > len(self.cols)
+                         and X[[c for c in cols if c in rating_cols]].notna().any().all() else None)
+        return self
+
+    def _fit_part(self, X: pd.DataFrame, y: np.ndarray, cols: list[str]) -> dict[str, Any]:
+        """The trees and the logistic regression on ``cols`` (both corner orientations in ``X``)."""
+        part: dict[str, Any] = {"cols": cols, "outcomes": [_lgbm(6, s, self.params).fit(X[cols], y) for s in self.seeds],
+                                "lr": None, "lr_cols": None}
         if self.lr_weight > 0 and len(np.unique(y)) == 6:
             from sklearn.impute import SimpleImputer
             from sklearn.linear_model import LogisticRegression
             from sklearn.pipeline import make_pipeline
             from sklearn.preprocessing import StandardScaler
 
-            Xc = _clean_matrix(X)
-            # the market columns are known for a minority of the training bouts (lines since 2019) but are always
-            # filled (log-odds 0 = no information without a line), so they skip the coverage rule
+            Xc = _clean_matrix(X[cols])
+            # the market columns are known for a minority of the training bouts but are always filled (log-odds 0 = no
+            # information without a line), so they skip the coverage rule
             mk = set(MARKET_COLS) if self.market_lr else set()
-            self.lr_cols = [c for c in cols if (c in mk and c != "market_p_a") or
-                            (c not in MARKET_COLS and Xc[c].notna().mean() > LR_MIN_COVERAGE)]
-            self.lr = make_pipeline(SimpleImputer(strategy="median"), StandardScaler(),
-                                    LogisticRegression(C=LR_C, max_iter=500)).fit(Xc[self.lr_cols], y)
-        return self
+            part["lr_cols"] = [c for c in cols if (c in mk and c != "market_p_a") or
+                               (c not in MARKET_COLS and Xc[c].notna().mean() > LR_MIN_COVERAGE)]
+            part["lr"] = make_pipeline(SimpleImputer(strategy="median"), StandardScaler(),
+                                       LogisticRegression(C=LR_C, max_iter=500)).fit(Xc[part["lr_cols"]], y)
+        return part
+
+    def main_part(self) -> dict[str, Any]:
+        """The model without the odds-memory rating (method shares; the whole model for the Fight Simulator)."""
+        return {"cols": self.cols, "outcomes": self.outcomes, "lr": self.lr, "lr_cols": getattr(self, "lr_cols", None)}
+
+    def pick_part(self, X: pd.DataFrame) -> dict[str, Any]:
+        """The part that decides the winners of these bouts (and so explains the picks): the one with the rating, unless
+        a fighter has none."""
+        return self.win_part if self._rated(X).all() else self.main_part()
 
     def _fit_blend(self, inner: dict[str, Any] | None) -> dict[str, float] | None:
         """Market blend weights (a, b), chosen inside the training data: the outcome model refitted on all but the
@@ -1953,18 +2002,36 @@ class FightPickModel:
         """The first tree model (for callers that expect a single estimator)."""
         return self.outcomes[0]
 
-    def _proba_one(self, Xi: pd.DataFrame) -> np.ndarray:
-        p = np.mean([_full_proba(m, Xi[self.cols], 6) for m in self.outcomes], axis=0)
-        if self.lr is not None:
-            p = (1 - self.lr_weight) * p + self.lr_weight * self.lr.predict_proba(_clean_matrix(Xi[self.lr_cols]))
+    def _proba_one(self, Xi: pd.DataFrame, part: dict[str, Any] | None = None) -> np.ndarray:
+        part = part or self.main_part()
+        p = np.mean([_full_proba(m, Xi[part["cols"]], 6) for m in part["outcomes"]], axis=0)
+        if part["lr"] is not None:
+            p = (1 - self.lr_weight) * p + self.lr_weight * part["lr"].predict_proba(_clean_matrix(Xi[part["lr_cols"]]))
         return p
 
+    def _proba_both(self, Xi: pd.DataFrame, part: dict[str, Any] | None = None) -> np.ndarray:
+        return (self._proba_one(Xi, part) + self._proba_one(_swap(Xi), part)[:, SWAP]) / 2
+
+    def _rated(self, Xi: pd.DataFrame) -> np.ndarray:
+        """The bouts whose two fighters both carry an odds-memory rating (never a simulated fight's)."""
+        need = [f"{s}_{c}" for s in "ab" for c in OM_SIDE]
+        if getattr(self, "win_part", None) is None or any(c not in Xi for c in need):
+            return np.zeros(len(Xi), dtype=bool)
+        return Xi[need].notna().all(axis=1).to_numpy()
+
     def outcome_proba(self, X: pd.DataFrame) -> np.ndarray:
-        """(n, 6) averaged over both corner orientations; P(A wins) is then shifted for short-notice replacements
+        """(n, 6) averaged over both corner orientations; P(A wins) comes from the part with the odds-memory rating
+        where both fighters have one (each side keeps its method shares), is then shifted for short-notice replacements
         (``_fw_pa``) and, with a market blend, re-weighted on bouts with a line (``_blend_pa``), each keeping each
         side's method shares."""
         Xi = self.prep(X)
-        p = (self._proba_one(Xi) + self._proba_one(_swap(Xi))[:, SWAP]) / 2
+        p = self._proba_both(Xi)
+        k = self._rated(Xi)
+        if k.any():
+            pa = np.clip(p[:, :3].sum(axis=1), 1e-9, 1 - 1e-9)
+            pw = pa.copy()
+            pw[k] = np.clip(self._proba_both(Xi[k], self.win_part)[:, :3].sum(axis=1), 1e-9, 1 - 1e-9)
+            p = _rescale_sides(p, pa, pw)
         p = self._rn_p(Xi, p)
         p = self._wi_p(Xi, p)
         p = self._hd_p(Xi, p)
@@ -2260,6 +2327,8 @@ FACTORS: list[tuple[str, str, tuple[str, ...], tuple[str, str, str]]] = [
     # v8: FightMatrix's rating / rank (hidden input): the detail says who rates higher, never a number or the source
     ("wider_mma", "Record across all of MMA", ("fm_elo_all", "fm_lrank_all", "fm_elo", "fm_glicko", "fm_lrank", "fm_nr"),
      ("fm_elo_all", "wider", "")),
+    # v9: the odds-memory rating (hidden input): the detail says who rates higher and what it looks at, never a number
+    ("past_rating", "Rating from earlier fights", ("om", "om_sd"), ("om", "past", "")),
     # with-market variant only; the detail names the favourite, never a price
     ("market", "Betting favourite", ("market",), ("market", "favourite", "")),
 ]
@@ -2291,31 +2360,33 @@ def _contributions(model, X: pd.DataFrame) -> np.ndarray:
     SHAP values (averaged over the seeds) and, for the logistic part of the blend, coefficient x standardised value,
     each linearised through the softmax: d log(P_A/P_B) = sum_c (p_c/P_side) * phi_c."""
     Xi = model.prep(X)
-    n, nf = len(X), len(model.cols)
+    part = model.pick_part(Xi)
+    cols = part["cols"]
+    n, nf = len(X), len(cols)
     trees = np.zeros((n, nf))
-    for est in model.outcomes:
-        raw = est.predict(Xi[model.cols], pred_contrib=True)
+    for est in part["outcomes"]:
+        raw = est.predict(Xi[cols], pred_contrib=True)
         cls = [int(c) for c in est.classes_]
         arr = np.stack(raw, axis=1) if isinstance(raw, list) else np.asarray(raw).reshape(n, len(cls), nf + 1)
-        w = _side_weights(est.predict_proba(Xi[model.cols]), cls)
-        trees += np.einsum("nk,nkf->nf", w, arr[:, :, :nf]) / len(model.outcomes)
-    if getattr(model, "lr", None) is None:
-        return _blend_contributions(model, Xi, trees)
-    Xl = _clean_matrix(Xi[model.lr_cols])
-    z = model.lr[:-1].transform(Xl)                       # imputed + standardised
-    lr = model.lr[-1]
+        w = _side_weights(est.predict_proba(Xi[cols]), cls)
+        trees += np.einsum("nk,nkf->nf", w, arr[:, :, :nf]) / len(part["outcomes"])
+    if part["lr"] is None:
+        return _blend_contributions(model, Xi, trees, part)
+    Xl = _clean_matrix(Xi[part["lr_cols"]])
+    z = part["lr"][:-1].transform(Xl)                     # imputed + standardised
+    lr = part["lr"][-1]
     w = _side_weights(lr.predict_proba(z), [int(c) for c in lr.classes_])
     lin = np.einsum("nk,kf->nf", w, lr.coef_) * z
     out = (1 - model.lr_weight) * trees
-    idx = [model.cols.index(c) for c in model.lr_cols]
+    idx = [cols.index(c) for c in part["lr_cols"]]
     out[:, idx] += model.lr_weight * lin
-    return _blend_contributions(model, Xi, out)
+    return _blend_contributions(model, Xi, out, part)
 
 
-def _explain_cols(model) -> list[str]:
-    """The columns ``_contributions`` reports: the model's, plus the short-notice difference when the fight-week
-    shift uses it and the market log-odds when only the blend uses it."""
-    cols = list(model.cols)
+def _explain_cols(model, part: dict[str, Any]) -> list[str]:
+    """The columns ``_contributions`` reports: those of the deciding part (``pick_part``), plus the short-notice
+    difference when the fight-week shift uses it and the market log-odds when only the blend uses it."""
+    cols = list(part["cols"])
     if getattr(model, "fw", None) and "d_short_notice" not in cols:
         cols.append("d_short_notice")
     if getattr(model, "blend", None) is not None and "market_logit_a" not in cols:
@@ -2323,11 +2394,11 @@ def _explain_cols(model) -> list[str]:
     return cols
 
 
-def _blend_contributions(model, Xi: pd.DataFrame, out: np.ndarray) -> np.ndarray:
+def _blend_contributions(model, Xi: pd.DataFrame, out: np.ndarray, part: dict[str, Any]) -> np.ndarray:
     """The fight-week shift adds beta * (short notice A - B) to the short-notice column. With a market blend
     (logit P = a * logit P_model + b * market log-odds): on the bouts with a line every contribution is scaled by a
     and b * market log-odds goes to the market column."""
-    cols = _explain_cols(model)
+    cols = _explain_cols(model, part)
     if len(cols) > out.shape[1]:
         out = np.column_stack([out, np.zeros((len(out), len(cols) - out.shape[1]))])
     fw = getattr(model, "fw", None)
@@ -2379,7 +2450,7 @@ def explain_picks(model, X: pd.DataFrame, A: pd.DataFrame, B: pd.DataFrame, name
     c1 = _contributions(model, X)
     c2 = _contributions(model, _swap(X))          # mirrored corners: contributions towards B -> negate
     contrib = (c1 - c2) / 2
-    fac_of_col = [_BASE_TO_FACTOR.get(_base(c) or "", None) for c in _explain_cols(model)]
+    fac_of_col = [_BASE_TO_FACTOR.get(_base(c) or "", None) for c in _explain_cols(model, model.pick_part(X))]
     meta = {f[0]: f for f in FACTORS}
     out = []
     for i in range(len(X)):
@@ -2417,6 +2488,15 @@ def explain_picks(model, X: pd.DataFrame, A: pd.DataFrame, B: pd.DataFrame, name
                         return "original booking"
                     return f"stepped in on {d:.0f} days' notice" if not math.isnan(d) else "stepped in on short notice"
                 va, vb = notice(A), notice(B)
+            elif kind == "past":
+                ea, eb = (float(F_["om"][i]) if "om" in F_ else math.nan for F_ in (A, B))
+                if math.isnan(ea) or math.isnan(eb) or ea == eb or 0.0 in (ea, eb):      # 0 = no earlier UFC fight
+                    continue
+                better = names_a[i] if ea > eb else names_b[i]
+                items.append({"key": fk, "label": label, "impact": round(imp, 4),
+                              "detail": f"{better} rates higher on earlier fights: results, how one-sided they were and "
+                                        "who was expected to win them."})
+                continue
             elif kind == "wider":
                 ea = float(A["fm_elo_all"][i]) if "fm_elo_all" in A else math.nan
                 eb = float(B["fm_elo_all"][i]) if "fm_elo_all" in B else math.nan
@@ -2842,6 +2922,17 @@ def _live_pace(ctx) -> "PaceStats":
     return _PACE[key]
 
 
+_OM: dict[int, "_odds_memory.OddsMemory"] = {}
+
+
+def _live_rating(ctx) -> "_odds_memory.OddsMemory":
+    key = id(ctx)
+    if key not in _OM:
+        _OM.clear()
+        _OM[key] = _odds_memory.OddsMemory(_market_lines())
+    return _OM[key]
+
+
 _V8: dict[int, tuple] = {}
 
 
@@ -2991,6 +3082,7 @@ def predict_card(event: dict) -> dict[str, Any]:
     wl = [DIV_WEIGHT.get((w or "").replace("Women's ", ""), math.nan) for w in wcs]
     for frame, ids_ in ((A, ids_a), (B, ids_b)):
         _attach_sequential(frame, ids_, when, ratings, career, pace=pace)
+        _attach_rating(frame, ids_, when, _live_rating(ctx))
         _attach_v8(frame, ids_, when, style, cards, [fm_up.get(f) if f else None for f in ids_], wl)
         frame["repl"] = [float(rp == f) if f else math.nan for f, (rp, _) in zip(ids_, replacement)]
         frame["repl_days"] = [d if f and rp == f else math.nan for f, (rp, d) in zip(ids_, replacement)]
@@ -3090,8 +3182,11 @@ def predict_card(event: dict) -> dict[str, Any]:
                        "being-finished history, striking and grappling rates, control time, where the strikes land, "
                        "knockdowns absorbed, recent form, late-round output, average fight time, official rank, age, "
                        "reach, height, stance, layoff, home country / region, weight-class moves, previous wins over "
-                       "the opponent, short-notice replacements) and the bout context (3 or 5 rounds, title fight, "
-                       "division). Missing reach / height / stance count as typical for the division. The pick is the "
+                       "the opponent, short-notice replacements, a rating that also counts fights outside the UFC) and "
+                       "the bout context (3 or 5 rounds, title fight, division). The chance to win also reads a rating "
+                       "from earlier fights: who won, how one-sided they were and who was favoured going into them. It "
+                       "looks at the betting odds of a fighter's past fights, never those of the fight being picked, "
+                       "and both versions of the picks use it. Missing reach / height / stance count as typical for the division. The pick is the "
                        "more likely winner; method and round are the most likely for that winner (the round from how "
                        "often finishes by that method came in each round over the last 10 years, adjusted for how "
                        "early both fighters have finished and been finished, their pace, durability, age and "
@@ -3100,10 +3195,11 @@ def predict_card(event: dict) -> dict[str, Any]:
                            (" On bouts with a betting line the default picks also use who the betting market favours "
                             "and by how much (a second model trained the same way, with the market's pre-fight view "
                             "as one more input), and, where the market also prices how long the fight lasts and how "
-                            "it ends, its view of the method; the stats-only picks never do."
+                            "it ends, its view of the method; the stats-only picks never see the odds of the fight they pick."
                             if variants["default"] == "market" else
-                            " The default picks never use the betting market. A second version, with betting odds, also "
-                            "uses who the market favours and by how much; the switch above the picks shows it.")
+                            " The default picks never see the odds of the fight they pick. A second version, with betting "
+                            "odds, also uses who the market favours in that fight and by how much; the switch above "
+                            "the picks shows it.")
                            + " " + _versions.RULE if variants["with_line"] else ""))}
 
 

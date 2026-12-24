@@ -18,7 +18,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from . import db
+from . import db, pair_scores
 from .backtest import label, load_report
 from .config import get_settings
 from .errors import DataValidationError, EventResolutionError, ModelError, NotTrainedError
@@ -485,6 +485,10 @@ def _detail(feat: str, row: pd.Series) -> str:
     v = row.get(feat)
     if v is None or (isinstance(v, float) and math.isnan(v)):
         return "unknown"
+    if feat in ("mc_mean", "mc_min"):
+        # words, not a number: the score averages both directions and would not match the MatchCast page
+        return ("already listed against each other" if v > -1e-9 else "one of the likelier pairings" if v > math.log(0.08)
+                else "a possible pairing" if v > math.log(0.02) else "an unlikely pairing")
     if feat == "division_gap":
         return "same weight class" if v == 0 else f"{v:.0f} class(es) apart"
     if feat.startswith("n_layoff") or feat.endswith("_count") or feat in ("champions_in_pair", "interims_in_pair",
@@ -574,7 +578,7 @@ def predict_event(query: str, *, date_override: str | None = None, country: str 
     groups = np.zeros(len(pairs), dtype=int)
     scored = []
     for vs, ff, sc, _ in frames:
-        P = ctx.pair_frame(ff, pairs, vs, cutoff, h, retrieval_scores=sc)
+        P = pair_scores.add_live(ctx.pair_frame(ff, pairs, vs, cutoff, h, retrieval_scores=sc), cutoff, ctx)
         X = P.reindex(columns=meta["columns"]).astype(float)
         scored.append(score_all(bundle, X, groups, event_type=spec.event_type))
     # the last scenario's frames are used for explanations (for an unknown venue: the US arena card)

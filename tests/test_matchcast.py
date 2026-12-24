@@ -145,7 +145,7 @@ def test_live_predictions_and_export_contract(trained):
         assert all(c["summary"] and isinstance(c["factors_for"], list) for c in r["candidates"])
     index, files = M.export_payloads(live)
     assert set(index) == {"model", "as_of", "evaluation", "fighters"}
-    assert index["model"] == {"name": "MatchCast", "label": "MatchCast 1.5"}
+    assert index["model"] == {"name": "MatchCast", "label": "MatchCast 2.0"}
     assert set(index["evaluation"]) == {"top1", "top3", "top5", "n", "horizon_days"}
     row = next(r for r in index["fighters"] if r["fighter_id"] == f1)
     assert row["booked"] is True and row["top"] is None
@@ -230,5 +230,5 @@ def test_called_it_and_live_record(tmp_db):
 def test_model_names():
     from ufcpredictor import model_names
 
-    assert model_names.label("matchcast") == "MatchCast 1.5"
+    assert model_names.label("matchcast") == "MatchCast 2.0"
     assert model_names.all_models()["matchcast"]["what"] == "Each fighter's most likely next opponent"

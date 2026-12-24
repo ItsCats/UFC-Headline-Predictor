@@ -141,6 +141,7 @@ FEATURE_LABELS = {
     "pair_cancelled": "Booked against each other before, bout fell through", "pair_cancelled_main": "That bout was a main event",
     "pair_cancel_days": "Days since the cancelled booking", "won_eliminator_count": "Fighters coming off a title-eliminator win",
     "eliminator_x_title": "Title fight with a title-eliminator winner",
+    "mc_mean": "Likely next opponents (MatchCast)", "mc_min": "Likely next opponents, the less likely side (MatchCast)",
 }
 
 
@@ -579,8 +580,7 @@ ABLATION_GROUPS = {
     "no_headlining_history": ("Without previous headlining history",
                               ["main_events_max", "main_events_min", "numbered_mains_max", "numbered_mains_min", "fn_mains_max",
                                "fn_mains_min", "mains_3y_max", "mains_3y_min", "mains_x_numbered", "any_last_main", "co_mains_max", "co_mains_min"]),
-    "no_host_country": ("Without host-country / region features", ["host_match_count", "host_x_fn", "host_x_numbered",
-                                                                    "region_match_count", "cis_at_gulf_count"]),
+    "no_matchcast": ("Without MatchCast's chance that the two fight next", ["mc_mean", "mc_min"]),
     "no_article_signal": ("Without the event-article rumour/report signal",
                           ["art_mentioned_count", "art_on_card_count", "art_mention_x_numbered"]),
     "no_apex": ("Without UFC Apex venue features", ["apex_event", "apex_x_rankbest", "apex_x_mains", "apex_x_title"]),

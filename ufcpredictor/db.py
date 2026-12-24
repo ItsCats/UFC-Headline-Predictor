@@ -483,6 +483,12 @@ CREATE TABLE IF NOT EXISTS pick_log (
     scored_at TEXT,
     PRIMARY KEY (event_id, pair, kind)
 );
+-- the last prediction payload of a card before its first bout: what the site shows once the card has started
+CREATE TABLE IF NOT EXISTS locked_cards (
+    event_id TEXT NOT NULL, kind TEXT NOT NULL,      -- 'picks' | 'bonuses'
+    event_date TEXT, payload TEXT NOT NULL, made_at TEXT NOT NULL,
+    PRIMARY KEY (event_id, kind)
+);
 -- MatchCast (next-opponent model): one row per fighter per day, written only when the prediction changed.
 CREATE TABLE IF NOT EXISTS nextfight_log (
     fighter_id TEXT NOT NULL,
@@ -574,6 +580,21 @@ CREATE TABLE IF NOT EXISTS bout_props (
 );
 CREATE INDEX IF NOT EXISTS ix_bout_props_bout ON bout_props(bout_id);
 CREATE INDEX IF NOT EXISTS ix_bout_props_event ON bout_props(event_id);
+-- MMA news headlines (sources/news.py): only the address slug and day of articles in the public sitemaps.
+CREATE TABLE IF NOT EXISTS news_headlines (
+    source TEXT NOT NULL, slug TEXT NOT NULL,
+    published TEXT NOT NULL,           -- the sitemap's day when first seen (never before the publication)
+    first_seen TEXT,
+    PRIMARY KEY (source, slug)
+);
+-- Closing lines since 2013 (nlbair/ufc-data, CC BY 4.0, sources/odds_history.py): the no-vig probability only - an
+-- internal input of the fight-pick model, never shown or exported.
+CREATE TABLE IF NOT EXISTS closing_lines (
+    bout_id TEXT PRIMARY KEY,
+    fighter1_id TEXT NOT NULL,
+    p_fighter1 REAL NOT NULL,          -- no-vig P(fighter1 wins) at the close
+    source TEXT, retrieved_at TEXT
+);
 CREATE TABLE IF NOT EXISTS judge_rounds (         -- judges' round scores of decisions (nlbair/ufc-data, CC BY 4.0)
     bout_id TEXT NOT NULL, judge INTEGER NOT NULL, round INTEGER NOT NULL,
     fighter_id TEXT NOT NULL, opponent_id TEXT,

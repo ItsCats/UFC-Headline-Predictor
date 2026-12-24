@@ -294,6 +294,8 @@ FACTORS: dict[str, tuple[str, str, str]] = {
     "pre_ufc": ("Record before the UFC", "Récord antes de UFC", "Cartel antes do UFC"),
     "adjusted": ("Opponent-adjusted stats", "Estadísticas ajustadas por rival", "Estatísticas ajustadas pelo adversário"),
     "glicko": ("Rating certainty", "Fiabilidad del rating", "Confiabilidade do rating"),
+    "wider_mma": ("Record across all of MMA", "Récord en todo el MMA", "Cartel em todo o MMA"),
+    "past_rating": ("Rating from earlier fights", "Rating de peleas anteriores", "Rating das lutas anteriores"),
     "market": ("Betting favourite", "Favorito en las apuestas", "Favorito nas casas de apostas"),
 }
 _KEY_OF_LABEL = {v[0]: k for k, v in FACTORS.items()}
@@ -318,6 +320,10 @@ _DETAIL = {
         (r"Not enough data for either fighter\.", "No hay datos suficientes de ninguno de los dos."),
         (r"A pick'em: neither fighter is the betting favourite", "Pelea pareja en las apuestas: ninguno de los dos es favorito"),
         (r"^(.*) is the betting favourite$", r"\1 es el favorito en las apuestas"),
+        (r"^(.*) rates higher on earlier fights: .*$",
+         r"\1 tiene mejor rating por sus peleas anteriores: los resultados, qué tan claras fueron y quién era favorito en ellas."),
+        (r"^(.*) has the stronger record counting fights outside the UFC too\.$",
+         r"\1 tiene mejor récord si se cuentan también las peleas fuera de UFC."),
         (r"won (\d+) in a row", lambda m: f"{m[1]} victoria{'s' if m[1] != '1' else ''} seguida{'s' if m[1] != '1' else ''}"),
         (r"lost (\d+) in a row", lambda m: f"{m[1]} derrota{'s' if m[1] != '1' else ''} seguida{'s' if m[1] != '1' else ''}"),
         (r"no streak", "sin racha"),
@@ -364,6 +370,10 @@ _DETAIL = {
         (r"Not enough data for either fighter\.", "Não há dados suficientes de nenhum dos dois lutadores."),
         (r"A pick'em: neither fighter is the betting favourite", "Luta equilibrada nas apostas: nenhum dos dois é favorito"),
         (r"^(.*) is the betting favourite$", r"\1 é o favorito nas casas de apostas"),
+        (r"^(.*) rates higher on earlier fights: .*$",
+         r"\1 tem rating melhor pelas lutas anteriores: os resultados, o quanto foram claras e quem era favorito nelas."),
+        (r"^(.*) has the stronger record counting fights outside the UFC too\.$",
+         r"\1 tem o melhor cartel contando também as lutas fora do UFC."),
         (r"won (\d+) in a row", lambda m: f"{m[1]} vitória{'s' if m[1] != '1' else ''} seguida{'s' if m[1] != '1' else ''}"),
         (r"lost (\d+) in a row", lambda m: f"{m[1]} derrota{'s' if m[1] != '1' else ''} seguida{'s' if m[1] != '1' else ''}"),
         (r"no streak", "sem sequência"),
@@ -1143,7 +1153,8 @@ def hub_page(events: list[dict], past: list[dict], f: dict, intros: dict[str, st
         h1 = "Predicciones y pronósticos de UFC para los próximos eventos"
         lead = ("Predicciones basadas en datos para cada próximo evento de UFC: quién encabezará la cartelera (incluso antes "
                 "de que se anuncie la pelea estelar) y el ganador, el método y el round de cada pelea anunciada, con un "
-                "modelo entrenado con todas las peleas de UFC desde 1994.")
+                "modelo entrenado con todas las peleas de UFC desde 1994. Uno de sus ratings también mira quién era favorito "
+                "en las peleas anteriores de cada peleador.")
     else:
         title = f"Palpites UFC: previsões para todos os próximos eventos | {SITE}"
         desc = ("Palpites do UFC para cada card: quem fará a luta principal e vencedor, método e round de cada luta, de um "
@@ -1151,7 +1162,8 @@ def hub_page(events: list[dict], past: list[dict], f: dict, intros: dict[str, st
         h1 = "Palpites e previsões do UFC para os próximos eventos"
         lead = ("Previsões baseadas em dados para cada próximo evento do UFC: quem fará a luta principal (mesmo antes do "
                 "anúncio oficial) e o vencedor, o método e o round de cada luta anunciada, com um modelo treinado com "
-                "todas as lutas do UFC desde 1994.")
+                "todas as lutas do UFC desde 1994. Um dos seus ratings também olha quem era favorito nas lutas anteriores "
+                "de cada lutador.")
     body = (f"<h1>{e(h1)}</h1><p>{e(lead)} {e(accuracy_sentence(f, lang))}</p>{note(lang)}"
             f"<h2>{e(t['upcoming_h2'])}</h2><ul>{items}</ul>")
     if past:

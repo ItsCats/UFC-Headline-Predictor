@@ -1,0 +1,54 @@
+# Fight-day timer: refreshes the site about 5 h, 2 h and 50 min before a card's first bout and three times for results.
+#
+# Why not simply a cron line per refresh: GitHub starts scheduled runs hours late (median 7.6 h, worst 14.6 h, measured
+# in November and December 2026), but a run started through the API begins within seconds. So a job of this workflow is
+# started early, reads the cards' start times from the live site (data/fight_day.json), sleeps until each planned moment
+# and then starts update-and-deploy.yml with refresh = true. The moments are computed in ufcpredictor/fight_day.py.
+#
+# Who starts this workflow:
+#   * the hourly schedule from Friday to Sunday (UTC): every start is late, but they keep arriving;
+#   * the last step of every update-and-deploy.yml run that finds a planned refresh in the next 36 hours, so the chain
+#     goes on from one refresh to the next, also without the schedule;
+#   * this workflow itself, only for a card the schedule does not reach (Monday to Thursday): a job then waits out its
+#     5 h 15 min and starts the next one, from 36 hours before a refresh until the card's last one is sent.
+#
+# Why this cannot run in circles or send a refresh twice: only one job runs at a time (the concurrency group; one more
+# can wait, a newer one replaces it, so requests never pile up). A job looks only at moments that are still ahead. The
+# next job starts after this one has ended, so the moments this one sent are past for it. A card has at most six
+# moments; after the last one nothing is planned, so no job waits and neither workflow starts the other again.
+name: Fight-day timer
+
+on:
+  schedule:
+    - cron: "23 * * * 5,6,0"
+  workflow_dispatch:
+
+permissions:
+  actions: write      # start update-and-deploy.yml
+  contents: read
+
+concurrency:
+  group: fight-day
+  cancel-in-progress: false
+
+jobs:
+  wait:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355     # GitHub stops a job after 6 hours; the module stops waiting after 5 h 15 min
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Wait for the next refreshes and start them
+        # the runner's own Python is enough (standard library only), so a start without work costs a few seconds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.ref_name }}
+        run: |
+          if ! curl -fsS --retry 5 --retry-all-errors --max-time 60 -o /tmp/fight_day.json https://mmapredictor.net/data/fight_day.json; then
+            echo "::warning::could not read data/fight_day.json from the site - no refresh is planned by this run"
+            exit 0
+          fi
+          api="repos/$GITHUB_REPOSITORY/actions/workflows"
+          python3 -u -m ufcpredictor.fight_day /tmp/fight_day.json \
+            --run "gh api --method POST $api/update-and-deploy.yml/dispatches -f ref=$REF -f inputs[refresh]=true" \
+            --again "gh api --method POST $api/fight-day.yml/dispatches -f ref=$REF"

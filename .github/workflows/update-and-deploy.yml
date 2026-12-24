@@ -10,14 +10,9 @@ name: Update data, track accuracy, deploy
 
 on:
   schedule:
-    - cron: "17 10 * * *"        # every day at 10:17 UTC
-    # fight-night refreshes (results + scorecards fill in during the card; picks stay frozen once it starts):
-    # Saturday afternoon UTC for European / Asian cards, Saturday night to Sunday morning UTC for US cards.
-    # They skip model training and stop right away when no event is on that weekend.
-    - cron: "41 16 * * 6"
-    - cron: "41 23 * * 6"
-    - cron: "41 2 * * 0"
-    - cron: "41 5 * * 0"
+    - cron: "17 10 * * *"        # every day at 10:17 UTC (GitHub starts it hours late)
+  # Fight-day refreshes have no schedule here: fight-day.yml waits for the right moments before, during and after a card
+  # and starts this workflow with refresh = true (started that way, a run begins within seconds).
   workflow_dispatch:
     inputs:
       retrain:
@@ -28,9 +23,16 @@ on:
         description: "Quick deploy: skip the long backfills (ESPN careers, article history) this run"
         type: boolean
         default: false
+      refresh:
+        # late replacements, weigh-ins and lines before a card, results and scorecards after it; picks stay frozen once
+        # the card starts. Skips all model training and stops right away when no card is near.
+        description: "Fight-day refresh: fresh data, scoring and export only (sent by fight-day.yml)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write     # the database backup is kept (encrypted, DATA_BACKUP_KEY) as an asset of a "data-backup" release
+  actions: write      # the last step starts fight-day.yml
 
 concurrency:
   group: ufc-pipeline
@@ -43,8 +45,10 @@ jobs:
     env:
       UFCP_DATA_DIR: ${{ github.workspace }}/data
       PYTHONUNBUFFERED: "1"
-      # "1" on the fight-night refresh schedules (no retraining; data + scoring + export only)
-      REFRESH: ${{ github.event_name == 'schedule' && github.event.schedule != '17 10 * * *' && '1' || '0' }}
+      # "1" on a fight-day refresh (no retraining; data + scoring + export only)
+      REFRESH: ${{ inputs.refresh && '1' || '0' }}
+      # set = pages about a card within two days are read again instead of reused for hours (fight_day.page_ttl)
+      UFCP_REFRESH: ${{ inputs.refresh && '1' || '' }}
       # optional: Wikimedia personal access token (higher Wikipedia API limits); empty = anonymous access
       WIKIMEDIA_ACCESS_TOKEN: ${{ secrets.WIKIMEDIA_ACCESS_TOKEN }}
     steps:
@@ -83,7 +87,9 @@ jobs:
             fi
           fi
 
-      - name: Fight-night refresh - is a card on today or yesterday?
+      - name: Fight-day refresh - is a card on between yesterday and tomorrow?
+        # Events are stored under their local date, this clock is UTC: a US card can run past midnight UTC (its date is
+        # then yesterday) and a Sunday card in Australia starts on Saturday UTC (its date is still tomorrow).
         if: env.REFRESH == '1'
         run: |
           python - >> "$GITHUB_ENV" <<'EOF'
@@ -91,9 +97,9 @@ jobs:
           on = False
           if os.path.exists("data/ufc.sqlite3"):
               today = datetime.date.today()
-              days = [(today - datetime.timedelta(days=d)).isoformat() for d in (0, 1)]
+              days = [(today + datetime.timedelta(days=d)).isoformat() for d in (-1, 0, 1)]
               con = sqlite3.connect("data/ufc.sqlite3")
-              on = con.execute("SELECT COUNT(*) FROM events WHERE date IN (?, ?)", days).fetchone()[0] > 0
+              on = con.execute("SELECT COUNT(*) FROM events WHERE date IN (?, ?, ?)", days).fetchone()[0] > 0
           print("FIGHT_NIGHT=" + ("1" if on else "0"))
           EOF
           grep FIGHT_NIGHT "$GITHUB_ENV" || true
@@ -241,3 +247,19 @@ jobs:
         run: |
           if [ -z "$NETLIFY_AUTH_TOKEN" ] || [ ! -f site-indexnow.json ]; then exit 0; fi
           python -m ufcpredictor.seo indexnow site-indexnow.json || echo "::warning::IndexNow ping failed (pages are still in the sitemap)"
+
+      - name: Fight day - start the refresh timer when a card is near (fight-day.yml)
+        # fight-day.yml waits for the next refresh and starts this workflow, which starts fight-day.yml again. That ends
+        # by itself: every refresh has one fixed moment, only the job that waits for that moment sends it, and a moment
+        # that has passed is never sent again. After a card's last results refresh nothing is planned within 36 hours, so
+        # this step starts nothing. An extra start does no harm: fight-day.yml runs one job at a time (a second one waits
+        # or is replaced), and a job without a refresh to wait for ends within seconds.
+        if: env.REFRESH != '1' || env.FIGHT_NIGHT == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.ref_name }}
+        run: |
+          if python -m ufcpredictor.fight_day site/data/fight_day.json --budget-minutes 2160 --check; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/fight-day.yml/dispatches" -f ref="$REF" \
+              || echo "::warning::could not start fight-day.yml (its own hourly schedule still runs from Friday to Sunday)"
+          fi

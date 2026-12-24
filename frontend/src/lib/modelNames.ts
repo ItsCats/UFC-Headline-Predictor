@@ -1,9 +1,9 @@
 /** Public model names (ufcpredictor/model_names.py writes data/models.json); fallbacks if the file is missing. */
 import { useEffect, useState } from "react";
 
-export type ModelKind = "fight" | "headliner" | "champions" | "simulator" | "bonus";
+export type ModelKind = "fight" | "headliner" | "champions" | "simulator" | "matchcast" | "bonus";
 const FALLBACK: Record<ModelKind, string> = {
-  fight: "KnockoutCast", headliner: "CardCast", champions: "CrownCast", simulator: "FightSim", bonus: "BonusCast",
+  fight: "KnockoutCast", headliner: "CardCast", champions: "CrownCast", simulator: "FightSim", matchcast: "MatchCast", bonus: "BonusCast",
 };
 
 let cache: Promise<Record<string, { label: string }>> | null = null;

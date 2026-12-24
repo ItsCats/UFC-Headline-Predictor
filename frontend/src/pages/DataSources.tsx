@@ -2,7 +2,7 @@
  * Data Sources: source status, background jobs (update / train / backtest / full refresh) with live progress,
  * data-quality issues, diagnostics and the debug log.
  */
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, getManifest, isStaticMode, toApiError, type ApiError } from "../api/client";
 import { useApi, useInterval } from "../api/hooks";
 import type { DataIssue, Job, JobKind, SourceStatus } from "../api/types";
@@ -433,6 +433,39 @@ function Logs() {
   );
 }
 
+// ------------------------------------------------------------------------------------------------ credits
+
+const Ext = ({ href, children }: { href: string; children: ReactNode }) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
+
+/** Who the data comes from and on what terms. The closing-odds dataset's licence (CC BY 4.0) requires a visible credit. */
+function Credits() {
+  return (
+    <Card title="Credits and licences">
+      <ul className="small" style={{ margin: 0, paddingLeft: 18 }}>
+        <li><strong>UFCStats</strong>, through the open-source <Ext href="https://github.com/Greco1899/scrape_ufc_stats">scrape_ufc_stats</Ext> project - results and fight statistics</li>
+        <li><strong>ESPN</strong> - schedules, fight cards, nationality, and who the betting favourite is</li>
+        <li><strong>Wikipedia</strong> - rankings, events, records and page views; text under <Ext href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</Ext></li>
+        <li><strong>World Bank</strong> - country populations, <Ext href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</Ext></li>
+        <li>
+          <strong>Closing odds since 2013</strong> - <Ext href="https://github.com/nlbair/ufc-data">UFC Data: scorecards, round statistics, and
+          betting odds, 2013 to 2026</Ext> by Noah Bair, collected from BestFightOdds, licensed under{" "}
+          <Ext href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</Ext>. Changed for this site: only who was favoured, and how
+          clearly, is kept. The fight picks learn from it; the odds are never shown.
+        </li>
+        <li>
+          <strong>Official UFC rankings, 2013 to 2017</strong> - Kaggle dataset{" "}
+          <Ext href="https://www.kaggle.com/datasets/martj42/ufc-rankings">martj42/ufc-rankings</Ext>, public domain (CC0)
+        </li>
+        <li>
+          <strong>Booking headlines</strong> - <Ext href="https://www.mmanews.com">MMA News</Ext> and <Ext href="https://www.sherdog.com">Sherdog</Ext>.
+          Only the article addresses and dates in their public sitemaps are read, never the articles. Used for the next-opponent forecasts.
+        </li>
+      </ul>
+      <p className="tiny muted" style={{ margin: "10px 0 0" }}>None of these sources is affiliated with this site or endorses it.</p>
+    </Card>
+  );
+}
+
 // ------------------------------------------------------------------------------------------------ page
 
 type Tab = "issues" | "diagnostics" | "logs";
@@ -462,6 +495,7 @@ export function DataSources() {
             <SourcesTable sources={sources.data.sources} />
           )}
         </Card>
+        <Credits />
         <div>
           {staticMode ? (
             <>

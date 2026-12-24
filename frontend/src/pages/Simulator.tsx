@@ -280,7 +280,8 @@ export function Simulator() {
                 rating, striking and grappling rates, age, reach, form and layoff. The venue sets the home-crowd and altitude effects; the
                 weight class sets weight-class moves. Elo ratings from different eras are not perfectly comparable, and the model has never
                 seen fighters from different years meet - treat this as a well-informed what-if, not a forecast, and not betting advice. Simulated with <ModelName kind="simulator" />, built on the
-                fight-pick model <ModelName kind="fight" strong={false} />{model.data?.n_bouts ? ` (trained on ${num(model.data.n_bouts)} UFC fights)` : ""}.
+                fight-pick model <ModelName kind="fight" strong={false} />{model.data?.n_bouts ? ` (trained on ${num(model.data.n_bouts)} UFC fights)` : ""}. The
+                simulator leaves out that model's rating from earlier fights, so it uses no betting data at all.
               </p>
             </>
           )}

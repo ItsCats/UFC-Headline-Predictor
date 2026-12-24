@@ -547,6 +547,8 @@ custom/hypothetical predictions and the job controls.
   their rank and division - see below) and their origin:
   **Dana White's Contender Series** contract (ESPN DWCS cards) and **The Ultimate Fighter** winners / finalists
   (TUF finale tournament bouts).
+  CrownCast 3.0 (2026-12-24, §14) adds FightMatrix's rating, division rank and gap to the division's best, and the
+  official rankings of 2013 to 2017.
 * **Model: discrete-time hazard.** One person-year row per (snapshot, fighter, year *j* = 1-10 after the snapshot)
   while the fighter has not yet won a title since the snapshot; label = first title in year *j*. Every fully
   elapsed year is used, so a 2020 snapshot contributes years 1-6 (the old stacked "title within *h* years" labels
@@ -699,7 +701,11 @@ lower the winning chance of a fighter who stepped in on at most two weeks' notic
 Since v7 (KnockoutCast 4.0) the with-betting-odds variant also pools its method with the market's total-rounds and
 method-of-victory odds (see "Method and round inputs" at the end). Since v8 (KnockoutCast 4.5) both variants read
 FightMatrix's pre-fight rating and division rank of every fighter, which count the fights outside the UFC too (see
-"Style, judges' cards, FightMatrix, age curve and line movement" at the end).
+"Style, judges' cards, FightMatrix, age curve and line movement" at the end). Since v9 (KnockoutCast 5.0) the winner
+comes from a second set of trees and regression that also reads the **odds-memory rating** (`odds_memory.py`), the method
+shares from the model without it, and the training data hold closing lines back to 2013 (`sources/odds_history.py`), in
+both variants (§14). The rating uses who was favoured in *past* fights, so the stats-only version is no longer free of
+betting data; it still never sees the odds of the fight it picks. The Fight Simulator keeps the model without the rating.
 
 * **Model**: six outcomes (fighter A / B × KO-TKO / submission / decision). Regularised LightGBM (200 trees, 8
   leaves, 120 bouts per leaf, L2 20) blended 70/30 with a multinomial logistic regression (standardised, imputed)
@@ -1347,6 +1353,10 @@ plausible opponent X gets a score s, and P(X) = exp(s_X/τ) / (exp(c) + Σ_k exp
 outcome (a debutant, a fighter outside the candidate rules) of probability exp(c)/(same). It is the discrete-choice
 set-up of the headliner model (§2) with one choice set per (fighter, date).
 
+**MatchCast 2.0** (2026-12-24, §14): FightMatrix closeness and "rivals" inputs, the official rankings since 2013, the
+average of both scorers as a third candidate scorer (`blend`, selected), and booking headlines (`sources/news.py`) as one
+weight on the odds of a pair, fitted on the calibration year.
+
 **Candidates** (identical rules in the backtest and live): fighters of the `FeatureContext` pool (a UFC bout in the
 last 3 years, or ranked / champion) in F's division or an adjacent weight class of the same gender; a bout in the last
 2 years unless ranked; still on the roster at T (point-in-time roster revisions); not booked at T. "Booked" means
@@ -1902,12 +1912,12 @@ the fighter KnockoutCast gives the higher finish chance (else the higher career 
 who made weight when the other did not; such a bout's POTN reason reads "X missed weight - not eligible for a bonus"
 (both: "Both fighters missed weight - neither is eligible for a bonus") and the bout lists `missed_weight`.
 
-## 14. Accuracy research, December 2026 (measured, not live yet)
+## 14. Accuracy upgrades of 24 December 2026
 
-Tests of new ideas for every model, all with free data. Nothing in this section is used by the site until it is adopted;
-the site owner chooses. Same rules as everywhere else: each test year is predicted by models trained on earlier years
-only, Δ is a paired bootstrap (95% interval, negative log loss = better), and an idea counts only when the interval
-excludes zero. The tests ran on a copy of the production database of 2026-12-11.
+Tests of new ideas for every model, all with free data. The site owner chose to adopt every one that helped; they are
+live as KnockoutCast 5.0, CardCast 6.5, MatchCast 2.0 and CrownCast 3.0 (BonusCast and FightSim are unchanged). Same
+rules as everywhere else: each test year is predicted by models trained on earlier years only, Δ is a paired bootstrap
+(95% interval, negative log loss = better), and an idea counts only when the interval excludes zero. The tests ran on a copy of the production database of 2026-12-11.
 
 ### New free data
 
@@ -1939,6 +1949,25 @@ excludes zero. The tests ran on a copy of the production database of 2026-12-11.
 
 BonusCast: neither the page views of both fighters (neutral fill), FightMatrix ratings, line closeness nor the market's
 finish chance helped (every interval includes zero).
+
+### The same check with the code that is live
+
+The table above comes from the experiments. After an independent review and its fixes (story dates and who a headline
+books against whom, interim champions before September 2017) the finished code was checked again, same years and database:
+
+| Model | Before | Live version | Δ log loss (95% interval) | Years better |
+|---|---|---|---|---|
+| KnockoutCast 5.0, stats only (5,857 bouts) | 63.82% of winners | 64.52% (+0.70 pts, 0.00 to +1.40) | −0.0058 (−0.0075 to −0.0042) | 11/12 |
+| KnockoutCast 5.0, with odds | 65.65% | 67.34% (+1.69 pts, +0.90 to +2.51) | −0.0142 (−0.0185 to −0.0102) | 11/12 |
+| ... on the 3,373 bouts ESPN already had a line for | 67.39% | 68.19% (+0.80 pts, +0.15 to +1.51) | −0.0037 (−0.0068 to −0.0007) | 6/8 |
+| MatchCast 2.0 (9,383 predictions), top-1 / 3 / 5 | 12.45 / 28.38 / 38.48% | 13.23 / 29.96 / 41.07% | −0.0713 (−0.0849 to −0.0577) | 11/12 |
+| ... 2018-2026 only | 13.02 / 29.42 / 39.72% | 13.48 / 30.29 / 41.50% | −0.0441 (−0.0587 to −0.0299) | 8/9 |
+| ... of which headlines, 2026 (720 predictions) | 9.72 / 26.81 / 39.58% | 10.28 / 26.81 / 39.58% | −0.0102 (−0.0233 to −0.0007) | - |
+| CrownCast 3.0, 1 year ahead | AUC 0.909 | 0.922 | −0.0011 (−0.0022 to −0.0003) | 15/19 |
+| CrownCast 3.0, 2 years | 0.881 | 0.900 | −0.0017 (−0.0033 to −0.0001) | 13/18 |
+| CrownCast 3.0, 3 / 5 / 10 years | 0.847 / 0.821 / 0.744 | 0.864 / 0.841 / 0.762 | better on average, every interval includes zero | 11/17, 10/15, 3/10 |
+
+CardCast 6.5 is measured separately below once its feature store is rebuilt with the final code.
 
 ### Recipes
 
@@ -1973,7 +2002,15 @@ to FightMatrix" flag alone is worth nothing (+0.0012, −0.0055 to +0.0078).
 reads like a booking ("vs", "targeted", "booked", "set for", "headline" ...) met next 30% of the time against 10%
 predicted; other shared headlines (call-outs, reactions) 5.4% against 4.6%. Two sites cover few pairs (123), so the gain
 grows with coverage. For CardCast headlines add little: of the 29 main events not yet public 60 days ahead (July 2025 to
-2026) two had really been reported there; Wikipedia already has the rest.
+2026) two had really been reported there; Wikipedia already has the rest. The live version is stricter than this test,
+because a flagged pair is also shown to visitors ("put them in the same fight"): only the two names around "vs" / "faces"
+/ "meets", or the only two names beside a booking word, count; wishes, call-outs, odds, predictions, results and stories
+about somebody dropping out are skipped. A story's day is the earliest `lastmod` of itself and everything newer, because
+MMA News touched dozens of old stories up on one day (2026-11-12); with the raw date, fights from 2024 and 2025 showed up
+as fresh bookings.
+
+**Rankings before September 2017** do not mark interim champions. On those dates the interim belts come from the title
+fights, and boards with a vacant belt ("NA") say nothing about the champion.
 
 ### Not worth it
 
@@ -1993,4 +2030,12 @@ GitHub starts scheduled runs late. From 21 November to 23 December (schedule tim
 14.6), and one daily run never came. On 12 December (UFC 335) nothing ran between 03:54 UTC and 01:59 UTC the next day,
 so the card was picked with odds about 19 hours old. Opening lines name 65.1% of the winners and closing lines 67.5%, so
 fresher odds are worth up to about two points to the version with betting odds (nothing to the stats-only one). Runs
-started through the API begin within seconds, and the repository is public, so timed refreshes on fight days cost nothing.
+started through the API begin within seconds, so the weekend schedules are replaced by a timer
+(`ufcpredictor/fight_day.py`, `.github/workflows/fight-day.yml`): the export publishes the start times of the cards from
+yesterday to ten days ahead (`data/fight_day.json`), and a job that is already running sleeps until about 5 hours, 2
+hours and 50 minutes before the first bout, then until about 2.5, 5 and 7 hours after it for the results (scaled by the
+time from the first bout to the main card), and starts a refresh run each time. An hourly schedule from Friday to Sunday
+starts that job; for a card on another day it starts itself again and again from 36 hours before. In refresh runs, pages
+about cards within two days (ESPN schedule, card and lines, Wikipedia articles) are read again when the stored copy is
+older than 10 minutes instead of 3 to 6 hours. Picks still freeze when the card starts, by ESPN's start time of the
+first bout and not by the event's date (a Sunday card in Australia starts on Saturday UTC).

@@ -58,6 +58,14 @@ def test_dates_numbers_and_factors():
         "A B: 3 victorias seguidas · C D: 9 meses sin pelear"
     assert I.factor_detail("A B: southpaw · C D: orthodox", ("A B", "C D"), "pt") == "A B: canhoto · C D: destro"
     assert I.factor_label({"key": "takedowns", "label": "Takedown offence"}, "es") == "Ataque de derribos"
+    # every factor of the fight picks has a translation, the hidden-input ones and their sentences included
+    from ufcpredictor import fight_picks as F
+
+    assert {f[0]: f[1] for f in F.FACTORS} == {k: v[0] for k, v in I.FACTORS.items()}
+    past = "A B rates higher on earlier fights: results, how one-sided they were and who was expected to win them."
+    assert "quién era favorito" in I.factor_detail(past, ("A B", "C D"), "es") and "quem era favorito" in I.factor_detail(past, ("A B", "C D"), "pt")
+    wider = "A B has the stronger record counting fights outside the UFC too."
+    assert I.factor_detail(wider, ("A B", "C D"), "es") == "A B tiene mejor récord si se cuentan también las peleas fuera de UFC."
     assert I.factor_label({"label": "Age"}, "pt") == "Idade"   # older data without the key
 
 

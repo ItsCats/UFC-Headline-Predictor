@@ -828,7 +828,8 @@ def past_event_pages(data: Path, f: dict, upcoming_slugs: set[str]) -> tuple[lis
                 + (f"<p>The published picks on this card came from the {'version with betting odds' if published == 'market' else 'stats-only version'}. "
                    f"{o_name}: {tally[other]['winner_hits']} of {tally[other]['scored']} winners and {tally[other]['method_hits']} "
                    "winner-and-method calls. The odds version also uses who the betting market favours when a fight has a "
-                   "line; the stats-only version uses fight statistics alone.</p>"
+                   "line. The stats-only version never sees the odds of the fight it picks; since KnockoutCast 5.0, one of its "
+                   "ratings looks at who was favoured in each fighter's earlier fights.</p>"
                    if odds_era and tally[other]["scored"] else "")
                 + ("<h2>By the numbers</h2><ul>" + "".join(f"<li>{e(x)}</li>" for x in extras.get("facts") or []) + "</ul>"
                    if extras.get("facts") else "")
@@ -908,8 +909,8 @@ def dream_pages(data: Path) -> tuple[list[Page], list[dict]]:
                 "a": f"In the simulation, {sm['winner']} ({sm['winner_year']}) wins {pct(sm['p_win'])} of the time; the most "
                      f"likely single result is {top['name']} by {top['method']}{rnd}."},
                {"q": "How is this fight simulated?",
-                "a": "With the same statistical model that makes MMA Predictor's real fight picks. Each fighter is described "
-                     "by their UFC statistics as they stood at the end of the chosen year - record, striking and grappling "
+                "a": "With the statistical model behind MMA Predictor's fight picks, but without any betting data. Each "
+                     "fighter is described by their UFC statistics as they stood at the end of the chosen year - record, striking and grappling "
                      "rates, Elo rating, age, reach and more - and the model estimates the winner, method and round."},
                {"q": "Can I change the years, venue or number of rounds?",
                 "a": "Yes - open this match-up in the Fight Simulator and pick any year of each fighter's career, any host "
@@ -1232,6 +1233,20 @@ def fighter_page(fid: str, prof: dict, nf: dict | None) -> Page | None:
                  breadcrumbs(("Fighters", "/fighters"), (name, path))], index=index)
 
 
+# what the models read, next to their one-line descriptions (the React About page says the same)
+MODEL_INPUTS = {
+    "headliner": "Also uses MatchCast's chance that two fighters meet next.",
+    "champions": "Uses record, age, official rankings since 2013 and a rating that counts all of MMA.",
+    "simulator": "Uses no betting data.",
+    "matchcast": ("Uses how close two fighters are in ratings that count all of MMA, official rankings since 2013, and booking "
+                  "headlines (only the address and date of each article)."),
+}
+VERSIONS_NOTE = ("Fight picks come in two versions. The stats-only version never sees the odds of the fight it picks. One of its "
+                 "ratings does look at each fighter's earlier fights: who won, how one-sided they were and who was favoured "
+                 "going into them. The version with betting odds uses the same rating, plus who is favoured in the fight "
+                 "itself. The site never shows odds.")
+
+
 def _models_html() -> str:
     try:
         from .model_names import all_models
@@ -1239,8 +1254,10 @@ def _models_html() -> str:
         ms = all_models()
     except Exception:
         return ""
-    return ("<h2>The models</h2><ul>" + "".join(f"<li><strong>{e(m['label'])}</strong> - {e(m['what'])}</li>" for m in ms.values())
-            + "</ul><p>Version numbers go up by 0.5 each time a model gets a real upgrade.</p>")
+    return ("<h2>The models</h2><ul>"
+            + "".join(f"<li><strong>{e(m['label'])}</strong> - {e(m['what'])}{'. ' + e(MODEL_INPUTS[k]) if k in MODEL_INPUTS else ''}</li>"
+                      for k, m in ms.items())
+            + f"</ul><p>{e(VERSIONS_NOTE)}</p><p>Version numbers go up by 0.5 each time a model gets a real upgrade.</p>")
 
 
 MODELS_HTML = _models_html()
@@ -1251,9 +1268,9 @@ STATIC_PAGES = {
                    "at any venue, over 3 or 5 rounds: winner, method and round.",
                    "<h1>UFC fight simulator: any two fighters, any year</h1><p>Who would win a dream fight? Pick any two UFC "
                    "fighters, each as they were at the end of any year they fought (for example 2018 Conor McGregor vs 2026 Max "
-                   "Holloway), choose the venue, weight class and 3 or 5 rounds, and the same model that makes the site's fight "
-                   "picks estimates the winner, the method and the round - with a tale of the tape. Simulations are "
-                   "entertainment: fighters from different years never met.</p>"),
+                   "Holloway), choose the venue, weight class and 3 or 5 rounds, and the model behind the site's fight picks "
+                   "estimates the winner, the method and the round - with a tale of the tape. The simulator uses no betting "
+                   "data. Simulations are entertainment: fighters from different years never met.</p>"),
     "/fighters": ("UFC Fighter Stats, Records & Elo Ratings | " + SITE,
                   "Search every UFC fighter - active, retired or released - with UFC record, Elo rating, career striking and "
                   "grappling stats and next fight.",
@@ -1274,13 +1291,26 @@ STATIC_PAGES = {
                "blended with a logistic regression, trained on every UFC fight with point-in-time data only (career "
                "stats, Elo ratings, age, reach, activity, pre-UFC record, home crowd and more) and tested on thousands "
                "of past fights it never saw. Headliner forecasts rank every plausible pairing for an event using "
-               "rankings, recent results, booking patterns and media coverage.</p>" + MODELS_HTML + "<h2>Honest track record</h2><p>Every "
+               "rankings, recent results, booking patterns, media coverage and how likely the two fighters are to meet next.</p>"
+               + MODELS_HTML + "<h2>Honest track record</h2><p>Every "
                "pick is logged before fight night and scored automatically afterwards; misses stay on the record. See "
-               "<a href=\"/model\">model accuracy</a>.</p><h2>Data</h2><p>UFCStats, ESPN, Wikipedia and the World Bank - "
-               "see <a href=\"/sources\">data sources</a>.</p>"),
+               "<a href=\"/model\">model accuracy</a>.</p><h2>Data</h2><p>UFCStats, ESPN, Wikipedia, the World Bank, "
+               "open datasets of past closing odds (Noah Bair) and official rankings (Kaggle), and headlines from MMA News and "
+               "Sherdog - credits and licences are on <a href=\"/sources\">data sources</a>.</p>"),
     "/sources": ("Data Sources | " + SITE, "Where MMA Predictor's UFC data comes from and how fresh it is.",
                  "<h1>Data sources</h1><p>MMA Predictor is built automatically every day from public sources such as UFCStats, "
-                 "ESPN, Wikipedia and the World Bank.</p>"),
+                 "ESPN, Wikipedia and the World Bank.</p><h2>Credits and licences</h2><ul>"
+                 "<li>Wikipedia text: <a href=\"https://creativecommons.org/licenses/by-sa/4.0/\">CC BY-SA 4.0</a></li>"
+                 "<li>World Bank country populations: <a href=\"https://creativecommons.org/licenses/by/4.0/\">CC BY 4.0</a></li>"
+                 "<li>Closing odds since 2013: <a href=\"https://github.com/nlbair/ufc-data\">UFC Data: scorecards, round "
+                 "statistics, and betting odds, 2013 to 2026</a> by Noah Bair, collected from BestFightOdds, licensed under "
+                 "<a href=\"https://creativecommons.org/licenses/by/4.0/\">CC BY 4.0</a>. Changed for this site: only who was "
+                 "favoured, and how clearly, is kept. The fight picks learn from it; the odds are never shown.</li>"
+                 "<li>Official UFC rankings, 2013 to 2017: Kaggle dataset <a href=\"https://www.kaggle.com/datasets/martj42/"
+                 "ufc-rankings\">martj42/ufc-rankings</a>, public domain (CC0)</li>"
+                 "<li>Booking headlines: <a href=\"https://www.mmanews.com\">MMA News</a> and <a href=\"https://www.sherdog.com\">"
+                 "Sherdog</a>. Only the article addresses and dates in their public sitemaps are read, never the articles.</li>"
+                 "</ul>"),
     "/privacy": ("Privacy Policy | " + SITE, "What MMA Predictor collects (very little), how it is used and your rights.",
                  "<h1>Privacy Policy</h1><p>No accounts, no cookies, no ads. Cookie-free visitor statistics only.</p>"),
     "/terms": ("Terms of Service | " + SITE, "Terms of use for MMA Predictor: predictions for information and entertainment "
@@ -1579,7 +1609,10 @@ def llms_txt(events: list[dict], past: list[dict], f: dict) -> str:
          "not affiliated with the UFC.", ""]
     acc = accuracy_sentence(f)
     L += ["How accurate it is: " + acc + f" Every published pick is logged before the fight and scored afterwards on "
-          f"the public track record ({u}/model).", ""]
+          f"the public track record ({u}/model).", "",
+          "What the fight picks read: fighters' UFC statistics and ratings. One rating looks at each fighter's earlier fights, "
+          "including who was favoured going into them, but never at who is favoured in the fight being picked. A second version of "
+          "the picks also uses that. The fight simulator uses no betting data.", ""]
     try:
         ms = all_models()
         L += ["Models: " + "; ".join(f"{m['label']} - {m['what'] if m['what'].startswith('Fight of') else m['what'][:1].lower() + m['what'][1:]}" for m in ms.values()) + ".", ""]

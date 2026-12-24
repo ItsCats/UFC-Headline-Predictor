@@ -35,6 +35,7 @@ from datetime import date, timedelta
 from typing import Any, Callable
 
 from . import db
+from .fight_day import page_ttl
 from .ingest import normalize as N
 from .logging_setup import get_logger
 
@@ -392,7 +393,10 @@ def _match_events(past: list[dict], events: list[dict]) -> dict[str, dict]:
 
 
 def _fetch(client, titles: list[str], ttl: float) -> dict[str, dict[str, Any]]:
-    """Current text of several articles (BATCH per request, redirects followed): {title: {title, revid, wikitext}}."""
+    """Current text of several articles (BATCH per request, redirects followed): {title: {title, revid, wikitext}}.
+
+    A refresh run on fight day reads the current articles (short ``ttl``) again; old cards' copies (30 days) are kept."""
+    ttl = page_ttl(ttl) if ttl < 24 * 3600 else ttl
     out: dict[str, dict[str, Any]] = {}
     for i in range(0, len(titles), BATCH):
         chunk = titles[i:i + BATCH]

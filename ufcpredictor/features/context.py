@@ -179,9 +179,9 @@ _UNAVAILABLE_RE = re.compile(r"injur|surgery|suspend|suspension|retir|vacat|preg
 class RankingsHistory:
     """All stored snapshots; ``at(cutoff)`` returns the latest one published before the cutoff."""
 
-    SOURCE_PRIORITY = {"ufc.com": 0, "wikipedia": 1, "octagon": 2}
+    SOURCE_PRIORITY = {"ufc.com": 0, "wikipedia": 1, "octagon": 2, "kaggle": 3}
 
-    def __init__(self, sources: tuple[str, ...] = ("wikipedia", "ufc.com"), max_age_days: int = 120):
+    def __init__(self, sources: tuple[str, ...] = ("wikipedia", "ufc.com", "kaggle"), max_age_days: int = 120):
         snaps = db.query(
             f"SELECT snapshot_id, source, published_at, as_of_label FROM rankings_snapshots "
             f"WHERE source IN ({','.join('?' for _ in sources)}) ORDER BY published_at", tuple(sources))
@@ -198,6 +198,7 @@ class RankingsHistory:
                 continue
             rs = RankSnapshot(s["snapshot_id"], s["source"], s["published_at"], s["published_at"][:10], s["as_of_label"],
                               divisions=set())
+            silent_interim = s["source"] == "kaggle"         # the 2013-17 boards do not mark interim champions
             for e in g.itertuples(index=False):
                 div = e.division
                 if div.startswith("media:"):
@@ -232,6 +233,8 @@ class RankingsHistory:
                     rs.note[e.fighter_id] = e.note
                 if isinstance(e.nationality, str) and e.nationality:
                     rs.nationality[e.fighter_id] = e.nationality
+            if silent_interim:
+                rs.interim_unresolved |= rs.divisions
             self.snaps.append(rs)
         self._keys = [s.published_at for s in self.snaps]
         self._resolve_next_fights(opp_names)

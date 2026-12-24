@@ -10,21 +10,24 @@ from typing import Any
 NAMES = {
     # internal version = fight_picks.feature_signature() (v5: with-betting-odds and stats-only variants -> 3.0;
     # v6: fight-week shift for short-notice replacements -> 3.5; v7: method pool with the total-rounds / method odds -> 4.0;
-    # v8: FightMatrix pre-fight rating and division rank of every fighter -> 4.5)
+    # v8: FightMatrix pre-fight rating and division rank of every fighter -> 4.5; v9: closing lines since 2013 and the
+    # odds-memory rating -> 5.0)
     "fight": ("KnockoutCast", "Fight picks: winner, method and round of every fight"),
-    # internal version = FEATURE_VERSION (f11: Wikidata regional ties + cancelled pairings -> 6.0)
+    # internal version = FEATURE_VERSION (f11: Wikidata regional ties + cancelled pairings -> 6.0; f12: MatchCast's
+    # pair score as an input, host country left out -> 6.5)
     "headliner": ("CardCast", "Who will headline each UFC event"),
     "champions": ("CrownCast", "Each fighter's chance of winning a UFC title"),
     "simulator": ("FightSim", "Any two fighters, as they were in any year"),
-    # internal version = matchcast.MODEL_VERSION (2: cancelled pairings + title eliminators -> 1.5)
+    # internal version = matchcast.MODEL_VERSION (2: cancelled pairings + title eliminators -> 1.5; 3: FightMatrix
+    # closeness, rivals, averaged scorers, rankings since 2013, booking headlines -> 2.0)
     "matchcast": ("MatchCast", "Each fighter's most likely next opponent"),
     # internal version = bonuscast.MODEL_VERSION (3: K window chosen from earlier years -> 2.0; 4: fighting styles in the
     # Fight of the Night scorer -> 2.5)
     "bonus": ("BonusCast", "Fight of the Night and Performance of the Night chances for every fight"),
 }
 # Future Champions: 1 hazard model, 2 nested Wilson cap, 3 soft cap + booked title fights blended with fight picks,
-# 4 title-shot base rates by rank / division / era (CrownCast 2.5)
-CHAMPIONS_VERSION = 4
+# 4 title-shot base rates by rank / division / era (CrownCast 2.5), 5 FightMatrix rating + official rankings since 2013 (3.0)
+CHAMPIONS_VERSION = 5
 
 
 def public_version(internal: int) -> str:

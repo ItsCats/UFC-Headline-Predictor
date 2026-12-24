@@ -57,7 +57,7 @@ ROUND_SEC = 300.0
 APEX_START = "2020-05-30"         # first UFC event at the UFC Apex (UFC Fight Night: Woodley vs. Burns)
 APEX_NUMBERED_END = "2021-06-30"  # numbered Las Vegas events were held at the Apex during the no-crowd period
 NOT_AVAILABLE = [
-    "Betting odds (an Elo-rating favourite / underdog is used as a proxy).",
+    "Who the betting favourite was (the favourite / underdog here is the fighter with the higher / lower Elo rating).",
     "Judges' individual scorecards (only the decision type - unanimous / split / majority - is stored).",
     "Performance bonuses, weigh-in misses and short-notice replacements.",
     "Strike types such as jabs vs power punches, counter-strikes and exchange-level data "
@@ -1683,8 +1683,8 @@ def judging(since_year: int | None = None, until_year: int | None = None, divisi
     defs = {
         "decisions": ("Bouts that went to the judges (unanimous / split / majority, including drawn decisions). "
                       "split_share = split decisions / all decisions."),
-        "elo_favourite": ("Pre-fight Elo rating as a proxy for the betting favourite (betting odds are not in the "
-                          "database). underdog_win_rate = share of decisive bouts won by the lower-rated fighter; "
+        "elo_favourite": ("The favourite is the fighter with the higher pre-fight Elo rating, not the betting "
+                          "favourite. underdog_win_rate = share of decisive bouts won by the lower-rated fighter; "
                           "both fighters need at least one earlier UFC bout (debutants have a default rating)."),
         "calibration": ("Bouts grouped by the favourite's Elo win probability: expected = mean probability, "
                         "actual = share the favourite won."),

@@ -9,8 +9,9 @@ Checked 2026-11-19: ``robots.txt`` is ``User-agent: * / Disallow:`` (everything 
 small independent project, so the reads are deliberately gentle: one request per UFC event (its card page), at
 least ``MIN_INTERVAL`` seconds apart (the shared HTTP client also honours robots.txt), completed cards cached for
 good, a time budget per run, a handful of upcoming cards and at most ``MAX_PROFILES`` fighter profiles per run. No
-FightMatrix value is shown on the site or exported; the "why" list only says which fighter has the stronger record
-counting fights outside the UFC.
+FightMatrix value is shown on the site; the "why" list only says which fighter has the stronger record counting fights
+outside the UFC. (The Fight Simulator's data files carry the rating and rank as unlabelled model inputs, because its
+model runs in the browser.)
 
 Pages
 -----
@@ -36,6 +37,7 @@ values are only ever used for a later bout (``current_ratings``: upcoming cards 
 """
 from __future__ import annotations
 
+import bisect
 import html as _html
 import math
 import re
@@ -413,6 +415,29 @@ def current_ratings(fighter_ids, when: str) -> dict[str, dict[str, Any]]:
         out[r["fighter_id"]] = {"elo_pre": r["elo_post"], "glicko_pre": r["glicko_post"], "rank": r["rank"],
                                 "unranked": r["unranked"]}
     return out
+
+
+class RatingHistory:
+    """Every fighter's rating and division rank after each UFC card read: ``at(fighter, when)`` = (rating, log1p(rank))
+    after the last card before ``when`` (NaN without one). For models that look at many dates (MatchCast, CrownCast)."""
+
+    def __init__(self) -> None:
+        self._h: dict[str, tuple[list[str], list[tuple[float, float]]]] = {}
+        try:
+            rows = db.query("SELECT fighter_id, event_date, rank, COALESCE(elo_post, elo_pre) AS elo FROM fightmatrix_ranks "
+                            "WHERE capture='event' AND fighter_id IS NOT NULL ORDER BY event_date")
+        except Exception:
+            rows = []
+        for r in rows:
+            days, vals = self._h.setdefault(r["fighter_id"], ([], []))
+            days.append(r["event_date"])
+            vals.append((math.nan if r["elo"] is None else float(r["elo"]),
+                         math.nan if r["rank"] is None else math.log1p(float(r["rank"]))))
+
+    def at(self, fighter_id: str, when: str) -> tuple[float, float]:
+        h = self._h.get(fighter_id)
+        i = bisect.bisect_left(h[0], when) - 1 if h else -1
+        return h[1][i] if i >= 0 else (math.nan, math.nan)
 
 
 def upcoming_ranks(event_id: str, fighter_ids=(), when: str | None = None) -> dict[str, dict[str, Any]]:

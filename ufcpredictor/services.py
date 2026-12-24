@@ -21,7 +21,8 @@ from .logging_setup import get_logger, log_file_path
 log = get_logger("services")
 
 STALE_AFTER_HOURS = {"ufcstats_mirror": 72, "espn": 48, "wikipedia": 72, "wikimedia_pageviews": 24 * 45,
-                     "ufc.com": 24 * 14, "octagon": 24 * 14, "sherdog": 24 * 60, "ufcstats_direct": 72}
+                     "ufc.com": 24 * 14, "octagon": 24 * 14, "sherdog": 24 * 60, "ufcstats_direct": 72,
+                     "odds_history": 24 * 14, "news": 72}
 
 
 def _clean(o):
@@ -32,6 +33,50 @@ def _clean(o):
 
 # ===================================================================== sources
 def sources() -> list[dict[str, Any]]:
+    """Every source for the Data Sources page: the ones with a health status, then the open datasets and headlines."""
+    return _status_sources() + _dataset_sources()
+
+
+# sources without a health row of their own: (id, description, role, credit / terms, query -> n, newest date, last read)
+DATASETS = [
+    ("odds_history", "UFC Data by Noah Bair (GitHub, nlbair/ufc-data), closing odds collected from BestFightOdds",
+     "Who was favoured in UFC fights since 2013: the fight picks learn from it",
+     "Licence: CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changed for this site: only who was favoured, and how "
+     "clearly, is kept. The odds are never shown.",
+     "SELECT COUNT(*) AS n, MAX(e.date) AS newest, MAX(c.retrieved_at) AS seen FROM closing_lines c JOIN bouts b USING(bout_id) "
+     "JOIN events e ON e.event_id = b.event_id"),
+    ("rankings_history", "Official UFC rankings from 2013 to 2017 (Kaggle, martj42/ufc-rankings)",
+     "Rankings from before the first stored Wikipedia snapshot, for the next-opponent and title forecasts",
+     "Licence: CC0 (public domain). A finished dataset: it does not change any more.",
+     "SELECT COUNT(*) AS n, MAX(published_at) AS newest, MAX(retrieved_at) AS seen FROM rankings_snapshots WHERE source = 'kaggle'"),
+    ("news", "Booking headlines from MMA News (mmanews.com) and Sherdog (sherdog.com)",
+     "Which fighters are named together before a fight is official, for the next-opponent forecasts",
+     "Only the article addresses and dates in the public sitemaps are read, never the articles.",
+     "SELECT COUNT(*) AS n, MAX(published) AS newest, MAX(first_seen) AS seen FROM news_headlines"),
+]
+
+
+def _dataset_sources() -> list[dict[str, Any]]:
+    out = []
+    for name, description, role, notes, sql in DATASETS:
+        try:
+            r = db.query(sql)[0]
+        except Exception as exc:      # a database from before the table existed
+            log.info("source %s: %s", name, exc)
+            continue
+        if not r["n"]:
+            continue
+        max_age, stale = STALE_AFTER_HOURS.get(name), False      # none = a finished dataset
+        if max_age and r["seen"]:
+            seen = datetime.fromisoformat(r["seen"].replace("Z", "+00:00"))
+            stale = (datetime.now(timezone.utc) - seen).total_seconds() / 3600 > max_age
+        out.append({"source": name, "description": description, "role": role, "status": "ok", "last_attempt_at": r["seen"],
+                    "last_success_at": r["seen"], "last_error": None, "records": r["n"], "data_as_of": (r["newest"] or "")[:10] or None,
+                    "notes": notes, "stale": stale})
+    return out
+
+
+def _status_sources() -> list[dict[str, Any]]:
     rows = db.query("SELECT * FROM source_status ORDER BY source")
     now = datetime.now(timezone.utc)
     out = []
@@ -54,6 +99,9 @@ def source_traceback(source: str) -> str | None:
     return rows[0]["last_error_traceback"] if rows else None
 
 
+HIDDEN_INPUTS = ("fightmatrix", "hidden_")      # never named on the site
+
+
 def issues(severity: str | None = None, limit: int = 500) -> list[dict[str, Any]]:
     if severity:
         rows = db.query("SELECT * FROM data_issues WHERE severity=? ORDER BY id DESC LIMIT ?", (severity, limit))
@@ -64,6 +112,9 @@ def issues(severity: str | None = None, limit: int = 500) -> list[dict[str, Any]
             r["details"] = json.loads(r["details"] or "{}")
         except ValueError:
             r["details"] = {}
+        if any(h in json.dumps(r, default=str).lower() for h in HIDDEN_INPUTS):       # the list is public: say what, not which
+            r.update(component="model input", message="A background model input could not be updated; the stored copy is used.",
+                     details={})
     return rows
 
 
@@ -146,7 +197,7 @@ def dashboard() -> dict[str, Any]:
         warnings.append("No data update has been run yet. Open Data Sources and click 'Update data'.")
     fresh = [{"source": s["source"], "status": s["status"], "data_as_of": s["data_as_of"], "last_success_at": s["last_success_at"],
               "stale": s["stale"], "message": s["notes"] if s["status"] in ("ok",) else (s["last_error"] or s["notes"])}
-             for s in sources()]
+             for s in _status_sources()]
     try:
         champs = champions()
     except Exception as exc:
@@ -279,7 +330,7 @@ def fighter_profile(fid: str) -> dict[str, Any] | None:
              for r in mine.itertuples(index=False)]
     rank_hist = db.query(
         """SELECT s.published_at AS date, e.division, e.rank FROM ranking_entries e JOIN rankings_snapshots s ON s.snapshot_id=e.snapshot_id
-           WHERE e.fighter_id=? AND e.division NOT LIKE 'media:%' AND e.division NOT LIKE '%P4P' AND s.source='wikipedia' ORDER BY s.published_at""", (fid,))
+           WHERE e.fighter_id=? AND e.division NOT LIKE 'media:%' AND e.division NOT LIKE '%P4P' AND s.source IN ('wikipedia','kaggle') ORDER BY s.published_at""", (fid,))
     rank_hist = [{"date": r["date"][:10], "division": r["division"], "rank": r["rank"]} for r in rank_hist]
     last = mine.iloc[-1] if len(mine) else None
     stats = career_stats(last)

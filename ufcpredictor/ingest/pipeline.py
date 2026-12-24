@@ -37,7 +37,7 @@ STAT_FIELDS = ("kd", "sig_landed", "sig_attempted", "total_landed", "total_attem
 # and "wiki_base" / "nac" (KnockoutCast travel / camp and Nevada weigh-ins, measured 2026-11-19 and not adopted; section 11).
 STEP_ORDER = ["ufcstats_mirror", "espn", "wikipedia_events", "roster", "wikipedia_rankings", "official_rankings",
               "wikipedia_pageviews", "wikidata", "pre_ufc_records", "espn_careers", "sherdog",
-              "ufcstats_direct", "espn_odds", "fightmatrix", "youtube_views", "hidden_benchmark", "finalize"]
+              "ufcstats_direct", "espn_odds", "odds_history", "fightmatrix", "news", "youtube_views", "hidden_benchmark", "finalize"]
 
 
 def _noop(p: float, msg: str) -> None:
@@ -930,6 +930,7 @@ def rankings_grid(start: date = date(2017, 9, 1), until: date | None = None) -> 
 
 
 def step_wikipedia_rankings(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
+    from ..sources import rankings_history
     from ..sources import wikipedia as W
 
     client = W.WikipediaClient()
@@ -963,6 +964,7 @@ def step_wikipedia_rankings(progress: Progress = _noop, full: bool = False) -> d
         _resolve_ranked_redirects(client)
     except Exception as exc:      # optional enrichment: never fails the step
         log.warning("redirect lookup for unlinked ranked fighters failed: %s", exc)
+    rankings_history.load()        # the boards from 2013 to our first own snapshot (a file in the repository, stored once)
     relink_ranking_entries()
     n_snap = db.query("SELECT COUNT(*) AS n FROM rankings_snapshots WHERE source='wikipedia'")[0]["n"]
     status = S.OK if skipped == 0 else S.DEGRADED
@@ -1320,6 +1322,14 @@ def step_espn_odds(progress: Progress = _noop, full: bool = False) -> dict[str, 
     return espn_odds.update(progress=progress, max_minutes=1.0 if os.environ.get("UFCP_QUICK") else 20.0)
 
 
+def step_odds_history(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
+    """Closing lines since 2013 (nlbair/ufc-data, CC BY 4.0): fills what ESPN never archived; one file, at most weekly.
+    Hidden input of the fight picks (no-vig probabilities only, never shown or exported)."""
+    from ..sources import odds_history
+
+    return odds_history.update(progress=progress)
+
+
 def step_fightmatrix(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
     """FightMatrix: pre-fight ratings and division ranks of every fighter on UFC cards (a hidden fight-pick input,
     v8). One card page per event, 3 s apart: the first build (about 770 cards since 2005, ~45 min) runs with a
@@ -1338,6 +1348,14 @@ def step_fightmatrix(progress: Progress = _noop, full: bool = False) -> dict[str
     else:
         budget = 45.0 if full or have < 700 else 10.0
     return fightmatrix.update(progress=progress, max_minutes=budget)
+
+
+def step_news(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
+    """MMA News and Sherdog article sitemaps: which fighters booking headlines name together (a MatchCast signal). Two or
+    three requests per run; article pages are never read."""
+    from ..sources import news
+
+    return news.update(progress=progress)
 
 
 def step_wiki_base(progress: Progress = _noop, full: bool = False) -> dict[str, Any]:
@@ -1397,7 +1415,9 @@ STEPS: dict[str, Callable[..., dict]] = {
     "sherdog": step_sherdog,
     "ufcstats_direct": step_ufcstats_direct,
     "espn_odds": step_espn_odds,
+    "odds_history": step_odds_history,
     "fightmatrix": step_fightmatrix,
+    "news": step_news,
     "wiki_base": step_wiki_base,
     "nac": step_nac,
     "youtube_views": step_youtube_views,
@@ -1408,7 +1428,7 @@ STEP_SOURCE = {"ufcstats_mirror": "ufcstats_mirror", "espn": "espn", "wikipedia_
                "wikipedia_rankings": "wikipedia", "official_rankings": None, "wikipedia_pageviews": "wikimedia_pageviews",
                "wikidata": "wikidata", "wikipedia_pageviews_intl": "wikimedia_pageviews_intl", "pre_ufc_records": "wikipedia", "venues": "wikipedia",
                "contract_status": "wikipedia", "espn_careers": "espn",
-               "sherdog": "sherdog", "ufcstats_direct": "ufcstats_direct", "espn_odds": "espn", "fightmatrix": None, "wiki_base": None, "nac": None,
+               "sherdog": "sherdog", "ufcstats_direct": "ufcstats_direct", "espn_odds": "espn", "odds_history": None, "fightmatrix": None, "news": None, "wiki_base": None, "nac": None,
                "youtube_views": None,
                "hidden_benchmark": None, "finalize": None}
 

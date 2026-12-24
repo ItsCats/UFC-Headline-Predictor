@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
 
 from ufcpredictor import db
 from ufcpredictor import live_record as L
@@ -187,3 +189,120 @@ def test_run_decides_the_version_after_scoring_and_before_logging(tmp_db, monkey
     monkeypatch.setattr(L, "log_fight_picks", lambda: order.append("log") or {})
     out = L.run()
     assert order == ["score", "version", "log"] and out["version"]["default"] == "stats"
+
+
+def _card_event(days: int, starts_in_hours: float | None) -> dict:
+    """A scheduled event dated ``days`` from today (UTC), with ESPN's first bout ``starts_in_hours`` from now."""
+    db.init_db()
+    ev = {"event_id": "espn:77", "name": "UFC Fight Night", "date": (datetime.now(timezone.utc).date() + timedelta(days=days)).isoformat()}
+    with db.session() as conn:
+        conn.execute("INSERT INTO events(event_id, name, date, status, espn_id) VALUES (?,?,?,'scheduled','77')",
+                     (ev["event_id"], ev["name"], ev["date"]))
+        if starts_in_hours is not None:
+            first = datetime.now(timezone.utc) + timedelta(hours=starts_in_hours)
+            for cid, t, seg, n in (("p", first, "prelims1", 9), ("m", first + timedelta(hours=3), "main", 1)):
+                conn.execute("INSERT INTO bout_start_times(espn_competition_id, espn_event_id, event_id, start_utc, "
+                             "card_segment, match_number) VALUES (?,'77','espn:77',?,?,?)", (cid, t.strftime("%Y-%m-%dT%H:%MZ"), seg, n))
+    return ev
+
+
+@pytest.mark.parametrize("days", [-1, 0, 1])
+@pytest.mark.parametrize("hours,started", [(-1.0, True), (1.0, False)])
+def test_espn_start_time_alone_decides_whether_a_card_has_started(tmp_db, days, hours, started):
+    """A Sunday card in Australia starts on Saturday UTC, a late US card on its next day: the date must not matter."""
+    assert L._card_started(_card_event(days, hours)) is started
+
+
+def test_without_a_start_time_the_date_decides(tmp_db):
+    noon = datetime.now(timezone.utc).hour >= 12
+    ev = _card_event(1, None)
+    assert L._card_started(ev) is False
+    assert L._card_started({**ev, "date": (date.today() - timedelta(days=1)).isoformat()}) is True
+    assert L._card_started({**ev, "date": date.today().isoformat()}) is noon
+    assert L._card_started({"event_id": None, "date": None}) is False
+
+
+def _overseas_pick(monkeypatch, winner: str) -> dict:
+    from ufcpredictor import fight_picks as F
+
+    ev = db.query("SELECT event_id, name, date FROM events WHERE event_id='espn:77'")[0]
+    pk = {"winner": winner, "winner_id": winner.lower(), "p_win": 0.6, "method": "Decision", "p_method": 0.3, "round": None}
+    bout = {"is_main_event": True, "fighter1": {"fighter_id": "a", "name": "A"}, "fighter2": {"fighter_id": "b", "name": "B"}, "pick": pk}
+    monkeypatch.setattr(F, "upcoming_picks", lambda: [{"event": ev, "bouts": [bout]}])
+    return L.log_fight_picks()
+
+
+def test_overseas_card_freezes_at_its_first_bout_and_is_scored_the_same_evening(tmp_db, monkeypatch):
+    from ufcpredictor import bonuscast as BC
+    from ufcpredictor.sources import espn
+
+    ev = _card_event(1, 1.0)
+    assert _overseas_pick(monkeypatch, "A") == {"bouts_logged": 1}
+    bonus = {"events": [{"event": ev, "bouts": [{"fighter1": {"fighter_id": "a", "name": "A"}, "fighter2": {"fighter_id": "b", "name": "B"},
+                                                 "p_fotn": 0.2, "p_potn": 0.3, "rank_fotn": 1, "rank_potn": 1}]}]}
+    assert BC.log_predictions(bonus) == {"logged": 1}
+    monkeypatch.setattr(espn, "event_card", lambda *a, **k: {"bouts": []})
+    assert L.score_fight_picks() == {"scored": 0, "cancelled": 0}            # not fought yet: nothing is closed
+    with db.session() as conn:      # the card is on; its date is still tomorrow
+        conn.execute("UPDATE bout_start_times SET start_utc=? WHERE espn_competition_id='p'",
+                     ((datetime.now(timezone.utc) - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%MZ"),))
+    assert _overseas_pick(monkeypatch, "B") == {"bouts_logged": 0} and BC.log_predictions(bonus) == {"logged": 0}
+    assert db.query("SELECT winner_id FROM pick_log WHERE kind='last'")[0]["winner_id"] == "a"
+    monkeypatch.setattr(espn, "event_card", lambda *a, **k: {"bouts": [
+        {"status": "post", "fighter1_name": "A", "fighter2_name": "B", "winner_name": "A", "result": "win", "method": "DEC_U", "round": 3}]})
+    assert L.score_fight_picks() == {"scored": 2, "cancelled": 0}            # first + last pick
+
+
+# --------------------------------------------------------------------------- what the pages show during a card
+def _card(day, winner, extra=()):
+    bouts = [{"fighter1": {"fighter_id": "a", "name": "A"}, "fighter2": {"fighter_id": "b", "name": "B"}, "is_main_event": True,
+              "pick": {"winner": winner, "winner_id": winner.lower(), "p_win": 0.6, "method": "KO/TKO", "p_method": 0.3, "round": None}}]
+    return {"available": True, "event": {"event_id": "ev", "name": "UFC 991", "date": day}, "bouts": bouts}
+
+
+def test_the_site_keeps_showing_the_locked_picks_once_the_card_has_started(tmp_db, monkeypatch):
+    """The record is locked at the first bout; a refresh during the card must not show other picks than the record."""
+    from ufcpredictor import fight_picks as F
+
+    db.init_db()
+    today, started = date.today().isoformat(), {"v": False}
+    monkeypatch.setattr(L, "_card_started", lambda ev: started["v"])
+    monkeypatch.setattr(F, "upcoming_picks", lambda: [_card(today, "A")])
+    L.log_fight_picks()
+    assert L.shown("picks", [_card(today, "B")])[0]["bouts"][0]["pick"]["winner"] == "B"          # before: always the newest
+    started["v"] = True
+    monkeypatch.setattr(F, "upcoming_picks", lambda: [_card(today, "B")])
+    L.log_fight_picks()                                                                            # a refresh mid-card
+    out = L.shown("picks", [_card(today, "B")])
+    assert len(out) == 1 and out[0]["bouts"][0]["pick"]["winner"] == "A"
+    assert db.query("SELECT DISTINCT winner_name FROM pick_log")[0]["winner_name"] == "A"
+    other = {**_card(today, "B"), "event": {"event_id": "never-stored", "name": "X", "date": today}}
+    assert L.shown("picks", [other]) == [other]                                                    # nothing locked: as computed
+    assert L.shown("bonuses", [_card(today, "B")])[0]["bouts"][0]["pick"]["winner"] == "B"         # kinds are kept apart
+
+
+def test_locked_cards_are_dropped_a_while_after_the_event(tmp_db, monkeypatch):
+    db.init_db()
+    monkeypatch.setattr(L, "_card_started", lambda ev: False)
+    old = (date.today() - timedelta(days=40)).isoformat()
+    with db.session() as conn:
+        conn.execute("INSERT INTO locked_cards(event_id, kind, event_date, payload, made_at) VALUES ('old','picks',?,'{}','x')", (old,))
+    L.lock("picks", [_card(date.today().isoformat(), "A")])
+    assert [r["event_id"] for r in db.query("SELECT event_id FROM locked_cards")] == ["ev"]
+
+
+def test_the_exported_page_shows_the_locked_card(tmp_db, tmp_path, monkeypatch):
+    from helpers import make_world
+
+    from ufcpredictor import fight_picks as F
+    from ufcpredictor.export import export_site
+
+    make_world(n_events=12, start=date.today() - timedelta(days=400))
+    today = date.today().isoformat()
+    monkeypatch.setattr(L, "_card_started", lambda ev: False)
+    L.lock("picks", [_card(today, "A")])
+    monkeypatch.setattr(L, "_card_started", lambda ev: True)
+    monkeypatch.setattr(F, "upcoming_picks", lambda: [_card(today, "B")])
+    export_site(tmp_path / "site")
+    out = json.loads((tmp_path / "site" / "data" / "picks" / "ev.json").read_text())
+    assert out["bouts"][0]["pick"]["winner"] == "A"

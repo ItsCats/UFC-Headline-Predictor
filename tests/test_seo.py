@@ -207,6 +207,32 @@ def test_llms_txt(tmp_db, tmp_path):
     assert not re.search(r"(?i)\b(odds|sportsbook|parlay|lock)\b", t)
 
 
+def test_sources_credits_and_past_odds_disclosure(tmp_db):
+    """The closing-odds dataset is credited (CC BY 4.0), hidden inputs stay unnamed, and "stats only" is described honestly."""
+    from ufcpredictor import db, services
+
+    src = seo.STATIC_PAGES["/sources"][2]
+    for x in ("Noah Bair", "github.com/nlbair/ufc-data", "creativecommons.org/licenses/by/4.0", "martj42/ufc-rankings", "MMA News", "Sherdog"):
+        assert x in src
+    about = seo.STATIC_PAGES["/about"][2]
+    assert "who was favoured going into them" in about and "never sees the odds of the fight it picks" in about
+    assert services.sources() == []        # nothing stored yet
+    with db.session() as conn:
+        conn.execute("INSERT INTO events(event_id, name, date, status) VALUES ('e1', 'UFC 1', '2020-01-01', 'completed')")
+        conn.execute("INSERT INTO bouts(bout_id, event_id, bout_order, fighter1_id, fighter2_id, fighter1_name, fighter2_name) "
+                     "VALUES ('b1', 'e1', 0, 'a', 'b', 'A One', 'B Two')")
+        conn.execute("INSERT INTO closing_lines VALUES ('b1', 'a', 0.6, 'nlbair/ufc-data', ?)", (db.utcnow_iso(),))
+        conn.execute("INSERT INTO rankings_snapshots(source, published_at, revision_id, system, retrieved_at, n_entries) "
+                     "VALUES ('kaggle', '2017-09-04T12:00:00Z', '2017-09-04', 'media', '2020-01-01T00:00:00Z', 1)")
+        conn.execute("INSERT INTO news_headlines VALUES ('sherdog', 'a-vs-b', '2020-01-01', '2020-01-02T00:00:00Z')")
+    rows = {r["source"]: r for r in services.sources()}
+    assert set(rows) == {"odds_history", "rankings_history", "news"}
+    assert rows["odds_history"]["records"] == 1 and rows["odds_history"]["data_as_of"] == "2020-01-01" and not rows["odds_history"]["stale"]
+    assert "CC BY 4.0" in rows["odds_history"]["notes"] and not rows["rankings_history"]["stale"] and rows["news"]["stale"]
+    assert services.dashboard()["freshness"] == []          # the dashboard lists the live sources only
+    assert "fightmatrix" not in (src + about + str(rows)).lower()
+
+
 def test_round_history(tmp_db, tmp_path):
     from ufcpredictor import db
     with db.session() as conn:

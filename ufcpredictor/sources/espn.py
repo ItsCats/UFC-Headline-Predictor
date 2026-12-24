@@ -48,6 +48,7 @@ from typing import Any, Callable
 
 from ..config import get_settings
 from ..errors import ParseError, SourceUnavailableError, UFCPError
+from ..fight_day import page_ttl
 from ..http import FOREVER, FetchResult, HttpClient
 from ..ingest.normalize import (
     canonical_country,
@@ -860,7 +861,8 @@ def _build_card(event_json: dict, http: HttpClient, enrich: bool, completed_ttl:
     if enrich and event_json.get("competitions"):
         state, _, _ = _status_of(event_json.get("status"))
         try:
-            fc = fetch_fightcenter(eid, http, cache_ttl=completed_ttl if state == "post" else LIVE_TTL if state == "in" else SIX_HOURS)
+            fc = fetch_fightcenter(eid, http, cache_ttl=completed_ttl if state == "post" else LIVE_TTL if state == "in"
+                                   else page_ttl(SIX_HOURS, str(event_json.get("date") or "")))
         except UFCPError as exc:
             fc_warning = f"fightcenter enrichment unavailable ({type(exc).__name__}: {exc}); " \
                          "method/title fields unknown"
@@ -895,7 +897,8 @@ def event_card(espn_id: str, start_iso: str, http: HttpClient | None = None, enr
     """Card of one ESPN event, found via a date-window scoreboard query around ``start_iso``.
 
     Returns ``{"espn_id","name","date","venue","city","country","status": pre|in|post, "bouts": [CardBout], ...}``.
-    Completed events are cached forever, future/live ones for 6 h. ``enrich`` adds fightcenter
+    Completed events are cached forever, future/live ones for 6 h (10 minutes near a card in a refresh run, see
+    ``fight_day.page_ttl``). ``enrich`` adds fightcenter
     data (method, title flags, explicit main-event note); its failure only adds a warning.
     """
     http = _client(http)
@@ -915,7 +918,7 @@ def event_card(espn_id: str, start_iso: str, http: HttpClient | None = None, enr
     likely_done = start < now - timedelta(days=2)
     for pad in (2, 10):
         window = f"{_ymd((start - timedelta(days=pad)).date())}-{_ymd((start + timedelta(days=pad)).date())}"
-        data, res = _fetch_scoreboard(http, window, FOREVER if likely_done else SIX_HOURS)
+        data, res = _fetch_scoreboard(http, window, FOREVER if likely_done else page_ttl(SIX_HOURS, start.date().isoformat()))
         ev = _find_event(data, espn_id)
         if res.from_cache and not res.stale and (
                 ev is None or (likely_done and _status_of(ev.get("status"))[0] != "post")):
@@ -947,9 +950,10 @@ def upcoming_events(today: str, http: HttpClient | None = None, enrich: bool = T
     http = _client(http)
     t = date.fromisoformat(str(today)[:10])
     payloads = []
-    data, res = _fetch_scoreboard(http, f"{_ymd(t - timedelta(days=1))}-{t.year}1231", SIX_HOURS)
+    # one page holds the cards of the rest of the year; a refresh run on fight day reads it again (late replacements)
+    data, res = _fetch_scoreboard(http, f"{_ymd(t - timedelta(days=1))}-{t.year}1231", page_ttl(SIX_HOURS))
     payloads.append((data, res))
-    data2, res2 = _fetch_scoreboard(http, str(t.year + 1), SIX_HOURS)
+    data2, res2 = _fetch_scoreboard(http, str(t.year + 1), page_ttl(SIX_HOURS, f"{t.year + 1}-01-01"))
     payloads.append((data2, res2))
     seen: set[str] = set()
     cards = []

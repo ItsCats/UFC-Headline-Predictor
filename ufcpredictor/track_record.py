@@ -141,8 +141,8 @@ def trust_panel() -> dict[str, Any]:
                       "version": bundle.get("feature_signature")},
             "note": ("Tested = every UFC fight since 2015 predicted by a model trained only on earlier years. Live = the "
                      "last pick published before fight night, scored afterwards. Betting favourites usually win about "
-                     "two thirds of UFC fights; a statistical model that only sees public stats is expected to trail "
-                     "them slightly - the point of showing it is honesty, not to suggest betting.")}
+                     "two thirds of UFC fights; a statistical model that never sees the odds of the fight it picks is "
+                     "expected to trail them slightly - the point of showing it is honesty, not to suggest betting.")}
 
 
 # --------------------------------------------------------------------------- per fighter, upsets, predictability

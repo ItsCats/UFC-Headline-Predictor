@@ -405,17 +405,27 @@ export function About() {
               Fight picks come from a gradient-boosted decision-tree model blended with a logistic regression. It is trained on every UFC
               fight using only information available before each fight - career striking and grappling stats, Elo ratings, age, reach,
               activity, record before the UFC, home crowd and more - and tested on thousands of past fights it never saw. Headliner
-              forecasts rank every plausible pairing for an event using rankings, recent results, booking patterns and media coverage.
+              forecasts rank every plausible pairing for an event using rankings, recent results, booking patterns, media coverage and
+              how likely the two fighters are to meet next.
+            </p>
+            <p>
+              Fight picks come in two versions. The stats-only version never sees the odds of the fight it picks. One of its ratings does
+              look at each fighter's earlier fights: who won, how one-sided they were and who was favoured going into them. The version
+              with betting odds uses the same rating, plus who is favoured in the fight itself. The site never shows odds.
               The full details are on the <Link to="/model">Model Performance</Link> page.
             </p>
           </section>
           <section className="legal-section">
             <h2>The models</h2>
             <ul>
-              <li><ModelName kind="fight" /> - fight picks: winner, method and round of every fight</li>
-              <li><ModelName kind="headliner" /> - who will headline each UFC event</li>
-              <li><ModelName kind="champions" /> - each fighter's chance of winning a UFC title</li>
-              <li><ModelName kind="simulator" /> - any two fighters, as they were in any year</li>
+              <li><ModelName kind="fight" /> - fight picks: winner, method and round of every fight. Uses the stats and ratings described above.</li>
+              <li><ModelName kind="headliner" /> - who will headline each UFC event. Also uses MatchCast's chance that two fighters meet next.</li>
+              <li>
+                <ModelName kind="matchcast" /> - each fighter's most likely next opponent. Uses how close two fighters are in ratings that count all
+                of MMA, official rankings since 2013, and booking headlines (only the address and date of each article).
+              </li>
+              <li><ModelName kind="champions" /> - each fighter's chance of winning a UFC title. Uses record, age, official rankings since 2013 and a rating that counts all of MMA.</li>
+              <li><ModelName kind="simulator" /> - any two fighters, as they were in any year. Uses no betting data.</li>
               <li><ModelName kind="bonus" /> - Fight of the Night and Performance of the Night chances for every fight</li>
             </ul>
             <p>Version numbers go up by 0.5 each time a model gets a real upgrade.</p>
@@ -430,7 +440,10 @@ export function About() {
           </section>
           <section className="legal-section">
             <h2>Data</h2>
-            <p>UFCStats, ESPN, Wikipedia and the World Bank - see <Link to="/sources">Data Sources</Link>.</p>
+            <p>
+              UFCStats, ESPN, Wikipedia, the World Bank, open datasets of past closing odds (Noah Bair) and official rankings (Kaggle), and
+              headlines from MMA News and Sherdog - credits and licences are on <Link to="/sources">Data Sources</Link>.
+            </p>
           </section>
           <section className="legal-section">
             <h2>Who runs it</h2>

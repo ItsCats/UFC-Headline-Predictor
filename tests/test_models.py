@@ -548,3 +548,15 @@ def test_datetime_and_string_dtype_columns():
         ConditionalLogit().fit(X.assign(when=pd.Timestamp("2026-01-01")), y, g)
     Xs = X.assign(f2=X["f2"].astype(str).astype("string"))          # numeric text in a string dtype
     assert np.isfinite(ConditionalLogit().fit(Xs, y, g).score(Xs)).all()
+
+
+def test_clogit_without_the_posterior_gives_the_same_scores():
+    """MatchCast only needs the scores: skipping the covariance must not change them."""
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(rng.normal(size=(600, 3)), columns=list("abc"))
+    g = np.repeat(np.arange(60), 10)
+    y = np.zeros(600, int)
+    y[np.arange(0, 600, 10) + rng.integers(0, 10, 60)] = 1
+    full, fast = ConditionalLogit(l2=1.0).fit(X, y, g), ConditionalLogit(l2=1.0, posterior=False).fit(X, y, g)
+    np.testing.assert_allclose(full.score(X), fast.score(X))
+    assert full.cov_ is not None and fast.cov_ is None and fast.se_ is None

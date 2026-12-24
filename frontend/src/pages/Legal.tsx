@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { Card, PageHeader } from "../components/Common";
 
 export const LEGAL_UPDATED = "November 14, 2026";
+const TERMS_UPDATED = "December 24, 2026";
 // built at runtime so plain-HTML email scrapers do not find it in the page source
 const EMAIL = ["jackanderson0616", "gmail.com"].join("@");
 const Mail = () => <a href={`mailto:${EMAIL}`}>{EMAIL}</a>;
@@ -121,7 +122,7 @@ export function PrivacyPolicy() {
 export function TermsOfService() {
   return (
     <>
-      <PageHeader title="Terms of Service">Last updated {LEGAL_UPDATED}</PageHeader>
+      <PageHeader title="Terms of Service">Last updated {TERMS_UPDATED}</PageHeader>
       <Card>
         <div className="legal">
           <p>
@@ -182,8 +183,11 @@ export function TermsOfService() {
           <Section title="6. Intellectual property">
             <p>
               The site's design, code, models, text and original analysis are © MMA Predictor, all rights reserved. Facts and data from third-party
-              sources remain subject to their own terms; Wikipedia material is available under CC BY-SA 4.0 and World Bank data under CC BY 4.0 (see{" "}
-              <Link to="/sources">Data Sources</Link>). Trademarks belong to their owners.
+              sources remain subject to their own terms; Wikipedia material is available under CC BY-SA 4.0 and World Bank data under CC BY 4.0. The
+              history of closing odds behind the fight picks comes from{" "}
+              <a href="https://github.com/nlbair/ufc-data" target="_blank" rel="noopener noreferrer">UFC Data</a> by Noah Bair, used under{" "}
+              <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>. All credits are on{" "}
+              <Link to="/sources">Data Sources</Link>. Trademarks belong to their owners.
             </p>
           </Section>
 

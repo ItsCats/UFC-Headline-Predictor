@@ -64,7 +64,7 @@ export function JudgingTab() {
                       <VBars data={arr(elo.calibration)} xKey="bucket" fmt="pct"
                         series={[{ key: "expected", label: "Expected", color: c.series[2] }, { key: "actual", label: "Actual", color: c.series[0] }]}
                         extra={(r) => `${num(r.n)} bouts`} />
-                      <Explain>Elo ratings stand in for betting odds, which are not in the database. Both fighters need at least one earlier UFC bout.</Explain>
+                      <Explain>The favourite here is the fighter with the higher Elo rating, not the betting favourite. Both fighters need at least one earlier UFC bout.</Explain>
                     </Card>
                     <Card title="Underdog win rate by division" sub="Lower-rated fighter wins (divisions with ≥ 30 bouts)">
                       <HBars rows={arr(elo.by_division).sort((a, b) => b.underdog_win_rate - a.underdog_win_rate)} labelKey="division" valueKey="underdog_win_rate" valueLabel="Underdog wins" fmt="pct"

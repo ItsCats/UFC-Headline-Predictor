@@ -16,12 +16,17 @@ inside information or betting advice.
 | ESPN public JSON endpoints | schedules, fight cards, nationality | ESPN terms of use |
 | Wikipedia / Wikimedia REST API | rankings history, event lists, pageviews | text under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | UFC.com rankings, Octagon API, Sherdog | current rankings / nationality fallback | respective sites' terms; robots.txt respected |
+| [nlbair/ufc-data](https://github.com/nlbair/ufc-data) by Noah Bair (collected from BestFightOdds) | closing lines since 2013, stored as probabilities without the margin (hidden model input) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| MMA News and Sherdog article sitemaps | addresses and dates of articles only: which fighters booking headlines name together | respective sites' terms; robots.txt respected |
 | World Bank open data API | country populations (fighters per million) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | Nevada Athletic Commission results PDFs (boxing.nv.gov) | weigh-in weights and referees of UFC cards in Nevada (hidden test input) | public records; robots.txt respected |
 
 `ufcpredictor/seed/geo_places.json.gz` (coordinates and time zones of training bases and venues, a hidden test input)
 is derived from [GeoNames](https://www.geonames.org) (via the geonamescache package), licensed
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+`ufcpredictor/seed/rankings_2013_2017.csv.gz` (official UFC rankings before our own first snapshot) is cut from the Kaggle
+dataset [martj42/ufc-rankings](https://www.kaggle.com/datasets/martj42/ufc-rankings), CC0.
 
 The application respects robots.txt, rate limits and `Retry-After`, identifies itself with a descriptive
 User-Agent and never bypasses anti-bot protections.

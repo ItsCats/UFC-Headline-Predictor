@@ -267,7 +267,7 @@ def test_base_rates_are_model_inputs_and_version():
     assert all(c in CF.FEATURES and c in CF.HORIZON_INTERACT for c in CF.BASE_RATE_FEATURES)
     # measured and rejected (docs/METHODOLOGY.md section 10): not model inputs
     assert not set(CF.CHAMPION_STATE_FEATURES + CF.QUEUE_FEATURES + CF.MOVE_FEATURES) & set(CF.FEATURES)
-    assert model_names.public_version(model_names.CHAMPIONS_VERSION) == "2.5"
+    assert model_names.public_version(model_names.CHAMPIONS_VERSION) == "3.0"
 
 
 def test_title_shot_reason():
@@ -278,3 +278,26 @@ def test_title_shot_reason():
     assert CF.title_shot_reason(rates, "Flyweight", 7)["p_shot_12m"] == 0.08          # pooled when no division rate
     assert CF.title_shot_reason(rates, "Lightweight", float("nan")) is None            # unranked
     assert CF.title_shot_reason(rates, None, 1) is None and CF.title_shot_reason({}, "Lightweight", 1) is None
+
+
+def test_fightmatrix_inputs_are_the_rating_before_the_snapshot(tmp_db):
+    """CrownCast 3.0: rating and division rank after the last card before the snapshot, and the gap to the division's best."""
+    from helpers import add_fightmatrix_rows, make_world
+    from ufcpredictor import db
+    from ufcpredictor.features.builder import FeatureContext
+
+    make_world(n_events=60)
+    add_fightmatrix_rows()
+    snap = "2016-07-01"
+    ff = CF._snapshot(FeatureContext(), snap, {})
+    seen = 0
+    for fid, r in ff.iterrows():
+        q = db.query("SELECT elo_post, rank FROM fightmatrix_ranks WHERE fighter_id=? AND event_date < ? ORDER BY event_date DESC "
+                     "LIMIT 1", (fid, snap))
+        if q:
+            assert r["fm_elo"] == q[0]["elo_post"] and abs(r["fm_lrank"] - np.log1p(q[0]["rank"])) < 1e-9
+            seen += 1
+    assert seen > 10
+    top = ff.groupby("division")["fm_elo"].transform("max")
+    np.testing.assert_allclose(ff["fm_gap_top"], top - ff["fm_elo"])
+    assert {"fm_elo", "fm_lrank", "fm_gap_top"} <= set(CF.FEATURES) and "fm_gap_top" in CF.HORIZON_INTERACT

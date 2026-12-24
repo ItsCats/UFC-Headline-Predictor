@@ -557,7 +557,7 @@ def test_predict_card_variants_contract(tmp_db, monkeypatch):
     assert set(v) == {"default", "market_name", "stats_name", "with_line", "since", "live", "rule"}
     assert v["live"]["n"] == 0          # nothing scored live yet: the backtest's choice is the default
     assert v["default"] == "market" and v["with_line"] == 2
-    assert v["market_name"] == "KnockoutCast 4.5 (with betting odds)" and v["stats_name"] == "KnockoutCast 4.5 (stats only)"
+    assert v["market_name"] == "KnockoutCast 5.0 (with betting odds)" and v["stats_name"] == "KnockoutCast 5.0 (stats only)"
     keys = {"p_fighter1_wins", "pick", "outcomes", "p_decision", "p_ko", "p_sub", "finish_by_round", "why"}
     fav_bout, pickem, no_line = card["bouts"]
     for b in card["bouts"]:
@@ -578,6 +578,8 @@ def test_predict_card_variants_contract(tmp_db, monkeypatch):
     assert detail == [f"{names[ids[1]]} is the betting favourite"]
     assert not any(f["key"] == "market" for f in fav_bout["stats_only"]["why"]["factors_for"]
                    + fav_bout["stats_only"]["why"]["factors_against"])
+    # both versions read a rating that uses the odds of past fights: the page text says so
+    assert "never those of the fight being picked" in card["method"] and "both versions" in card["method"]
     # no prices, implied probabilities or bookmakers anywhere in the exported picks
     txt = _json.dumps(card).lower()
     for word in ("p_favourite", "moneyline", "market_p", "draftkings", "fanduel", "bet365", "consensus", "espn bet"):

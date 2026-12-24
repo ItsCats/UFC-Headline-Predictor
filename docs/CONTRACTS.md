@@ -408,6 +408,8 @@ GET /api/model/performance -> {
 
 GET /api/sources -> { sources: { source: string; description: string; role: string; status: string; last_attempt_at: string|null; last_success_at: string|null;
                                  last_error: string|null; records: number|null; data_as_of: string|null; notes: string|null; stale: boolean }[] }
+  // source_status rows, then the open datasets and headlines (services.DATASETS: odds_history, rankings_history, news) once they
+  // hold data; their notes carry the licence and credit shown on the Data Sources page. Hidden inputs are not listed.
 GET /api/data/issues?severity= -> { issues: { id: number; created_at: string; component: string; severity: string; code: string; message: string; details: object }[] }
 GET /api/diagnostics -> { network: { url: string; host: string; dns: string; status?: number; ok: boolean; challenge?: boolean; error?: string; latency_ms: number }[];
                          environment: { python: string; platform: string; packages: Record<string,string>; data_dir: string; debug: boolean };

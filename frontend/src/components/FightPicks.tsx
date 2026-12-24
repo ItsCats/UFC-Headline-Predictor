@@ -106,8 +106,8 @@ export function VariantToggle({ show = true, def, live }: { show?: boolean; def:
         options={[{ key: "market", label: "With betting odds" }, { key: "stats", label: "Stats only" }]} />
       <span className="tiny muted">
         {v === "market"
-          ? "Uses public stats plus who the betting favourite is (when a line exists). No odds shown, not betting advice."
-          : "Public UFC stats only - an independent view that ignores the betting market."}
+          ? "Uses the same stats and ratings, plus who the betting favourite is (when a line exists). No odds shown, not betting advice."
+          : "Never sees the odds of the fight it picks. One of its ratings looks at who was favoured in each fighter's earlier fights."}
         {live && live.n > 0 && (
           <> Default: <strong>{nm[def]}</strong>, {live[def].winner_hits} of {live.n} winners right live ({nm[other]}: {live[other].winner_hits}). It
             switches by itself if the other version takes the lead.</>
@@ -167,7 +167,7 @@ export function BoutRow({ b: raw, defaultOpen = false, page }: { b: BoutPick; de
         <div className="tiny muted">
           {raw.market.available && raw.market.favourite
             ? `Betting favourite: ${raw.market.favourite}${b.variant === "market" ? "" : " (not used for this pick)"}`
-            : "No betting line yet - this pick uses stats only until one is posted."}
+            : "No betting line yet - this is the stats-only pick until one is posted."}
         </div>
       )}
       <div className="pick-split small secondary">
