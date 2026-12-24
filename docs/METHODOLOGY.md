@@ -1901,3 +1901,96 @@ the #1 FOTN pick win FOTN, how many of the top-2 POTN picks produced one). The e
 the fighter KnockoutCast gives the higher finish chance (else the higher career finish rate), and always the fighter
 who made weight when the other did not; such a bout's POTN reason reads "X missed weight - not eligible for a bonus"
 (both: "Both fighters missed weight - neither is eligible for a bonus") and the bout lists `missed_weight`.
+
+## 14. Accuracy research, December 2026 (measured, not live yet)
+
+Tests of new ideas for every model, all with free data. Nothing in this section is used by the site until it is adopted;
+the site owner chooses. Same rules as everywhere else: each test year is predicted by models trained on earlier years
+only, Δ is a paired bootstrap (95% interval, negative log loss = better), and an idea counts only when the interval
+excludes zero. The tests ran on a copy of the production database of 2026-12-11.
+
+### New free data
+
+* **Full history of closing odds**: `github.com/nlbair/ufc-data` (CC BY 4.0), closing lines for 99.4% of the UFC bouts
+  2013 to October 2026; its `fight_id` is our `bout_id`. ESPN, our live source, has them from 2019 with a gap from
+  December 2025 to August 2026 (it archived no lines then): 140 of 525 bouts of 2026 against 516 in this set.
+* **Official rankings back to 2013-02-04**: Kaggle `martj42/ufc-rankings` (CC0). Ours start on 2017-09-15.
+* **Dated MMA headlines**: the public article sitemaps of MMA News and Sherdog, both open to automated access. MMA
+  Fighting, MMA Junkie, BJPenn, Cageside Press and LowKick MMA refuse AI agents in robots.txt and MMAWeekly blocks
+  automated requests, so none of them is used.
+
+### Results
+
+| Model | Change | Now | With it | Δ log loss (95% interval) | Years better |
+|---|---|---|---|---|---|
+| KnockoutCast, with odds (5,857 bouts, 2015-2026) | full odds history | 65.65% of winners | 67.05% | −0.0140 (−0.0181 to −0.0100) | 11/12 |
+| KnockoutCast, with odds | full odds history + odds-memory rating | 65.65% | 67.34% (+1.69 pts, +0.89 to +2.49) | −0.0143 (−0.0185 to −0.0103) | 11/12 |
+| ... on the 3,373 bouts ESPN already had a line for (closest to the live site) | the same | 67.39% | 68.07% (+0.68 pts, +0.03 to +1.33) | −0.0036 (−0.0066 to −0.0006) | 6/8 |
+| KnockoutCast, stats only | odds-memory rating | 63.82% | 64.66% (+0.84 pts, +0.17 to +1.50) | −0.0058 (−0.0074 to −0.0042) | 11/12 |
+| CardCast, 30 days ahead (497 events, quick recipe) | MatchCast's score as an input | top-1 / 3 / 5: 22.9 / 33.4 / 38.2% | 24.9 / 39.8 / 45.1% | −0.281 (−0.344 to −0.219) | 10/12 |
+| CardCast, 60 days ahead | the same | 15.1 / 21.9 / 25.6% | 15.9 / 25.2 / 28.6% | −0.184 (−0.243 to −0.127) | 10/12 |
+| CardCast, 90 days ahead | the same | 5.8 / 10.5 / 14.1% | 6.0 / 10.1 / 13.7% | −0.078 (−0.132 to −0.024) | 10/12 |
+| CardCast (conditional logit), 60 days | host-country and region inputs removed, on top of the MatchCast score | 14.3 / 20.9 / 23.9% | 14.7 / 21.3 / 23.5% | −0.014 (−0.029 to 0.000); 30 days −0.024 (−0.039 to −0.009) | 8/12 |
+| MatchCast (9,383 predictions) | FightMatrix closeness + rivals + average of both scorers | 12.45 / 28.38 / 38.48% | 12.61 / 29.61 / 40.54% | −0.0563 (−0.0691 to −0.0443) | 11/12 |
+| MatchCast | the same + rankings from 2013 | 12.45 / 28.38 / 38.48% | 13.06 / 29.97 / 40.82% | −0.0711 (−0.0852 to −0.0582) | 11/12 |
+| ... 2018-2026 only (live had rankings throughout) | the same | 13.02 / 29.42 / 39.72% | 13.68 / 30.27 / 41.37% | −0.0435 (−0.0574 to −0.0294) | 8/9 |
+| MatchCast, June 2025 to 2026 (1,188 predictions) | booking-type headlines naming both fighters, on top of the upgrade | 10.69 / 29.63 / 41.33% | 11.53 / 30.05 / 41.58% | −0.0179 (−0.0256 to −0.0107) | - |
+| CrownCast, 1 year ahead | FightMatrix + rankings from 2013 | AUC 0.909, log loss 0.0397 | 0.924, 0.0390 | −0.0008 (90%: −0.0016 to +0.0001) | 14/19 |
+
+BonusCast: neither the page views of both fighters (neutral fill), FightMatrix ratings, line closeness nor the market's
+finish chance helped (every interval includes zero).
+
+### Recipes
+
+**Odds-memory rating.** One Kalman filter per fighter on the log-odds scale: mean 0, variance 0.8 at the debut, +0.2
+per year between fights (cap 1.2, floor 0.02). After a card every bout updates both fighters with (1) the logit of the
+closing no-vig probability, noise 0.15; (2) an in-fight dominance logit, noise 2.0, clipped at ±2.5, from a logistic
+regression without intercept on the differences in knockdowns, significant / total / head / ground strikes, takedowns,
+submission attempts and control time (all but knockdowns divided by √minutes; scaled and fitted on bouts before 2013);
+(3) the result, Glicko-style. All bouts of a day are read before any of them updates a rating. Inputs: mean and sd of
+both fighters and their differences. The winner comes from the model with these inputs, the method split from the model
+without them (`_rescale_sides`; with them the method picks were 0.4 points worse). Three other settings (slower memory,
+faster memory, wider start) gave +0.53 to +0.84 points for stats only and +1.50 to +1.81 with odds, so the gain does not
+hang on the tuning. **It reads the odds of past fights, never those of the fight being picked** - a stats-only version
+with it is no longer free of betting data. The dominance part alone, pure statistics, is worth +0.20 points (not
+significant).
+
+**MatchCast's score in CardCast.** For each problem, MatchCast (LightGBM, trained on bouts before 1 January of the
+cutoff's year) scores the full candidate list of every fighter in the retrieved pairs; only bookings already listed at
+the cutoff make a fighter unavailable. Inputs: ln of the mean of P(a meets b) and P(b meets a), and the smaller of the
+two logs (floor 1e-5; two fighters listed against each other get 1). Cutoffs before 2013 get a constant. It works because
+MatchCast learns from about five times as many examples. **Leak check:** the pair inputs were rebuilt for two cards from a
+database without anything dated at or after the cutoff. All 22,421 and 24,155 rows matched except a few
+cancelled-bout values, and each of those cancellations had been reported before the cutoff (the check had removed it
+because the card itself was later).
+
+**MatchCast upgrade.** FightMatrix rating and rank after the last card before the cutoff (gap to F, own value), the number
+of close alternatives in the choice set (Σ exp(−|ΔElo|/40)·exp(−|Δdays since the last bout|/60), and Σ exp(−|ΔFM|/80)),
+and 0.7 LightGBM + 0.3 conditional logit, each divided by its calibration temperature and recalibrated. Control: a "known
+to FightMatrix" flag alone is worth nothing (+0.0012, −0.0055 to +0.0078).
+
+**Headlines.** Pairs whose surnames both appear in a headline since the anchor's last bout (at most 180 days) and that
+reads like a booking ("vs", "targeted", "booked", "set for", "headline" ...) met next 30% of the time against 10%
+predicted; other shared headlines (call-outs, reactions) 5.4% against 4.6%. Two sites cover few pairs (123), so the gain
+grows with coverage. For CardCast headlines add little: of the 29 main events not yet public 60 days ahead (July 2025 to
+2026) two had really been reported there; Wikipedia already has the rest.
+
+### Not worth it
+
+* **Paying for odds.** On the same 3,253 bouts the favourite by ESPN's free line won 67.41%, by BestFightOdds' closing line
+  67.45%.
+* **Other algorithms.** CatBoost, XGBoost, extra trees, a separate winner model, a mix of eight: no gain. The data is
+  the limit.
+* **Learning from closing odds instead of results** (soft labels): −0.0015 (−0.0026 to −0.0005) when blended into
+  today's stats-only model, nothing on top of the odds-memory rating.
+* **Rankings from 2013 or FightMatrix ratings as CardCast inputs**: +0.028 (−0.091 to +0.155) and +0.018 (−0.041 to
+  +0.082) 60 days ahead.
+
+### Fight-day refreshes
+
+GitHub starts scheduled runs late. From 21 November to 23 December (schedule times matched one to one with the runs) the
+32 daily runs began a median of 9.5 hours after their time (worst 21.7), the 20 weekend refreshes 7.6 hours (worst
+14.6), and one daily run never came. On 12 December (UFC 335) nothing ran between 03:54 UTC and 01:59 UTC the next day,
+so the card was picked with odds about 19 hours old. Opening lines name 65.1% of the winners and closing lines 67.5%, so
+fresher odds are worth up to about two points to the version with betting odds (nothing to the stats-only one). Runs
+started through the API begin within seconds, and the repository is public, so timed refreshes on fight days cost nothing.
