@@ -133,7 +133,9 @@ def trust_panel() -> dict[str, Any]:
     if live:
         live_s["events"] = len({r["event_id"] for r in live})
         live_s["since"] = live[0]["event_date"]
-    return {"tiers_definition": [{"tier": n, "from": lo, "to": hi} for n, lo, hi in TIER_RANGES],
+    from . import versions as V
+
+    return {"tiers_definition": [{"tier": n, "from": lo, "to": hi} for n, lo, hi in TIER_RANGES], "version": V.public_state(),
             "tested": tested, "baselines": baselines, "live": live_s,
             "model": {"trained_at": bundle.get("trained_at"), "n_bouts": bundle.get("n_bouts"),
                       "version": bundle.get("feature_signature")},

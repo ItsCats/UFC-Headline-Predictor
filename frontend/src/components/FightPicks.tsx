@@ -3,9 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import { useApi } from "../api/hooks";
-import type { BoutPick, Factor, FightPicksResponse } from "../api/types";
+import type { BoutPick, Factor, FightPicksResponse, VersionState } from "../api/types";
 import { date, num, pct } from "../lib/format";
-import { applyVariant, usePickVariant } from "../lib/pickVariant";
+import { applyVariant, shownVariant, usePickVariant, type PickVariant } from "../lib/pickVariant";
 import { factorPoints, tierOf } from "../lib/tiers";
 import { Card, FighterLink, Segmented } from "./Common";
 import { ImpactBar } from "./ProbBar";
@@ -93,10 +93,13 @@ function WhyPick({ b }: { b: BoutPick }) {
   );
 }
 
-/** "With betting odds" (default) / "Stats only" switch for KnockoutCast's picks. */
-export function VariantToggle({ show = true }: { show?: boolean }) {
-  const [v, setV] = usePickVariant();
+/** "With betting odds" / "Stats only" switch for KnockoutCast's picks. ``def`` = the version the site publishes. */
+export function VariantToggle({ show = true, def, live }: { show?: boolean; def: PickVariant; live?: VersionState["live"] }) {
+  const [choice, setV] = usePickVariant();
   if (!show) return null;
+  const v = choice ?? def;
+  const other: PickVariant = def === "stats" ? "market" : "stats";
+  const nm = { stats: "stats only", market: "with betting odds" };
   return (
     <div className="row variant-toggle" style={{ gap: 8, flexWrap: "wrap" }}>
       <Segmented label="Which KnockoutCast picks to show" value={v} onChange={setV}
@@ -105,6 +108,10 @@ export function VariantToggle({ show = true }: { show?: boolean }) {
         {v === "market"
           ? "Uses public stats plus who the betting favourite is (when a line exists). No odds shown, not betting advice."
           : "Public UFC stats only - an independent view that ignores the betting market."}
+        {live && live.n > 0 && (
+          <> Default: <strong>{nm[def]}</strong>, {live[def].winner_hits} of {live.n} winners right live ({nm[other]}: {live[other].winner_hits}). It
+            switches by itself if the other version takes the lead.</>
+        )}
       </span>
     </div>
   );
@@ -114,8 +121,9 @@ export function VariantToggle({ show = true }: { show?: boolean }) {
 export const pairKey = (a: string | null | undefined, b: string | null | undefined) => [a ?? "", b ?? ""].sort().join("|");
 
 export function BoutRow({ b: raw, defaultOpen = false, page }: { b: BoutPick; defaultOpen?: boolean; page?: string }) {
-  const [variant] = usePickVariant();
-  const b = applyVariant(raw, variant);
+  const [choice] = usePickVariant();
+  const b = applyVariant(raw, choice);
+  const variant = shownVariant(raw, choice);
   const [open, setOpen] = useState(defaultOpen);
   const pa = b.p_fighter1_wins;
   const aWins = pa >= 0.5;
@@ -158,7 +166,7 @@ export function BoutRow({ b: raw, defaultOpen = false, page }: { b: BoutPick; de
       {variant === "market" && raw.market && (
         <div className="tiny muted">
           {raw.market.available && raw.market.favourite
-            ? `Betting favourite: ${raw.market.favourite}${raw.variant === "market" ? "" : " (not used for this pick)"}`
+            ? `Betting favourite: ${raw.market.favourite}${b.variant === "market" ? "" : " (not used for this pick)"}`
             : "No betting line yet - this pick uses stats only until one is posted."}
         </div>
       )}
@@ -192,7 +200,7 @@ export function FightPicks({ eventId, autoScroll = false, fightLinks }: {
   eventId: string; autoScroll?: boolean; fightLinks?: Record<string, string>;
 }) {
   const st = useApi((s) => api.fightPicks(eventId, s), [eventId]);
-  const [variant] = usePickVariant();
+  const [choice] = usePickVariant();
   const ref = useRef<HTMLDivElement>(null);
   const scrolled = useRef(false);
   const ready = !!st.data?.available && !!st.data.bouts?.length;
@@ -205,6 +213,8 @@ export function FightPicks({ eventId, autoScroll = false, fightLinks }: {
   if (st.loading && !st.data) return <SkeletonCard height={240} />;
   const d = st.data;
   if (st.error || !d || !d.available || !d.bouts?.length) return null;   // no card announced: nothing to show
+  const def: PickVariant = d.variants?.default ?? "market";
+  const variant = choice ?? def;
   return (
     <div ref={ref} id="fight-picks" style={{ scrollMarginTop: 80 }}>
     <Card title="Fight-by-fight picks" sub={`${d.bouts.length} announced bouts · winner, method and round for every fight`}>
@@ -219,7 +229,7 @@ export function FightPicks({ eventId, autoScroll = false, fightLinks }: {
           </div>
         </div>
       </div>
-      <VariantToggle show={!!d.bouts?.some((x) => x.stats_only)} />
+      <VariantToggle show={!!d.bouts?.some((x) => x.stats_only)} def={def} live={d.variants?.live} />
       {(variant === "market" && d.evaluation_market ? d.evaluation_market : d.evaluation) && (
         <Accuracy ev={(variant === "market" && d.evaluation_market ? d.evaluation_market : d.evaluation)!} />
       )}

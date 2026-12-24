@@ -82,8 +82,17 @@ export function TrustPanel() {
           </>
         )}
         <p className="tiny muted" style={{ margin: "12px 0 0" }}>
-          {t.note} The default picks also use who the betting favourite is when a line exists; tested on the same fights that version picks
-          the winner about as often as the favourite (see the accuracy tiles above each card's picks). See also the <Link to="/upsets">biggest upsets by the numbers</Link> and the{" "}
+          {t.note}{" "}
+          {t.version?.default === "stats" ? (
+            <>The default picks use public stats only: that version has more winners right live so far
+              {t.version.live.n ? ` (${t.version.live.stats.winner_hits} of ${t.version.live.n}, against ${t.version.live.market.winner_hits} with betting odds)` : ""}.
+              Tested on past fights, the version with betting odds picked the winner about as often as the favourite; the site switches to it by itself if
+              it takes the lead.</>
+          ) : (
+            <>The default picks also use who the betting favourite is when a line exists; tested on the same fights that version picks
+              the winner about as often as the favourite (see the accuracy tiles above each card's picks). The site switches to the stats-only version by
+              itself if that one takes the lead in the live record.</>
+          )}{" "}See also the <Link to="/upsets">biggest upsets by the numbers</Link> and the{" "}
           <Link to="/predictable-fighters">most and least predictable fighters</Link>.
           {" "}Picks by <ModelName kind="fight" strong={false} />{t.model.trained_at ? `, trained ${t.model.trained_at.slice(0, 10)}${t.model.n_bouts ? ` on ${num(t.model.n_bouts)} UFC fights` : ""}` : ""}.
         </p>

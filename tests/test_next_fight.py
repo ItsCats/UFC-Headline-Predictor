@@ -24,12 +24,14 @@ def _fn_schedule(start="2026-01-03", n=20):
 def test_numbered_and_named_codes_resolve_directly():
     from ufcpredictor.features.next_fight import EventCodeResolver
 
+    # a scheduled card counts only while it is still ahead, so its dates follow the clock
+    ahead = lambda days: (pd.Timestamp.today() + pd.Timedelta(days=days)).strftime("%Y-%m-%d")
     evs = [_ev("u300", "2024-04-13", "numbered", 300), _ev("u301", "2024-05-04", "numbered", 301),
            _ev("free", "2026-06-14", "special", name="UFC Freedom 250"),
-           _ev("wiki", "2026-12-05", "fight_night", name="UFC Fight Night: Adesanya vs Magomedov",
+           _ev("wiki", ahead(30), "fight_night", name="UFC Fight Night: Adesanya vs Magomedov",
                wiki="UFC Fight Night 295", status="scheduled")]
     R = EventCodeResolver(evs, [("2024-03-01", ["UFC 300"]), ("2026-05-01", ["UFC Freedom 250"]),
-                                ("2026-10-20", ["UFC Fight Night 295"])])
+                                (ahead(-15), ["UFC Fight Night 295"])])
     assert R.resolve("UFC 300", 0) == "u300"
     assert R.resolve("UFC 301", 0) == "u301"
     assert R.resolve("UFC 999", 0) is None                      # not in the schedule

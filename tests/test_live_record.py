@@ -159,3 +159,31 @@ def test_log_fight_picks_unknown_fighter_gets_name_key(tmp_db, monkeypatch):
     assert r["fighter1_id"] == "name:john-mitchell" and r["winner_id"] == "name:john-mitchell"
     from ufcpredictor import seo
     assert seo.fighter_path("name:john-mitchell") == "/fighters"
+
+
+def test_log_fight_picks_keeps_ids_and_names_together(tmp_db, monkeypatch):
+    """A source can list a bout's fighters the other way round the next day: ids and names must flip together."""
+    from ufcpredictor import fight_picks as F
+
+    db.init_db()
+    future = (date.today() + timedelta(days=5)).isoformat()
+    sides = [{"fighter_id": "a", "name": "A"}, {"fighter_id": "b", "name": "B"}]
+    pk = {"winner": "A", "winner_id": "a", "p_win": 0.6, "method": "Decision", "p_method": 0.3, "round": None}
+    for order in ((0, 1), (1, 0)):
+        bout = {"is_main_event": True, "fighter1": sides[order[0]], "fighter2": sides[order[1]], "pick": pk}
+        monkeypatch.setattr(F, "upcoming_picks", lambda b=bout: [{"event": {"event_id": "up", "name": "UFC 999", "date": future}, "bouts": [b]}])
+        L.log_fight_picks()
+        r = db.query("SELECT * FROM pick_log WHERE kind='last'")
+        assert len(r) == 1 and (r[0]["fighter1_id"], r[0]["fighter2_id"]) == (r[0]["fighter1_name"].lower(), r[0]["fighter2_name"].lower())
+
+
+def test_run_decides_the_version_after_scoring_and_before_logging(tmp_db, monkeypatch):
+    from ufcpredictor import versions as V
+
+    db.init_db()
+    order = []
+    monkeypatch.setattr(L, "score_fight_picks", lambda: order.append("score") or {})
+    monkeypatch.setattr(V, "update_default", lambda: order.append("version") or {"default": "stats"})
+    monkeypatch.setattr(L, "log_fight_picks", lambda: order.append("log") or {})
+    out = L.run()
+    assert order == ["score", "version", "log"] and out["version"]["default"] == "stats"

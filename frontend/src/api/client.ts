@@ -19,7 +19,7 @@ import type {
   NextFightPage,
   RankingsDivision,
   ScheduleEvent,
-  ResultsHubEvent,
+  ResultsHubEvent, VersionState,
   PredictableFighter,
   TrustPanel,
   UpsetItem,
@@ -642,7 +642,7 @@ export const api = {
   /** Search-friendly event / fight pages (static site only: data/pages/...). */
   /** Fighter page names -> fighter ids (static site: data/fighters/slugs.json). */
   fighterSlugs: (signal?: AbortSignal) => loadStatic<Record<string, string>>("fighters/slugs.json", "The fighter list", signal),
-  results: (signal?: AbortSignal) => loadStatic<{ events: ResultsHubEvent[] }>("pages/results.json", "UFC results", signal),
+  results: (signal?: AbortSignal) => loadStatic<{ events: ResultsHubEvent[]; version?: VersionState }>("pages/results.json", "UFC results", signal),
   schedule: (signal?: AbortSignal) => loadStatic<{ events: ScheduleEvent[]; calendar?: { ics: string; webcal: string; google: string; outlook: string } }>("pages/schedule.json", "The schedule", signal),
   compareIndex: (signal?: AbortSignal) =>
     loadStatic<{ comparisons: { slug: string; label: string; event: string; date: string }[] }>("pages/compare/index.json", "The comparisons", signal),

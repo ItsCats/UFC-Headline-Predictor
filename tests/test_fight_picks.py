@@ -554,18 +554,22 @@ def test_predict_card_variants_contract(tmp_db, monkeypatch):
     card = F.predict_card(event)
     assert card["available"] and len(card["bouts"]) == 3
     v = card["variants"]
-    assert set(v) == {"default", "market_name", "stats_name", "with_line"}
+    assert set(v) == {"default", "market_name", "stats_name", "with_line", "since", "live", "rule"}
+    assert v["live"]["n"] == 0          # nothing scored live yet: the backtest's choice is the default
     assert v["default"] == "market" and v["with_line"] == 2
     assert v["market_name"] == "KnockoutCast 4.5 (with betting odds)" and v["stats_name"] == "KnockoutCast 4.5 (stats only)"
     keys = {"p_fighter1_wins", "pick", "outcomes", "p_decision", "p_ko", "p_sub", "finish_by_round", "why"}
     fav_bout, pickem, no_line = card["bouts"]
     for b in card["bouts"]:
         assert keys <= set(b) and set(b["stats_only"]) == keys
+        # both versions are always in the payload (with_odds: only with a betting line), so both keep being scored
+        assert (b["with_odds"] is None) if not b["market"]["available"] else set(b["with_odds"]) == keys
         assert set(b["market"]) == {"available", "favourite"}
         assert b["market"]["favourite"] is None or isinstance(b["market"]["favourite"], str)
     assert fav_bout["variant"] == "market" and fav_bout["market"] == {"available": True, "favourite": names[ids[1]]}
     assert pickem["variant"] == "market" and pickem["market"] == {"available": True, "favourite": None}
     assert no_line["variant"] == "stats" and no_line["market"] == {"available": False, "favourite": None}
+    assert {k: fav_bout[k] for k in keys} == fav_bout["with_odds"]
     # no line: the top-level fields are exactly the stats-only prediction
     assert {k: no_line[k] for k in keys} == no_line["stats_only"]
     # with a line: the with-market model (fighter 2 a heavy favourite pulls toward fighter 2)
@@ -584,6 +588,12 @@ def test_predict_card_variants_contract(tmp_db, monkeypatch):
     assert card2["variants"]["default"] == "stats" and card2["variants"]["with_line"] == 2
     assert all(b["variant"] == "stats" and {k: b[k] for k in keys} == b["stats_only"] for b in card2["bouts"])
     assert card2["bouts"][0]["market"] == fav_bout["market"]
+    assert card2["bouts"][0]["with_odds"] == fav_bout["with_odds"]      # still predicted, so it can win its place back
+    # the live record decides over the backtest's choice (versions.py)
+    from ufcpredictor import versions as V
+
+    db.set_meta(V.META_KEY, _json.dumps({"default": "market"}))
+    assert F.predict_card(event)["variants"]["default"] == "market"
 
 
 # --------------------------------------------------------------------------- v7: pace, cage, crowd, props

@@ -547,18 +547,27 @@ export interface EventPageResult {
   actual_winner: string | null; actual_method: string | null; actual_round: number | null; outcome: string;
   method_hit: boolean | null; fighter1_id: string; fighter2_id: string;
   winner_id?: string | null; loser?: string | null; result_text?: string | null; weight_class?: string | null; title?: boolean;
-  /** the stats-only version's pick; used_odds: whether the published pick used the betting odds (null: before the odds version existed) */
-  stats_only?: VariantResult; used_odds?: boolean | null;
+  /** both versions' picks, scored (with_odds: null before the odds version existed); published: which one the pick above came
+   *  from; line: whether the fight had a betting line (without one both versions make the same pick) */
+  stats_only?: VariantResult; with_odds?: VariantResult | null; published?: "market" | "stats"; line?: boolean | null;
 }
 export interface VariantResult { pick: string; p_win: number; method: string; outcome: string | null; method_hit: boolean | null }
 export interface ResultsSummary { scored: number; winner_hits: number; method_hits: number }
 export interface ResultsHubFight {
   fight: string; main: boolean; actual_winner: string | null; actual_method: string | null; outcome: string; pick: string;
-  method: string; method_hit: boolean | null; used_odds?: boolean | null; stats_only?: VariantResult | null;
+  method: string; method_hit: boolean | null; line?: boolean | null; stats_only?: VariantResult | null; with_odds?: VariantResult | null;
 }
 export interface ResultsHubEvent {
   slug: string; path: string; name: string; date: string; location: string | null; headline: string | null;
-  summary: ResultsSummary; summary_stats_only?: ResultsSummary | null; odds_version?: boolean; fights?: ResultsHubFight[];
+  /** the published picks' record; then both versions, and which one was published on this card */
+  summary: ResultsSummary; summary_stats_only?: ResultsSummary | null; summary_with_odds?: ResultsSummary | null;
+  odds_version?: boolean; published_version?: "market" | "stats"; fights?: ResultsHubFight[];
+}
+/** Which KnockoutCast version the site publishes now, and the live head-to-head behind it (versions.py). */
+export interface VersionState {
+  default: "market" | "stats"; since?: string | null; rule: string;
+  live: { n: number; events: number; since: string | null; until: string | null;
+    stats: { winner_hits: number; method_hits: number }; market: { winner_hits: number; method_hits: number } };
 }
 export interface PickChange { fight: string; first_pick: string; first_p: number; first_at: string; last_pick: string; last_p: number; last_at: string }
 export interface PicksLock { locked_at: string; sha256: string; n: number }
@@ -570,6 +579,7 @@ export interface TrustPanel {
   baselines: { key: string; label: string; n: number; rate: number; model_rate: number; disagreements?: number; model_right_when_disagree?: number }[];
   live: { n: number; hits: number; rate: number | null; tiers: TierStat[]; events?: number; since?: string };
   model: { trained_at?: string; n_bouts?: number; version?: string };
+  version?: VersionState;
   note: string;
 }
 export interface UpsetItem {
@@ -582,7 +592,8 @@ export interface EventPage {
   date: string | null; location?: string | null; event_id?: string; title: string; h1: string; intro: string; faq: FaqItem[];
   fights?: EventPageFight[]; others?: { slug: string; name: string; date: string | null }[];
   results?: EventPageResult[]; summary?: { scored: number; winner_hits: number; method_hits: number };
-  summary_stats_only?: ResultsSummary | null; odds_version?: boolean;
+  summary_stats_only?: ResultsSummary | null; summary_with_odds?: ResultsSummary | null; odds_version?: boolean;
+  published_version?: "market" | "stats";
   headline?: string | null; upsets?: { text: string; fight: string }[]; next?: { name: string; path: string }[];
   pick_changes?: PickChange[]; lock?: PicksLock | null; facts?: string[];
   start?: { first_bout_utc: string | null; main_card_utc: string | null; main_event_utc: string | null } | null;
@@ -991,10 +1002,14 @@ export interface BoutPick {
   p_fighter1_wins: number;
   /** Why the model picked this winner: factors for and against, strongest first. */
   why?: { summary: string; factors_for: Factor[]; factors_against: Factor[] } | null;
-  /** Which KnockoutCast variant the top-level fields are ("market" = with betting odds). */
+  /** Which KnockoutCast version the top-level fields are ("market" = with betting odds). */
   variant?: "market" | "stats";
+  /** The version the site publishes by default (a fight without a betting line is stats only either way). */
+  default_version?: "market" | "stats";
   /** The stats-only prediction (always present once the model has both variants). */
   stats_only?: Pick<BoutPick, "p_fighter1_wins" | "pick" | "outcomes" | "p_decision" | "p_ko" | "p_sub" | "finish_by_round" | "why">;
+  /** The prediction with betting odds (null without a betting line). */
+  with_odds?: Pick<BoutPick, "p_fighter1_wins" | "pick" | "outcomes" | "p_decision" | "p_ko" | "p_sub" | "finish_by_round" | "why"> | null;
   /** Who the betting favourite is (never odds or bookmakers). */
   market?: { available: boolean; favourite: string | null };
   pick: {
@@ -1038,7 +1053,7 @@ export interface FightPicksResponse {
   evaluation?: FightPicksEvaluation | null;
   disclaimer?: string;
   method?: string;
-  variants?: { default: "market" | "stats"; market_name: string; stats_name: string; with_line: number };
+  variants?: { default: "market" | "stats"; market_name: string; stats_name: string; with_line: number } & Partial<Omit<VersionState, "default">>;
   /** Backtest of the with-betting-odds variant (``evaluation`` is the stats-only one). */
   evaluation_market?: FightPicksEvaluation | null;
 }

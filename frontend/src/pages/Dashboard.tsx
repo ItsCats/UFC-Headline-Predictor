@@ -237,14 +237,16 @@ export function ResultsBanner() {
   const now = new Date();
   const days = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - new Date(y, m - 1, d).getTime()) / 86400000);
   if (days < 0 || days > 3) return null;
-  const so = e.odds_version ? e.summary_stats_only : null;
+  // the published picks, and next to them the other version's record on the same card
+  const [other, otherName] = e.published_version === "stats" ? [e.summary_with_odds, "with betting odds"] : [e.summary_stats_only, "stats only"];
+  const so = e.odds_version ? other : null;
   const name = e.name.replace(/^UFC Fight Night: /, "UFC Fight Night ");
   return (
     <Link to={e.path} className="results-banner">
       <span className="results-banner-label">Results are in</span>
       <span className="results-banner-text">
         <strong>{name}</strong>: the model picked <strong>{e.summary.winner_hits} of {e.summary.scored}</strong> winners
-        {so && so.scored ? <> (stats only: <strong>{so.winner_hits} of {so.scored}</strong>)</> : null}.
+        {so && so.scored ? <> ({otherName}: <strong>{so.winner_hits} of {so.scored}</strong>)</> : null}.
         {e.headline ? <span className="results-banner-sub"> {e.headline}</span> : null}
       </span>
       <span className="results-banner-cta">See every fight →</span>

@@ -109,7 +109,7 @@ def log_fight_picks() -> dict[str, int]:
             f1, f2 = _fid(b["fighter1"]), _fid(b["fighter2"])   # a fighter UFCStats has no page for yet: "name:<slug>"
             if not f1 or not f2:
                 continue
-            pk = b["pick"]       # the default variant's pick; payload (the bout JSON) also holds b["stats_only"]
+            pk = b["pick"]       # the published version's pick; the payload (bout JSON) holds both versions (versions.py)
             win_id = pk["winner_id"] or (f1 if pk["winner"] == b["fighter1"]["name"] else
                                          f2 if pk["winner"] == b["fighter2"]["name"] else None)
             row = {"event_id": ev["event_id"], "pair": _pair_key(f1, f2), "event_name": ev["name"], "event_date": ev["date"],
@@ -128,8 +128,9 @@ def log_fight_picks() -> dict[str, int]:
                             VALUES (:event_id, :pair, :kind, :event_name, :event_date, :fighter1_id, :fighter2_id,
                             :fighter1_name, :fighter2_name, :is_main_event, :made_at, :days_ahead, :winner_id,
                             :winner_name, :p_win, :method, :p_method, :round, :payload)""", r)
+        # the ids go with the names: a source can list the two fighters the other way round from one day to the next
         db.upsert_many(conn, "pick_log", last_rows, ["event_id", "pair", "kind"],
-                       update_cols=["event_name", "event_date", "fighter1_name", "fighter2_name", "is_main_event",
+                       update_cols=["event_name", "event_date", "fighter1_id", "fighter2_id", "fighter1_name", "fighter2_name", "is_main_event",
                                     "made_at", "days_ahead", "winner_id", "winner_name", "p_win", "method", "p_method",
                                     "round", "payload"])
     return {"bouts_logged": len(last_rows)}
@@ -352,6 +353,13 @@ def live_record() -> dict[str, Any]:
 
 def run() -> dict[str, Any]:
     out = {"scored": score_fight_picks()}
+    try:   # which version is published (stats only / with betting odds): decided on the results just scored
+        from .versions import update_default
+
+        out["version"] = update_default()
+    except Exception as exc:
+        log.warning("fight-pick version check skipped: %s", exc)
+        out["version"] = {"error": str(exc)}
     try:
         out["logged"] = log_fight_picks()
     except Exception as exc:   # no fight-pick model yet

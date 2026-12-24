@@ -28,9 +28,10 @@ women's bout.
 * Two variants (v5): **stats only** (the model above; also the Fight Simulator's) and **with betting odds**
   (``FightPickModel(market=True)``): on bouts with a pre-fight line (``sources/espn_odds.py``, from 2019) the stats
   model's winner probability is blended with the market's log-odds, weights chosen inside the training data.
-  ``compare_variants`` scores both on identical backtest bouts and decides the default; ``predict_card`` returns the
-  default at the top level of each bout and the stats-only prediction under ``stats_only``. Only who the favourite
-  is leaves this module - never a price, an implied probability or a bookmaker.
+  ``compare_variants`` scores both on identical backtest bouts. ``predict_card`` always predicts both (``stats_only``
+  and ``with_odds``) and puts the published one at the top level of each bout: the version with more winners right in
+  the live record (``versions.py``), the backtest's choice until there is one. Only who the favourite is leaves this
+  module - never a price, an implied probability or a bookmaker.
 * Fight week (v6): a fighter who stepped in on at most 14 days' notice (bout changes of the Wikipedia event
   articles, ``fight_week.py``) shifts the winner probability against them by a coefficient fitted inside the
   training data (``FightPickModel._fit_fight_week``), in both variants. Missed weight (also from the articles) was
@@ -3017,7 +3018,12 @@ def predict_card(event: dict) -> dict[str, Any]:
     X = pair_matrix(A, B, ctx_rows, mk, pc)
     has_line = [not math.isnan(v) for v in mk]
     market_model: FightPickModel | None = bundle.get("market_model")
-    use_market = market_model is not None and bundle.get("default_variant") == "market"
+    # both versions are always predicted (and logged), whichever one is published: the default is the version with the
+    # better live record (versions.py), which can only be known if both keep being scored
+    from . import versions as _versions
+
+    default = _versions.default_version()
+    use_market = market_model is not None and default == "market"
     nm_a = [ctx.names.get(r["fighter1_id"], r["fighter1_name"]) if r["fighter1_id"] else r["fighter1_name"] for r in card]
     nm_b = [ctx.names.get(r["fighter2_id"], r["fighter2_name"]) if r["fighter2_id"] else r["fighter2_name"] for r in card]
     # the name always comes from the fighter id the prediction used (a card row's text can disagree with its
@@ -3028,7 +3034,7 @@ def predict_card(event: dict) -> dict[str, Any]:
                else r["fighter2_name"] for r in card]
     stats_pred = _variant_predictions(model, X, A, B, card, rounds, nm_a, nm_b, names_a, names_b)
     market_pred = (_variant_predictions(market_model, X, A, B, card, rounds, nm_a, nm_b, names_a, names_b)
-                   if use_market and any(has_line) else None)
+                   if market_model is not None and any(has_line) else None)
 
     def pre_txt(fid):
         pr = extras.pre.get(fid) if fid else None
@@ -3040,8 +3046,9 @@ def predict_card(event: dict) -> dict[str, Any]:
     bouts = []
     for i, r in enumerate(card):
         name_a, name_b = names_a[i], names_b[i]
-        variant = "market" if market_pred is not None and has_line[i] else "stats"
-        top = market_pred[i] if variant == "market" else stats_pred[i]
+        odds_pred = market_pred[i] if market_pred is not None and has_line[i] else None
+        variant = "market" if use_market and odds_pred is not None else "stats"
+        top = odds_pred if variant == "market" else stats_pred[i]
         fav = (name_a if mk[i] > 0.5 else name_b) if has_line[i] and mk[i] != 0.5 else None
         bouts.append({
             "bout_order": r["bout_order"], "is_main_event": bool(r["is_main_event"]), "weight_class": r["weight_class"],
@@ -3052,10 +3059,12 @@ def predict_card(event: dict) -> dict[str, Any]:
             "fighter2": {"fighter_id": r["fighter2_id"], "name": name_b, "elo": None if math.isnan(B["elo"][i]) else round(float(B["elo"][i]), 1),
                          "ufc_fights": int(B["n_fights"][i]) if not math.isnan(B["n_fights"][i]) else 0,
                          "pre_ufc": pre_txt(r["fighter2_id"])},
-            # the default variant's prediction (with-market on bouts with a line when it is adopted, else stats only)
+            # the published version's prediction (with betting odds on bouts with a line when that is the default, else
+            # stats only), then both versions (with_odds: None without a betting line)
             **top,
-            "variant": variant,
+            "variant": variant, "default_version": "market" if use_market else "stats",
             "stats_only": stats_pred[i],
+            "with_odds": odds_pred,
             # who the favourite is, nothing else: no prices, probabilities or bookmakers in the exported picks
             "market": {"available": bool(has_line[i]), "favourite": fav},
             "debut": [n for n, f, k in ((name_a, r["fighter1_id"], A["n_fights"][i]), (name_b, r["fighter2_id"], B["n_fights"][i]))
@@ -3066,7 +3075,9 @@ def predict_card(event: dict) -> dict[str, Any]:
 
     lab = label("fight")
     variants = {"default": "market" if use_market and n_line else "stats",
-                "market_name": f"{lab} (with betting odds)", "stats_name": f"{lab} (stats only)", "with_line": n_line}
+                "market_name": f"{lab} (with betting odds)", "stats_name": f"{lab} (stats only)",
+                "with_line": n_line if market_model is not None else 0, **{k: v for k, v in _versions.public_state().items()
+                                                                          if k != "default"}}
     return {"available": True, "event": {"event_id": event.get("event_id"), "name": event["name"], "date": event["date"]},
             "bouts": bouts, "model": {"trained_at": bundle["trained_at"], "n_bouts": bundle["n_bouts"],
                                       "data_until": bundle["data_until"]},
@@ -3086,11 +3097,14 @@ def predict_card(event: dict) -> dict[str, Any]:
                        "early both fighters have finished and been finished, their pace, durability, age and "
                        "division - round 1 stays the most likely round for almost every finish). Debuting fighters "
                        "have no UFC history, so their picks are weaker." + (
-                           " On bouts with a betting line the default picks also use who the betting market favours "
-                           "and by how much (a second model trained the same way, with the market's pre-fight view "
-                           "as one more input), and, where the market also prices how long the fight lasts and how "
-                           "it ends, its view of the method; the stats-only picks never do."
-                           if variants["default"] == "market" else ""))}
+                           (" On bouts with a betting line the default picks also use who the betting market favours "
+                            "and by how much (a second model trained the same way, with the market's pre-fight view "
+                            "as one more input), and, where the market also prices how long the fight lasts and how "
+                            "it ends, its view of the method; the stats-only picks never do."
+                            if variants["default"] == "market" else
+                            " The default picks never use the betting market. A second version, with betting odds, also "
+                            "uses who the market favours and by how much; the switch above the picks shows it.")
+                           + " " + _versions.RULE if variants["with_line"] else ""))}
 
 
 def upcoming_picks() -> list[dict[str, Any]]:

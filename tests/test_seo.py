@@ -237,25 +237,35 @@ def test_round_history(tmp_db, tmp_path):
     assert "Histórico de finalizações por round" in pt and "Perdeu antes do fim: nunca" in pt
 
 
-def test_variant_picks_stats_only_vs_odds():
+def test_version_items_scores_both_versions():
     import json as _json
-    from ufcpredictor.seo import variant_picks
+    from ufcpredictor.seo import _tally, version_items
 
-    base = {"winner_id": "a", "winner_name": "A", "p_win": 0.6, "method": "KO/TKO", "status": "scored",
-            "actual_winner_id": "b", "actual_method": "Decision"}
-    # with-odds pick (A) wrong, stats-only pick (B by decision) right with the method
+    base = {"winner_id": "a", "winner_name": "A", "p_win": 0.6, "method": "KO/TKO", "status": "scored", "fighter1_id": "a",
+            "fighter2_id": "b", "fighter1_name": "A", "fighter2_name": "B", "actual_winner_id": "b", "actual_method": "Decision"}
     so = {"pick": {"winner_id": "b", "winner": "B", "p_win": 0.55, "method": "Decision"}}
-    pk, used = variant_picks({**base, "payload": _json.dumps({"variant": "market", "stats_only": so})}, {"a": "A", "b": "B"})
-    assert used is True and pk["pick"] == "B" and pk["outcome"] == "correct" and pk["method_hit"] is True
-    # no betting line: the published pick is the stats-only one
-    _, used = variant_picks({**base, "payload": _json.dumps({"variant": "stats", "stats_only": so})}, {})
-    assert used is False
+    odds = {"pick": {"winner_id": "a", "winner": "A", "p_win": 0.6, "method": "KO/TKO"}}
+    names = {"a": "Al Ay", "b": "Bo Bee"}
+    # the odds version published (A, wrong), the stats-only pick (B by decision) right with the method
+    v = version_items({**base, "payload": _json.dumps({"variant": "market", "stats_only": so})}, names)
+    assert v["published"] == "market" and v["line"] is True
+    assert v["stats_only"] == {"pick": "Bo Bee", "p_win": 0.55, "method": "Decision", "outcome": "correct", "method_hit": True}
+    assert v["with_odds"]["pick"] == "Al Ay" and v["with_odds"]["outcome"] == "wrong"
+    # the other way round: stats only published, the odds version still scored next to it
+    v2 = version_items({**base, "winner_id": "b", "winner_name": "B", "p_win": 0.55, "method": "Decision",
+                        "payload": _json.dumps({"variant": "stats", "stats_only": so, "with_odds": odds})}, names)
+    assert v2["published"] == "stats" and v2["stats_only"] == v["stats_only"] and v2["with_odds"] == v["with_odds"]
+    assert _tally([v, v2], "stats_only") == {"scored": 2, "winner_hits": 2, "method_hits": 2}
+    assert _tally([v, v2], "with_odds") == {"scored": 2, "winner_hits": 0, "method_hits": 0}
+    # no betting line: one pick for both
+    v = version_items({**base, "winner_id": "b", "payload": _json.dumps({"variant": "stats", "stats_only": so, "with_odds": None})}, names)
+    assert v["line"] is False and v["with_odds"] == v["stats_only"]
     # before the odds version existed: the logged pick is the stats-only pick
-    pk, used = variant_picks({**base, "payload": _json.dumps({"pick": {}})}, {"a": "A"})
-    assert used is None and pk["pick"] == "A" and pk["outcome"] == "wrong" and pk["method_hit"] is False
+    v = version_items({**base, "payload": _json.dumps({"pick": {}})}, names)
+    assert v["with_odds"] is None and v["stats_only"]["pick"] == "Al Ay" and v["stats_only"]["outcome"] == "wrong"
     # not scored yet
-    pk, _ = variant_picks({**base, "status": None, "payload": None}, {})
-    assert pk["outcome"] is None and pk["method_hit"] is None
+    v = version_items({**base, "status": None, "payload": None}, names)
+    assert v["stats_only"]["outcome"] is None and _tally([v], "stats_only")["scored"] == 0
 
 
 def test_past_fight_pages_redirect_to_results(tmp_path):

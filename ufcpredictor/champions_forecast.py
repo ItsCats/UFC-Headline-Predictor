@@ -770,7 +770,8 @@ def title_win_calibration(ctx, before: str | None = None, fights: pd.DataFrame |
 
 def _pick_model_win_probs(event_ids) -> dict[tuple[str, str], float]:
     """{(fighter, opponent): P(fighter wins)} from the fight-pick model for every announced bout of the given events
-    (fight_picks.predict_card, the same numbers as the Fight picks page). Empty when the model is not trained;
+    (fight_picks.predict_card; with betting odds where a line exists, the version this blend was measured with, whichever
+    version the Fight picks page publishes by default). Empty when the model is not trained;
     an event that fails is skipped, so callers fall back to Elo for its bouts."""
     try:
         from . import fight_picks as F
@@ -787,7 +788,7 @@ def _pick_model_win_probs(event_ids) -> dict[tuple[str, str], float]:
             res = F.predict_card(dict(ev[0])) if ev else {}
             for b in res.get("bouts", []) if res.get("available") else []:
                 f1, f2 = b["fighter1"]["fighter_id"], b["fighter2"]["fighter_id"]
-                p = float(b["p_fighter1_wins"])
+                p = float((b.get("with_odds") or b)["p_fighter1_wins"])
                 if f1 and f2 and 0.0 <= p <= 1.0:
                     out[(f1, f2)], out[(f2, f1)] = p, 1.0 - p
         except Exception as exc:

@@ -69,14 +69,16 @@ export function ResultsHub() {
     if (yr) setPageMeta(`UFC Results ${yr}: Latest Event Results & How the Picks Did | MMA Predictor`,
       `UFC results ${yr}: every fight night the model has picked, with which picks were right and wrong - stats only and with betting odds.`);
   }, [yr]);
-  // totals over the events that have both versions (the betting-odds version started on Nov 17, 2026)
-  const tot = (key: "summary" | "summary_stats_only", all = false) => evs
-    .filter((e) => all || e.odds_version)
+  // totals over the events that have both versions (the version with betting odds started on Nov 17, 2026)
+  const tot = (key: "summary_with_odds" | "summary_stats_only") => evs
+    .filter((e) => e.odds_version)
     .reduce((a, e) => {
       const s = e[key];
       return s ? { scored: a.scored + s.scored, winner_hits: a.winner_hits + s.winner_hits, method_hits: a.method_hits + s.method_hits } : a;
     }, { scored: 0, winner_hits: 0, method_hits: 0 });
   const nBoth = evs.filter((e) => e.odds_version && e.summary.scored).length;
+  const ver = st.data?.version;
+  const now = (v: "market" | "stats") => (ver?.default === v ? <span className="badge badge-accent" style={{ marginLeft: 6 }}>default now</span> : null);
   return (
     <>
       <PageHeader title={`UFC results ${yr}`}>
@@ -88,12 +90,13 @@ export function ResultsHub() {
           {nBoth > 0 && (
             <Card title="Stats only vs with betting odds" sub={`All ${nBoth} event${nBoth === 1 ? "" : "s"} with both versions`}>
               <div className="variant-summary">
-                <div><span className="muted small">With betting odds (published pick)</span><strong>{summaryText(tot("summary"))}</strong></div>
-                <div><span className="muted small">Stats only</span><strong>{summaryText(tot("summary_stats_only"))}</strong></div>
+                <div><span className="muted small">With betting odds{now("market")}</span><strong>{summaryText(tot("summary_with_odds"))}</strong></div>
+                <div><span className="muted small">Stats only{now("stats")}</span><strong>{summaryText(tot("summary_stats_only"))}</strong></div>
               </div>
               <p className="tiny muted" style={{ marginBottom: 0 }}>
-                The published pick uses the betting odds when a fight has a line; the stats-only version uses fight statistics alone. A few cards
-                is a small sample - one card can swing either way by two or three fights. Draws, no contests and cancelled bouts are left out.
+                {ver?.rule ? `${ver.rule} ` : ""}The version with betting odds also uses who the market favours when a fight has a line; the stats-only version
+                uses fight statistics alone. A few cards is a small sample - one card can swing either way by two or three fights. Draws, no
+                contests and cancelled bouts are left out.
               </p>
             </Card>
           )}
@@ -121,8 +124,8 @@ function ResultsEvent({ e, open }: { e: ResultsHubEvent; open: boolean }) {
         <div className="variant-summary compact">
           {both ? (
             <>
-              <div><span className="muted tiny">With betting odds</span><strong className="small">{summaryText(e.summary)}</strong></div>
-              <div><span className="muted tiny">Stats only</span><strong className="small">{summaryText(e.summary_stats_only)}</strong></div>
+              <div><span className="muted tiny">With betting odds{e.published_version === "market" ? " (published)" : ""}</span><strong className="small">{summaryText(e.summary_with_odds)}</strong></div>
+              <div><span className="muted tiny">Stats only{e.published_version === "stats" ? " (published)" : ""}</span><strong className="small">{summaryText(e.summary_stats_only)}</strong></div>
             </>
           ) : (
             <div><span className="muted tiny">Stats only (odds version not out yet)</span><strong className="small">{summaryText(e.summary)}</strong></div>
@@ -144,20 +147,16 @@ function ResultsEvent({ e, open }: { e: ResultsHubEvent; open: boolean }) {
                       <div>{f.fight}{f.main && <span className="muted tiny"> · main event</span>}</div>
                       <div className="tiny muted">Won: <strong>{f.actual_winner ?? "—"}</strong>{f.actual_method ? ` · ${METHOD_SHORT[f.actual_method] ?? f.actual_method}` : ""}</div>
                     </td>
-                    <td className="small">
-                      <div>{f.pick} <span className="muted tiny">({f.method})</span></div>
-                      <PickMark outcome={f.outcome} methodHit={f.method_hit} />
-                    </td>
-                    {both && (
-                      <td className="small">
-                        {f.stats_only ? (
+                    {(both ? [f.with_odds, f.stats_only] : [f.stats_only]).map((x, i) => (
+                      <td key={i} className="small">
+                        {x ? (
                           <>
-                            <div>{f.stats_only.pick} <span className="muted tiny">({f.stats_only.method})</span></div>
-                            <PickMark outcome={f.stats_only.outcome} methodHit={f.stats_only.method_hit} />
+                            <div>{x.pick} <span className="muted tiny">({x.method})</span></div>
+                            <PickMark outcome={x.outcome} methodHit={x.method_hit} />
                           </>
                         ) : "—"}
                       </td>
-                    )}
+                    ))}
                   </tr>
                 ))}
               </tbody>

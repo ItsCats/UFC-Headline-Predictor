@@ -692,8 +692,9 @@ custom/hypothetical predictions and the job controls.
 
 Since v5 (KnockoutCast 3.0) there are two variants, trained on the same bouts: **stats only** (everything below; also
 the Fight Simulator's model) and **with betting odds** (the same model plus the betting market's pre-fight view,
-see "Betting market" at the end of this section). The site shows the with-betting-odds picks by default on bouts
-with a line and the stats-only picks everywhere else, with a toggle. Since v6 (KnockoutCast 3.5) both variants
+see "Betting market" at the end of this section). Both are predicted and logged for every bout; the site publishes the
+one with the better live record and switches by itself (see "Which version is published" below), with a toggle for the
+other one. Since v6 (KnockoutCast 3.5) both variants
 lower the winning chance of a fighter who stepped in on at most two weeks' notice (see "Fight week" at the end).
 Since v7 (KnockoutCast 4.0) the with-betting-odds variant also pools its method with the market's total-rounds and
 method-of-victory odds (see "Method and round inputs" at the end). Since v8 (KnockoutCast 4.5) both variants read
@@ -824,13 +825,23 @@ model):
   method and round picks of the same winner do not change. On the full data (fitted on the 1,099 bouts with a line
   of 2024-2026) a = 0.30, b = 0.99: the market carries most of the weight, the statistics a little. Bouts without a line get exactly the stats-only prediction. The "why"
   list gets a **Betting favourite** factor that names the favourite (never a price).
-* **Payload** (`predict_card`): the top-level fields of each bout are the default variant (`"variant": "market"`
-  when the bout has a line and the market variant is adopted, else `"stats"`), `stats_only` always holds the
-  stats-only prediction, `market` only `{"available", "favourite"}`; the card has `variants` (default, the two
-  labels, bouts with a line). No prices, implied probabilities or bookmakers are exported. The pick log keeps logging
-  the default pick; its payload holds the stats-only one. The simulator always exports the stats-only model.
-* **Adoption rule** (`compare_variants`, run by `train()` on the two rolling-origin backtests): the market variant is
-  the default only if, on bouts with a line, its winner log loss improves with a 95% paired-bootstrap interval below
+* **Payload** (`predict_card`): the top-level fields of each bout are the published version (`"variant": "market"`
+  when the bout has a line and that version is the default, else `"stats"`), `stats_only` always holds the stats-only
+  prediction, `with_odds` the one with betting odds (null without a line), `default_version` the site's default,
+  `market` only `{"available", "favourite"}`; the card has `variants` (default, since when, the live head-to-head, the
+  rule, the two labels, bouts with a line). No prices, implied probabilities or bookmakers are exported. The pick log
+  logs the published pick; its payload holds both versions. The simulator always exports the stats-only model.
+* **Which version is published** (`versions.py`, since 2026-12-24): the version with more winners right in the **live**
+  record, over the fights both versions predicted (from 2026-11-21). Only finished cards count (every logged pick has
+  its result, or the card is two days old), a tie keeps the current version, and the "track" step decides after scoring
+  and before logging the new picks, so the log, the export and every page agree. On 2026-12-24: stats only 28 of 37,
+  with betting odds 24 of 37, so stats only is published. This is the site owner's choice of rule, not a statistical
+  test: in the backtest the version with betting odds is clearly better (bouts with a line: 67.4% against 64.2% of
+  winners, +3.2 points, +1.8 to +4.5), the two versions disagree on 17% of those bouts, and over any three cards in a
+  row the stats-only version was ahead by 4 or more fights 3.5% of the time by chance. CrownCast's booked title fights
+  keep reading the version with betting odds, which that blend was measured with.
+* **Backtest rule** (`compare_variants`, run by `train()` on the two rolling-origin backtests; it picks the published
+  version only while no live fight has been scored): the market variant is the default only if, on bouts with a line, its winner log loss improves with a 95% paired-bootstrap interval below
   zero and its outcome log loss is not significantly worse, and on bouts without a line it is not significantly
   worse. **Adopted** (`default_variant = "market"`).
 
